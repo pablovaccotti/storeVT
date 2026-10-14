@@ -3,6 +3,12 @@
 Leyenda de estado: `pendiente` · `en curso` · `verificada` (solo con pruebas
 ejecutadas y criterio de salida cumplido).
 
+> **Pivote 2026-10-14 (D18)**: el objetivo inmediato es el sistema del negocio
+> propio (marca única: tienda de electrodomésticos primero, servicios
+> profesionales después). Se conserva la arquitectura modular y el aislamiento
+> por tenant, pero **no** se desarrollan para el lanzamiento facturación SaaS,
+> onboarding masivo, OAuth multi-vendedor ni panel global complejo.
+
 ## Fase 0 — Auditoría y planificación — `verificada` (2026-10-14)
 
 - [x] Inspección del directorio (vacío, documentado en `PROJECT_AUDIT.md`).
@@ -30,25 +36,30 @@ Incrementos:
       `AuditLog`, rate-limit en auth. Criterio: suite auth en verde con DB.
       (Verificado 2026-10-14.)
 - [ ] **2b. Tenant y roles**: `requireTenant`/`requireRole`, CRUD Tenant/Store
-      básico + membresías.
-- [ ] **2c. Aislamiento**: suite que prueba que el comercio A no lee ni modifica
-      datos de B (debe-fallar cruzado).
+      básico + membresías. Incluye seed del tenant del negocio + usuario OWNER
+      (D22). Sin esto no hay catálogo con alcance (bloquea Fase 3).
+- [ ] **2c. Aislamiento**: suite que prueba que el tenant A no lee ni modifica
+  datos de B (debe-fallar cruzado). Aunque se opere un solo tenant, el
+  aislamiento queda verificado para el futuro.
 - [ ] **2d. Recuperación y verificación de email**: con proveedor real o
       documentado como pendiente (requiere decisión del proveedor).
 - Criterio de salida: tests de aislamiento + `docs/SECURITY.md` completo.
 
-## Fase 3 — Catálogo e inventario — `pendiente`
+## Fase 3 — Catálogo e inventario (tienda propia) — `pendiente`
 
-CRUD productos/variantes/categorías/imágenes, precios ARS, stock y movimientos
-con motivo, alertas, importación CSV (preview + validación + confirmación),
-panel `admin` de productos. Criterio: catálogo persistido y probado vía API.
+CRUD productos (nombre, descripción, marca, imágenes, SKU, variantes, precio
+ARS + promocional opcional, estado borrador/publicado), categorías y
+subcategorías, stock con movimientos y alertas, búsqueda/filtros/orden/
+paginación server-side, importación CSV (preview + validación +
+confirmación), panel `admin` de productos. Sin productos, precios ni
+disponibilidad inventados. Criterio: catálogo persistido y probado vía API.
 
-## Fase 4 — Tienda pública — `pendiente`
+## Fase 4 — Web pública: tienda — `pendiente`
 
-Andamiaje `apps/storefront`: home configurable, catálogo, búsqueda, filtros,
-orden, paginación, ficha de producto, theming básico. **Carrito persistente
-en servidor** (`Cart`/`CartItem` por tenant; un carrito nunca mezcla
-comercios; recálculo server-side de precios/stock/promociones).
+`apps/storefront` como web de marca única (área Tienda; el área Servicios
+llega en fase posterior): home, catálogo, búsqueda, filtros, ficha,
+theming. **Carrito persistente en servidor** con recálculo server-side.
+Compra con o sin registro (D20: datos mínimos del comprador).
 Criterio: recorrido público con datos reales + E2E 1–4.
 
 ## Fase 5 — Checkout por etapas, pedidos y recupero — `pendiente`
@@ -70,16 +81,17 @@ Checkout en 5 pasos con validación server-side y progreso persistente
 - Criterio: E2E 5–6, pruebas anti-manipulación de importes, anti-sobreventa
   y de recupero sin duplicados.
 
-## Fase 6 — Pagos y ciclo de vida (Mercado Pago) — `pendiente`
+## Fase 6 — Pagos y ciclo de vida (Mercado Pago, cuenta propia) — `pendiente`
 
-Solo con documentación oficial vigente consultada. `PaymentProvider`,
-credenciales por comercio cifradas, preferencia con importes server-side,
-`MockProvider` etiquetado para desarrollo. Estados **separados** de pedido,
+Solo con documentación oficial vigente consultada. `PaymentProvider` con
+cuenta propia configurada por variables de entorno (D19; sin OAuth
+multi-vendedor). Preferencia con importes server-side, `MockProvider`
+etiquetado para desarrollo. Estados **separados** de pedido,
 pago y envío; confirmación solo por webhook verificado; idempotencia por
 `providerEventId` + tolerancia a duplicados/desorden; conciliación por
 consulta oficial; reembolsos según capacidades reales; preparación y despacho
-de pagados por el comerciante. `MERCADO_PAGO.md`. E2E 7. Ningún pago real sin
-confirmación verificable.
+de pagados. `MERCADO_PAGO.md`. E2E 7. Ningún pago real sin
+confirmación verificable; sin datos de tarjetas en la base.
 
 ## Fase 7 — Envíos, promociones y panel comercial — `pendiente`
 
@@ -89,20 +101,23 @@ plantillas y configuración visual. **Panel comercial**: dashboard (ventas,
 pedidos, conversión, carritos abandonados), gestión de pedidos/clientes,
 inventario y alertas, reportes por períodos. Cálculos validados en servidor.
 
-## Fase 8 — Administración global y planes — `pendiente`
+## Fase 8 — Administración (alcance reducido) — `pendiente`
 
-Andamiaje `apps/platform-admin`: comercios, usuarios, planes/límites aplicados
-en backend, suspensión trazable, métricas, auditoría. E2E 9 (acceso cruzado
-debe fallar) y re-verificación de aislamiento.
+Diferido lo SaaS (planes, onboarding masivo, panel global complejo). Solo lo
+que pida el negocio: gestión de usuarios del equipo y auditoría visible.
+E2E 9 (acceso cruzado debe fallar) y re-verificación de aislamiento.
 
-## Fase 9 — Endurecimiento y lanzamiento — `pendiente`
+## Fase 9 — Endurecimiento y lanzamiento de la tienda — `pendiente`
 
 Seguridad, rendimiento, accesibilidad, SEO, backups probados, despliegue,
 monitoreo, `SECURITY.md`/`DEPLOYMENT.md`/`TESTING.md`/`OPERATIONS.md`
 completos, checklist de lanzamiento. E2E 10 (CSV válido/inválido).
 
-## Post-MVP (fuera de la v1)
+## Post-lanzamiento tienda (fuera del lanzamiento)
 
-Facturación recurrente del SaaS, dominios personalizados, logística avanzada,
-PDF/OCR/IA en importación, nuevas plantillas y medios de pago. Requieren
-diseño propio antes de implementarse.
+- **Servicios profesionales**: presentación de marca, catálogo de servicios,
+  portfolio, formularios de consulta/presupuesto, gestión de contactos y
+  oportunidades. Modelo separado del de producto/pedido (D18).
+- **Futuro SaaS**: facturación recurrente, onboarding masivo, OAuth
+  multi-vendedor de Mercado Pago, panel global complejo, dominios
+  personalizados, logística avanzada, PDF/OCR/IA. Requieren diseño propio.

@@ -19,22 +19,11 @@
       rate-limit en auth, CI con Postgres. (Verificado 2026-10-14.)
 - [ ] B2.2 Recuperación de contraseña y verificación de email (proveedor real
       o documentado como pendiente).
-- [ ] B2.3 Roles y permisos, `requireTenant`/`requireRole`.
-- [ ] B2.4 CRUD Tenant/Store básico + membresías.
+- [ ] B2.3 Roles y permisos, `requireTenant`/`requireRole` (bloquea Fase 3).
+- [ ] B2.4 CRUD Tenant/Store básico + membresías + seed del negocio (D22).
 - [ ] B2.5 `AuditLog` operativo (base en B2.1; ampliar eventos).
 - [ ] B2.6 Suite de aislamiento multi-tenant (debe-fallar cruzado).
 - [ ] B2.7 `docs/SECURITY.md` completo (base en B2.1).
-
-## Fase 2 — Identidad y tenant
-
-- [ ] B2.1 Registro/login/logout, hash Argon2id/bcrypt, sesiones + CSRF.
-- [ ] B2.2 Recuperación de contraseña y verificación de email (proveedor real
-      o documentado como pendiente).
-- [ ] B2.3 Roles y permisos, `requireAuth`/`requireTenant`/`requireRole`.
-- [ ] B2.4 CRUD Tenant/Store básico + membresías.
-- [ ] B2.5 `AuditLog` operativo.
-- [ ] B2.6 Suite de aislamiento multi-tenant (debe-fallar cruzado).
-- [ ] B2.7 Rate-limit en auth + eventos de seguridad.
 
 ## Fase 3 — Catálogo e inventario
 
@@ -64,8 +53,8 @@
 
 ## Fase 6 — Pagos y ciclo de vida
 
-- [ ] B6.1 `PaymentProvider`, Mercado Pago (docs oficiales vigentes),
-      credenciales por comercio cifradas, mock etiquetado, `MERCADO_PAGO.md`.
+- [ ] B6.1 `PaymentProvider`, Mercado Pago cuenta propia por entorno (D19),
+      mock etiquetado, `MERCADO_PAGO.md`.
 - [ ] B6.2 Webhooks verificados, idempotencia (`PaymentEvent`), tolerancia a
       duplicados/desorden, conciliación.
 - [ ] B6.3 Estados separados pedido/pago/envío; reembolsos; preparación y
@@ -80,10 +69,9 @@
       abandonados), gestión de pedidos/clientes, alertas de stock, reportes
       por períodos.
 
-## Fase 8 — Plataforma
+## Fase 8 — Administración (alcance reducido, SaaS diferido)
 
-- [ ] B8.1 Andamiaje `apps/platform-admin`, planes/límites en backend,
-      suspensión trazable, métricas.
+- [ ] B8.1 Usuarios del equipo y auditoría visible; lo que pida el negocio.
 
 ## Fase 9 — Lanzamiento
 
@@ -91,8 +79,9 @@
 
 ## Deuda / decisiones pendientes (requieren aprobación si afectan requisitos)
 
-1. Proveedor de email transaccional (elige en Fase 2).
+1. Proveedor de email transaccional (abstracción `NotificationPort` en D21;
+   no bloquea la tienda).
 2. Estrategia RLS: ¿defensa en profundidad sí/no? (Fase 9).
-3. Cobro del SaaS: proveedor y modelo (post-MVP).
-4. Dominios personalizados por tienda (post-MVP).
-5. Turborepo/Nx al sumar 3 frontends (reevaluar en Fase 4).
+3. Futuro SaaS (post-lanzamiento): facturación recurrente, onboarding masivo,
+   OAuth multi-vendedor, panel global, dominios personalizados.
+4. Turborepo/Nx al sumar frontends reales (reevaluar en Fase 4).

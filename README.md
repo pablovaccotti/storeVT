@@ -1,11 +1,14 @@
-# Tienda SaaS — Plataforma multitienda para ecommerce en Argentina
+# Multiservicio — Tienda online + Servicios profesionales
 
-Plataforma SaaS que permite a múltiples comercios crear y operar sus propias
-tiendas online: catálogo, stock, pedidos, pagos con Mercado Pago, envíos en
-Argentina y panel de administración de la plataforma. Inspirada funcionalmente
-en Shopify, con identidad y código propios.
+Sistema digital del negocio propio (marca única, Argentina). Prioridad del
+lanzamiento: **tienda online** de pequeños electrodomésticos y productos
+eléctricos (catálogo, carrito, checkout, Mercado Pago, envíos). Después:
+sección de **servicios profesionales** (web, sistemas, automatización, IA,
+datos). Arquitectura modular con aislamiento por tenant, sin funciones SaaS
+prematuras. Ver `docs/ROADMAP.md` y decisión D18.
 
-> Estado: **Fase 1 — base del proyecto** (API + infra). Ver `docs/ROADMAP.md`.
+> Estado: **Fase 2 en curso** (auth base verificada; siguen tenant/roles y
+> aislamiento). Ver `docs/PROGRESS.md`.
 
 ## Requisitos
 
@@ -51,7 +54,7 @@ Prisma (desde la raíz): `npx prisma generate|migrate dev|studio`.
 ## Variables de entorno
 
 Ver `.env.example`: `DATABASE_URL`, `PORT`, `API_PREFIX`, `CORS_ORIGIN`,
-`SESSION_SECRET`, `CSRF_SECRET`, `LOG_LEVEL`. Nunca versionar `.env`.
+`SESSION_TTL_DAYS`, `LOG_LEVEL`. Nunca versionar `.env`.
 
 ## Estructura
 

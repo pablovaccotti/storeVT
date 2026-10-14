@@ -1,5 +1,34 @@
 # Bitácora de progreso
 
+## 2026-10-14 (sesión 3) — Auditoría + pivote a negocio propio (plan)
+
+### Verificación del estado real (ejecutada)
+
+- Rama `master`, 3 commits, árbol limpio; DB `running healthy`.
+- `prisma migrate status` → al día (2 migraciones, sin alterar).
+- `npm run typecheck` → sin errores. `npm run test` → 24/24
+  (api 13, shared 3, validation 8).
+- Confirmado: 2a verificado (identity: 7 archivos, auth/CSRF/auditoría);
+  **2b y 2c sin empezar** (solo enum `Role` + modelo `Membership`; sin
+  `Store`, sin middlewares, sin suite de aislamiento); 2d pendiente.
+- Limpieza: eliminada sección duplicada y obsoleta de Fase 2 en BACKLOG.
+
+### Plan actualizado (pivote D18–D22, sin código nuevo esta sesión)
+
+- Se conserva: stack, monorepo, auth/sesiones/CSRF/auditoría, migraciones,
+  tenant isolation como base, decisiones D01–D17.
+- Se ajusta: ROADMAP (tienda propia primero, Fase 8 reducida, servicios y
+  SaaS en post-lanzamiento), BACKLOG, ARCHITECTURE (§1, §3, §5, §6),
+  README, DECISIONS D18–D22 (cuenta MP propia, compra sin registro,
+  `NotificationPort`, seed + aislamiento igual verificado).
+- No se revierte ningún commit ni se toca ninguna migración.
+
+### Próxima tarea concreta
+
+2b: `requireTenant`/`requireRole` + CRUD Tenant/Store + membresías + seed
+del negocio (bloquea Fase 3). Riesgos: guest checkout (D20) y MP sandbox
+llegan después; 7 avisos de `npm audit` siguen pendientes.
+
 ## 2026-10-14 (sesión 2) — Fase 2a auth base (verificado)
 
 ### Fase actual

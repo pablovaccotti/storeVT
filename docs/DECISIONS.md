@@ -148,3 +148,53 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
 - Decisión: la suite de `apps/api` exige DB (falla con mensaje claro si no
   hay) y CI levanta servicio Postgres + `migrate deploy`. Datos aislados por
   test (emails únicos + limpieza).
+
+## D18 — Pivote: negocio propio primero, SaaS después
+
+- Fecha: 2026-10-14. Estado: aceptada (pedido del dueño del producto).
+- Contexto: el objetivo inmediato es la tienda de electrodomésticos del
+  negocio propio (marca única), luego servicios profesionales; la plataforma
+  multi-comercio queda como evolución futura.
+- Decisión: se conserva stack, monorepo, módulos, tenant isolation y roles;
+  **no** se desarrollan para el lanzamiento facturación SaaS, onboarding
+  masivo, OAuth multi-vendedor ni panel global complejo. Tienda y servicios
+  conviven en una web con identidad común pero con modelos separados
+  (el pedido de productos no se fuerza al dominio de servicios).
+- Consecuencia: roadmap reorientado (Fases 3–7 = tienda; Fase 8 reducida;
+  servicios y SaaS en post-lanzamiento).
+
+## D19 — Mercado Pago con cuenta propia (sin multi-vendedor)
+
+- Fecha: 2026-10-14. Estado: aceptada.
+- Decisión: una sola cuenta del negocio, credenciales (prueba y producción)
+  por variables de entorno; diseño multi-vendedor explícitamente diferido.
+- Consecuencia: `PaymentProvider` nace con un único `MerchantAccount`
+  configurado; el futuro multi-vendedor requerirá diseño separado.
+
+## D20 — Compra sin registro obligatorio
+
+- Fecha: 2026-10-14. Estado: aceptada (diseño; implementación Fases 4–5).
+- Decisión: el checkout pide solo los datos necesarios (contacto, entrega);
+  `Customer` existe sin `User` asociado; si el email coincide con un usuario,
+  se vincula sin exigir login. Anti-abuso: rate-limit, reserva con expiración
+  y revalidación server-side en cada paso.
+- Consecuencia: identidad (Fase 2) cubre equipo/admin; el comprador invitado
+  es un caso del dominio comercial, no una cuenta.
+
+## D21 — Abstracción de notificaciones sin bloquear (proveedor pendiente)
+
+- Fecha: 2026-10-14. Estado: aceptada.
+- Decisión: puerto `NotificationPort` (`sendRecoveryEmail`, registro de
+  intentos) con adaptador `LogNotification` en desarrollo; el proveedor real
+  se elige después sin frenar tienda/checkout. Consentimiento y base legal
+  registrados por intento (D16).
+- Consecuencia: el recupero mide conversiones desde el día uno aunque el
+  email salga por log.
+
+## D22 — Operar un solo tenant con aislamiento verificado
+
+- Fecha: 2026-10-14. Estado: aceptada.
+- Decisión: seed del tenant del negocio + usuario OWNER inicial; la suite
+  de aislamiento A-vs-B (2c) se ejecuta igual para dejar el aislamiento
+  probado ante la evolución SaaS.
+- Consecuencia: 2b incluye seed reproducible; 2c no se salta por "operar uno".

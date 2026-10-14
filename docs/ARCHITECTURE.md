@@ -2,9 +2,11 @@
 
 ## 1. Visión
 
-Plataforma SaaS multitienda para ecommerce en Argentina: un backend único
-multi-tenant con tres frontends diferenciados (tienda pública, panel del
-comerciante, administración de plataforma).
+Sistema digital del negocio propio (marca única) con dos áreas en una misma
+web pública: **Tienda** de electrodomésticos (prioridad del lanzamiento) y
+**Servicios profesionales** (posterior). Backend único modular que conserva
+aislamiento por tenant y roles para una eventual evolución multi-comercio,
+sin desarrollar funciones SaaS prematuras (D18).
 
 ## 2. Estilo arquitectónico
 
@@ -23,12 +25,12 @@ comerciante, administración de plataforma).
 
 ## 3. Aplicaciones
 
-| App               | Directorio            | Fase | Responsabilidad                              |
-| ----------------- | --------------------- | ---- | -------------------------------------------- |
-| API               | `apps/api`            | 1    | REST `/api/v1`, auth, lógica de negocio      |
-| Tienda pública    | `apps/storefront`     | 4    | Catálogo público, carrito, checkout          |
-| Panel comerciante | `apps/admin`          | 3–7  | Dashboard, productos, pedidos, configuración |
-| Admin plataforma  | `apps/platform-admin` | 8    | Comercios, planes, auditoría                 |
+| App               | Directorio            | Fase  | Responsabilidad                              |
+| ----------------- | --------------------- | ----- | -------------------------------------------- |
+| API               | `apps/api`            | 1     | REST `/api/v1`, auth, lógica de negocio      |
+| Web pública       | `apps/storefront`     | 4     | Marca única: Tienda; Servicios (posterior)   |
+| Panel del negocio | `apps/admin`          | 3–7   | Dashboard, productos, pedidos, configuración |
+| Admin plataforma  | `apps/platform-admin` | dif.  | Diferido: solo lo que pida el negocio (F. 8) |
 
 Rutas, permisos y responsabilidades separados; componentes/tipos compartidos
 vía `packages/ui` (fase de frontends).
@@ -55,22 +57,25 @@ entidades se agregan en sus fases (ver `docs/ROADMAP.md`).
 
 ## 5. Seguridad
 
-- Sesiones en cookie `HttpOnly`, `Secure`, `SameSite=Lax` + CSRF por token
-  doble-submit (detalle en Fase 2, `docs/SECURITY.md`).
-- Argon2id o bcrypt para contraseñas; rate-limit en auth; auditoría en
+- Sesiones en cookie `HttpOnly`, `Secure`, `SameSite=Lax` + CSRF ligado a
+  sesión (ver `docs/SECURITY.md`).
+- Contraseñas con scrypt versionado (D13); rate-limit en auth; auditoría en
   `AuditLog` para operaciones sensibles.
 - CORS restringido por origen configurado; Helmet; paginación con límites;
   logs sin secretos ni PII innecesaria; `docs/SECURITY.md` como referencia.
-- Credenciales de Mercado Pago por comercio, cifradas (clave fuera de la base
-  y del repo). Nunca una cuenta única de la plataforma salvo modelo de negocio
-  explícito (ver `docs/MERCADO_PAGO.md` en Fase 6).
+- Credenciales de Mercado Pago de la cuenta propia por variables de entorno
+  (D19); el modelo multi-vendedor queda explícitamente diferido
+  (ver `docs/MERCADO_PAGO.md` en Fase 6).
 
 ## 6. Integraciones (diseño por interfaces)
 
 - **Pagos**: interfaz `PaymentProvider` (`createPreference`, `handleWebhook`,
-  `getPaymentStatus`, `refund`). Implementación Fase 6: `MercadoPagoProvider`
-  - `MockProvider` para desarrollo. Webhooks con verificación de firma,
-    idempotencia por `providerEventId` y conciliación por consulta oficial.
+  `getPaymentStatus`, `refund`). Cuenta propia del negocio por variables de
+  entorno (D19); `MercadoPagoProvider` + `MockProvider` para desarrollo.
+  Webhooks con verificación de firma, idempotencia por `providerEventId` y
+  conciliación por consulta oficial.
+- **Notificaciones**: puerto `NotificationPort` con adaptador `LogNotification`
+  hasta elegir proveedor (D21); cada intento registra consentimiento y estado.
 - **Envíos**: interfaz `ShippingProvider` + métodos manuales configurados por
   el comerciante (retiro, entrega local, tarifa fija, gratis condicionado).
   Cálculo siempre en servidor (Fase 7, `docs/SHIPPING.md`).
