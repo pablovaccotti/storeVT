@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "../..",
+    "types": ["node"],
+    "noEmit": true,
+    "paths": {
+      "@tienda-saas/shared": ["../../packages/shared/src/index.ts"],
+      "@tienda-saas/validation": ["../../packages/validation/src/index.ts"]
+    }
+  },
+  "include": ["src", "tests", "vitest.config.ts"]
+}

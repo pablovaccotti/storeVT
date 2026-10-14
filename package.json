@@ -1,0 +1,26 @@
+{
+  "name": "tienda-saas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@10.8.2",
+  "workspaces": [
+    "apps/api",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w apps/api",
+    "build": "npm run build -w packages/shared && npm run build -w packages/validation && npm run build -w apps/api",
+    "start": "npm run start -w apps/api",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "dotenv": "^18.0.8",
+    "prettier": "^3.0.0",
+    "prisma": "^7.10.0",
+    "typescript": "~5.9.3"
+  }
+}
