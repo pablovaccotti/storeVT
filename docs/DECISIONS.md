@@ -97,3 +97,54 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
 - Decisión: `Pool` de `pg` + `PrismaPg` en `apps/api/src/lib/prisma.ts`;
   sin `DATABASE_URL` el cliente no se crea y el health informa `db: "down"`.
 - Consecuencia: dependencia real `pg` + `@prisma/adapter-pg` en la API.
+
+## D13 — Hash de contraseñas con scrypt (`node:crypto`)
+
+- Fecha: 2026-10-14. Estado: aceptada, reversible.
+- Contexto: se necesita hash seguro sin dependencias nativas (riesgo de
+  compilación en Windows con bcrypt/argon2).
+- Decisión: scrypt estándar (`N=16384, r=8, p=1`, 64 bytes, sal de 16 bytes,
+  comparación en tiempo constante), formato versionado `scrypt$1$sal$hash`.
+- Alternativas: argon2id (ideal, requiere nativo; reevaluar en despliegue
+  Linux), bcrypt (límite 72 bytes, nativo).
+- Consecuencia: el formato versionado permite migrar el algoritmo sin
+  invalidar hashes existentes.
+
+## D14 — Sesiones en DB + cookie segura + CSRF ligado a sesión
+
+- Fecha: 2026-10-14. Estado: aceptada.
+- Decisión: tabla `Session` (token aleatorio de 32 bytes, se almacena solo
+  su SHA-256; expiración configurable, revocación explícita). Cookie `sid`
+  `HttpOnly` + `SameSite=Lax` (+`Secure` en producción). CSRF: token por
+  sesión entregado en cookie legible y exigido en header `x-csrf-token` en
+  mutaciones, validado contra la fila de sesión (no solo doble-submit).
+- Consecuencia: logout = revocación real; `requireAuth` resuelve identidad
+  desde sesión válida, base de D08.
+
+## D15 — Modelo de checkout y pedido pendiente
+
+- Fecha: 2026-10-14. Estado: aceptada (diseño; implementación Fases 5–6).
+- Decisión: `CheckoutSession` con token seguro por carrito/tenant, 5 pasos
+  con revalidación server-side y expiración; el `Order` en `PENDING` se crea
+  al iniciar el pago; el `Payment` solo sale de `PENDING` por evento
+  verificado o conciliación oficial. Detalle y máquinas de estado en
+  `ARCHITECTURE.md` §9.
+- Consecuencia: el carrito nunca mezcla tenants; el recupero revalida todo.
+
+## D16 — Política de abandono con exclusiones
+
+- Fecha: 2026-10-14. Estado: aceptada (diseño; implementación Fase 5).
+- Decisión: umbral configurable (defecto 24 h) + progreso mínimo; se excluyen
+  convertidos, expirados y pagos pendientes en ventana de verificación; un
+  solo recupero activo por carrito; notificaciones solo con contacto provisto
+  y consentimiento, todo auditado (`RecoveryAttempt`, `NotificationLog`).
+- Consecuencia: ningún recordatorio mientras haya una operación por conciliar.
+
+## D17 — Tests de API con Postgres real desde Fase 2
+
+- Fecha: 2026-10-14. Estado: aceptada.
+- Contexto: auth/pedidos no pueden probarse sin base; los tests de Fase 1
+  toleraban `db: down`.
+- Decisión: la suite de `apps/api` exige DB (falla con mensaje claro si no
+  hay) y CI levanta servicio Postgres + `migrate deploy`. Datos aislados por
+  test (emails únicos + limpieza).

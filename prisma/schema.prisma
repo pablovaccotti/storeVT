@@ -1,5 +1,6 @@
 // Modelo fundacional (Fase 1): identidad + tenant.
-// El resto de entidades del dominio se agrega en sus fases. Ver ARCHITECTURE §4.
+// Fase 2a: sesiones persistidas + auditoría de seguridad.
+// El dominio comercial se diseña en ARCHITECTURE §9 y llega en sus fases.
 
 generator client {
   provider = "prisma-client-js"
@@ -30,6 +31,7 @@ model Tenant {
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
   memberships Membership[]
+  auditLogs   AuditLog[]
 
   @@map("tenants")
 }
@@ -43,6 +45,8 @@ model User {
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
   memberships     Membership[]
+  sessions        Session[]
+  auditActions    AuditLog[]   @relation("AuditActor")
 
   @@map("users")
 }
@@ -60,4 +64,40 @@ model Membership {
   @@index([tenantId])
   @@index([userId])
   @@map("memberships")
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  csrfToken String
+  expiresAt DateTime
+  revokedAt DateTime?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  tenantId    String?
+  actorUserId String?
+  action      String
+  entity      String?
+  entityId    String?
+  metadata    Json?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+  tenant      Tenant?  @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  actor       User?    @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_log")
 }

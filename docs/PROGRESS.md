@@ -1,5 +1,61 @@
 # Bitácora de progreso
 
+## 2026-10-14 (sesión 2) — Fase 2a auth base (verificado)
+
+### Fase actual
+
+Fase 2 `en curso` (2a verificado; siguen 2b tenant/roles, 2c aislamiento,
+2d recuperación/email).
+
+### Alcance ampliado (sin tocar Fases 0/1)
+
+- `ARCHITECTURE.md` §9: entidades comerciales (Cart, CheckoutSession, Order,
+  Payment, Shipment, recupero, promociones), máquinas de estado y reglas de
+  consistencia, política de abandono.
+- `ROADMAP.md`: Fase 2 por incrementos; Fases 4–7 con checkout por etapas,
+  ciclo de vida, abandonados y panel comercial.
+- `BACKLOG.md`: B2–B7 detallados; Fase 1 marcada verificada.
+- `DECISIONS.md`: D13 (scrypt) a D17 (tests con DB).
+- Nuevo `docs/SECURITY.md` (base de Fase 2).
+
+### Archivos creados/modificados (código)
+
+- `prisma/schema.prisma`: `Session`, `AuditLog` (+relaciones); migración
+  `20261014224139_auth_sessions_audit` aplicada (`sessions`, `audit_log`).
+- `apps/api/src/modules/identity/`: `password.ts` (scrypt),
+  `tokens.ts`, `repository.ts`, `service.ts`, `controller.ts`, `routes.ts`,
+  `auth.ts` (`requireAuth`, `requireCsrf`, tipado `req.auth`).
+- `apps/api/src/{app.ts (cookie-parser + router), lib/prisma.ts
+(requireDb), config/env.ts (SESSION_TTL_DAYS)}`.
+- `apps/api/tests/{auth.test.ts (10 tests), helpers.ts}`.
+- `apps/api/vitest.config.ts`: carga `.env` raíz (ver hallazgo).
+- `packages/validation`: `registerSchema`/`loginSchema` + 4 tests.
+- `packages/shared`: `CurrentUser`.
+- Deps api: `cookie-parser`, `@types/cookie-parser`.
+- `.env.example`: `SESSION_TTL_DAYS`; CI con servicio Postgres +
+  `migrate deploy`.
+
+### Comandos y resultados reales
+
+- `npx prisma migrate dev --name auth_sessions_audit`: aplicada;
+  `migrate status` → al día.
+- `npm run typecheck`: sin errores (3 workspaces).
+- `npm run test`: 24/24 en verde (api 13, shared 3, validation 8).
+- `npm run format:check`: conforme. `npm run build`: OK.
+
+### Hallazgos corregidos
+
+- @types/node no acepta 4 args en scrypt promisificado → wrapper con
+  promesa manual y parámetros explícitos.
+- `import.meta.dirname` no resolvió bien en `tests/setup.ts` bajo Vitest;
+  el `.env` se carga en `vitest.config.ts` (dirname probado por los alias).
+
+### Pendientes / próxima tarea
+
+- 2b: `requireTenant`/`requireRole` + CRUD Tenant/Store + membresías.
+- 2c: suite de aislamiento A-vs-B. 2d: proveedor de email (tu decisión).
+- `npm audit`: 7 avisos heredados siguen pendientes.
+
 ## 2026-10-14 — Fase 0 + Fase 1 (verificada)
 
 ### Fase actual

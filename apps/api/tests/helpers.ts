@@ -1,0 +1,48 @@
+import type { Response } from 'superagent';
+import { getPrisma } from '../src/lib/prisma.js';
+import { checkDatabase } from '../src/lib/prisma.js';
+
+// La suite de la API exige Postgres real desde Fase 2 (D17).
+export async function requireTestDb(): Promise<void> {
+  if (!(await checkDatabase())) {
+    throw new Error(
+      'Tests requieren Postgres en marcha: docker compose up -d db (con .env y DATABASE_URL)',
+    );
+  }
+}
+
+export async function cleanIdentityTables(): Promise<void> {
+  const db = getPrisma();
+  if (!db) {
+    throw new Error('Sin conexión a la base de datos');
+  }
+  await db.session.deleteMany();
+  await db.auditLog.deleteMany();
+  await db.membership.deleteMany();
+  await db.user.deleteMany();
+  await db.tenant.deleteMany();
+}
+
+export function uniqueEmail(prefix: string): string {
+  const rand = Math.floor(Math.random() * 1_000_000);
+  return `${prefix}-${Date.now()}-${rand}@test.local`;
+}
+
+export function parseCookies(res: Response): Record<string, string> {
+  const raw = (res.headers['set-cookie'] ?? []) as unknown as string[];
+  const out: Record<string, string> = {};
+  for (const entry of raw) {
+    const pair = entry.split(';')[0] ?? '';
+    const separator = pair.indexOf('=');
+    if (separator > 0) {
+      out[pair.slice(0, separator).trim()] = pair.slice(separator + 1).trim();
+    }
+  }
+  return out;
+}
+
+export function cookieHeader(cookies: Record<string, string>): string {
+  return Object.entries(cookies)
+    .map(([key, value]) => `${key}=${value}`)
+    .join('; ');
+}

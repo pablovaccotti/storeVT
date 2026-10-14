@@ -49,8 +49,9 @@ vía `packages/ui` (fase de frontends).
   liberación (diseño en Fase 5).
 
 Modelo inicial (Fase 1): `Tenant`, `User`, `Membership`, enum `Role`
-(`PLATFORM_ADMIN`, `OWNER`, `ADMIN`, `STAFF`, `CUSTOMER`). El resto de
-entidades del §6 del brief se agregan en sus fases (ver `docs/ROADMAP.md`).
+(`PLATFORM_ADMIN`, `OWNER`, `ADMIN`, `STAFF`, `CUSTOMER`). Sesiones y auditoría
+en Fase 2 (`Session`, `AuditLog`). El dominio comercial se diseña en §9 y sus
+entidades se agregan en sus fases (ver `docs/ROADMAP.md`).
 
 ## 5. Seguridad
 
@@ -93,3 +94,80 @@ Pirámide: unitarias (precios, descuentos, stock, permisos, envío) →
 integración (API + Postgres real, aislamiento tenant, idempotencia webhooks) →
 E2E (los 10 recorridos del brief, desde Fase 4). Datos deterministas y
 aislados; jamás pruebas destructivas sobre datos reales.
+
+## 9. Dominio comercial: entidades, estados y consistencia (Fases 4–7)
+
+Diseño previo a cualquier migración comercial. Sin entidades duplicadas: cada
+concepto existe una sola vez y todo lo comercial cuelga de `tenantId`.
+
+### 9.1 Entidades
+
+- **Compra**: `Customer` (por tenant, opcionalmente ligado a `User`),
+  `Address` (entrega/facturación), `Cart` (`tenantId`, `customerId?`,
+  `status`, `lastActivityAt`, `checkoutStep`, `convertedOrderId?`),
+  `CartItem` (variante, cantidad, precio snapshot solo informativo: el
+  precio válido se recalcula en servidor).
+- **Checkout**: `CheckoutSession` (`token` seguro único, `cartId`,
+  `customerId?`, `orderId?`, `currentStep`, `contactJson`, `addressId?`,
+  `shippingMethodId?`, `paymentMethod`, `expiresAt`). Un checkout pertenece a
+  un único carrito de un único tenant; expiran y no se reutilizan tras
+  convertir.
+- **Pedido**: `Order` (`tenantId`, `number` único por tenant, `status`,
+  `paymentStatus`, `shipmentStatus`, `currency`, totales server-side,
+  `contactJson`, `addressId`), `OrderItem` (snapshot inmutable: nombre,
+  variante, SKU, precio y descuento aplicados), `OrderEvent` (historial).
+- **Pagos**: `Payment` (`orderId`, `provider`, `providerPaymentId?`,
+  `status`, `amount`, idempotencia por `providerEventId` en `PaymentEvent`),
+  `Refund` (según capacidad real del proveedor). Los cobros del SaaS
+  (`Subscription`) son un dominio separado y nunca comparten `Payment`.
+- **Envíos**: `ShippingMethod` (manual por comercio: retiro, entrega local,
+  tarifa fija, gratis condicionado), `ShippingZone` (localidades/CP),
+  `Shipment` (`orderId`, `status`, `trackingNumber?`, `ShipmentEvent`).
+- **Recupero**: `CartRecoveryToken` (`cartId`, token único, `expiresAt`,
+  `usedAt?`, un solo uso efectivo), `RecoveryAttempt`
+  (`cartId`, `channel`, `status`: enviado/entregado/convertido/fallido,
+  consentimiento registrado), `NotificationLog` (email hoy, WhatsApp futuro).
+- **Promociones**: `Coupon`/`Promotion` con vigencia, límites, mínimos y
+  alcance (ya previstas; se detallan en Fase 7).
+
+### 9.2 Máquinas de estado (transiciones permitidas)
+
+- `Order.status`: `PENDING → CONFIRMED → PREPARING → SHIPPED → DELIVERED`;
+  laterales: `→ CANCELLED` (desde `PENDING`/`CONFIRMED`), `→ REFUNDED`
+  (vía `Refund` aceptado). Ninguna transición retrocede salvo `CANCELLED`.
+- `Payment.status`: `PENDING → APPROVED | REJECTED | CANCELLED`;
+  `APPROVED → REFUNDED` (total/parcial). Solo un webhook **verificado** o la
+  conciliación oficial mueven desde `PENDING`; jamás el retorno del navegador
+  ni el frontend.
+- `Shipment.status`: `PENDING → PREPARING → DISPATCHED → DELIVERED`;
+  `→ CANCELLED`. El comerciante solo puede preparar/despachar pedidos con
+  `paymentStatus = APPROVED` (o pago contra entrega si el método lo define).
+- `Cart.status`: `ACTIVE → ABANDONED → RECOVERED | CONVERTED | EXPIRED`.
+  `ABANDONED` solo por la política documentada (§9.4); `CONVERTED` solo vía
+  pedido confirmado/pagado.
+- `CheckoutSession`: avanza `CONTACT → ADDRESS → SHIPPING → PAYMENT →
+REVIEW → CONVERTED | EXPIRED`; cada paso revalida en servidor.
+
+### 9.3 Reglas de consistencia
+
+1. Importes (productos, descuentos, envío, total) calculados en servidor;
+   el cliente envía selecciones, nunca totales.
+2. Un carrito/checkout/pedido pertenece a un solo tenant; el enlace de
+   recupero restaura y **revalida** precios, stock y promociones.
+3. Stock: sin decremento al abrir el checkout; reserva con expiración y
+   liberación explícita; protección anti-sobreventa transaccional.
+4. Pedido pendiente creado al iniciar el pago; pago aprobado solo por evento
+   verificado; idempotencia ante webhooks repetidos o desordenados.
+5. Reembolsos y cancelaciones según estado y capacidad real del proveedor;
+   todo cambio relevante queda en `OrderEvent`/`PaymentEvent`/`ShipmentEvent`.
+
+### 9.4 Política de abandono (configurable, por tienda a futuro)
+
+- Umbral por defecto `CART_ABANDONED_AFTER_MINUTES = 1440` (24 h) desde
+  `lastActivityAt`, con progreso mínimo (`checkoutStep > CONTACT` o email
+  conocido) para evitar ruido.
+- Exclusiones: carritos `CONVERTED`/`EXPIRED`; checkouts con pago `PENDING`
+  dentro de la ventana de verificación (sin recordatorios mientras haya una
+  operación por conciliar); un solo recupero activo por carrito.
+- Notificaciones solo con datos de contacto provistos por el comprador y
+  consentimiento registrado; cada envío/intento/conversión se audita.

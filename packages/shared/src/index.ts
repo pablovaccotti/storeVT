@@ -17,6 +17,12 @@ export interface ApiErrorBody {
   };
 }
 
+export interface CurrentUser {
+  id: string;
+  email: string;
+  name: string | null;
+}
+
 export interface PaginationParams {
   page: number;
   pageSize: number;

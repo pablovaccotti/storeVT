@@ -1,5 +1,10 @@
+import dotenv from 'dotenv';
 import path from 'node:path';
 import { defineConfig } from 'vitest/config';
+
+// Los tests de la API exigen Postgres real (D17). Se carga el .env de la raíz
+// del repo; en CI la DATABASE_URL ya viene del entorno (dotenv no la pisa).
+dotenv.config({ path: path.resolve(import.meta.dirname, '../../.env') });
 
 export default defineConfig({
   test: {
