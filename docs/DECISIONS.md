@@ -198,3 +198,14 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
   de aislamiento A-vs-B (2c) se ejecuta igual para dejar el aislamiento
   probado ante la evolución SaaS.
 - Consecuencia: 2b incluye seed reproducible; 2c no se salta por "operar uno".
+
+## D23 — Categorías a nivel de tenant (no de tienda)
+
+- Fecha: 2026-10-14. Estado: aceptada (Fase 3a).
+- Contexto: lanzamiento con una sola tienda; las categorías se comparten sin
+  costo y el slug único por tenant evita colisiones.
+- Decisión: `Category` cuelga de `tenantId` (`@@unique([tenantId, slug])`,
+  `parentId` auto-relación con `Restrict`); los productos (3b) referenciarán
+  tienda + categorías.
+- Consecuencia: si un tenant necesitara taxonomías por tienda, se agrega
+  `storeId` con migración; el contrato actual no lo impide.

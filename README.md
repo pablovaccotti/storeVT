@@ -7,8 +7,8 @@ sección de **servicios profesionales** (web, sistemas, automatización, IA,
 datos). Arquitectura modular con aislamiento por tenant, sin funciones SaaS
 prematuras. Ver `docs/ROADMAP.md` y decisión D18.
 
-> Estado: **Fase 2 en curso** (auth base verificada; siguen tenant/roles y
-> aislamiento). Ver `docs/PROGRESS.md`.
+> Estado: **Fase 3 en curso** (categorías verificadas; siguen productos,
+> stock e importación). Ver `docs/PROGRESS.md`.
 
 ## Requisitos
 

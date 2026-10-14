@@ -46,14 +46,19 @@ Incrementos:
       documentado como pendiente (requiere decisión del proveedor).
 - Criterio de salida: tests de aislamiento + `docs/SECURITY.md` completo.
 
-## Fase 3 — Catálogo e inventario (tienda propia) — `pendiente`
+## Fase 3 — Catálogo e inventario (tienda propia) — `en curso`
 
-CRUD productos (nombre, descripción, marca, imágenes, SKU, variantes, precio
-ARS + promocional opcional, estado borrador/publicado), categorías y
-subcategorías, stock con movimientos y alertas, búsqueda/filtros/orden/
-paginación server-side, importación CSV (preview + validación +
-confirmación), panel `admin` de productos. Sin productos, precios ni
-disponibilidad inventados. Criterio: catálogo persistido y probado vía API.
+- [x] **3a. Categorías**: CRUD con alcance por tenant, subcategorías
+      (`parentId`), slug único por tenant, anti-ciclos, borrado bloqueado con
+      hijas, roles OWNER/ADMIN, aislamiento verificado.
+      (Verificado 2026-10-14.)
+- [ ] **3b. Productos**: crear/editar/publicar, marca, SKU, variantes,
+      imágenes, precios ARS + promocional, categorías, búsqueda/filtros.
+- [ ] **3c. Stock**: movimientos, ajustes con motivo, alertas bajo stock,
+      anti-sobreventa.
+- [ ] **3d. CSV**: importación con preview/validación/confirmación.
+- [ ] **3e. Panel admin de catálogo**.
+- Criterio: catálogo persistido y probado vía API, sin datos inventados.
 
 ## Fase 4 — Web pública: tienda — `pendiente`
 

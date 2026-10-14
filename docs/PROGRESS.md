@@ -1,5 +1,29 @@
 # Bitácora de progreso
 
+## 2026-10-14 (sesión 5) — Fase 3a categorías (verificado)
+
+### Implementado
+
+- Schema: `Category` (tenant, slug único por tenant, `parentId` con
+  `Restrict`, posición, activo); migración `catalog_categories` aplicada.
+- Módulo `catalog`: CRUD con `requireTenant`/`requireRole` (OWNER/ADMIN
+  mutan, STAFF lee), CSRF en mutaciones, anti-ciclos (caminata de ancestros),
+  borrado bloqueado con hijas (409 + red P2003), P2002 → 409, auditoría.
+- Tests: 8 integración (CRUD, subcategorías, validación, slugs por tenant,
+  mover a raíz, hijas, ciclos, STAFF/aislamiento) + 4 validación.
+- Decisión D23 (categorías a nivel tenant). Sin datos de ejemplo en seed.
+
+### Comandos y resultados reales
+
+- `migrate dev --name catalog_categories` aplicada; `migrate status` al día.
+- `typecheck` limpio; `test` 53/53 (api 33, shared 3, validation 17);
+  `format:check` conforme; `build` OK.
+
+### Próxima tarea
+
+3b: productos (marca, SKU, variantes, imágenes locales, precios, link a
+categorías). 2d email sigue pendiente (no bloquea).
+
 ## 2026-10-14 (sesión 4) — Fase 2b + 2c verificadas
 
 ### Estado

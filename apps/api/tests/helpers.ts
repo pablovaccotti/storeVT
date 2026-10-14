@@ -16,6 +16,7 @@ export async function cleanIdentityTables(): Promise<void> {
   if (!db) {
     throw new Error('Sin conexión a la base de datos');
   }
+  await db.category.deleteMany();
   await db.store.deleteMany();
   await db.session.deleteMany();
   await db.auditLog.deleteMany();

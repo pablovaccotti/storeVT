@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  categoryCreateSchema,
+  categoryUpdateSchema,
   healthResponseSchema,
   loginSchema,
   membershipCreateSchema,
@@ -98,5 +100,32 @@ describe('membershipCreateSchema', () => {
     expect(() =>
       membershipCreateSchema.parse({ email: 'a@b.local', role: 'PLATFORM_ADMIN' }),
     ).toThrow();
+  });
+});
+
+describe('categoryCreateSchema', () => {
+  it('aplica position e isActive por defecto', () => {
+    expect(categoryCreateSchema.parse({ name: 'Cocina', slug: 'cocina' })).toEqual({
+      name: 'Cocina',
+      slug: 'cocina',
+      position: 0,
+      isActive: true,
+    });
+  });
+
+  it('rechaza position negativa', () => {
+    expect(() =>
+      categoryCreateSchema.parse({ name: 'Cocina', slug: 'cocina', position: -1 }),
+    ).toThrow();
+  });
+});
+
+describe('categoryUpdateSchema', () => {
+  it('acepta mover a raíz con parentId null', () => {
+    expect(categoryUpdateSchema.parse({ parentId: null })).toEqual({ parentId: null });
+  });
+
+  it('exige al menos un campo', () => {
+    expect(() => categoryUpdateSchema.parse({})).toThrow();
   });
 });

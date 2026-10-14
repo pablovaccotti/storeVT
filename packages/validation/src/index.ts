@@ -87,3 +87,35 @@ export const membershipCreateSchema = z.object({
 });
 
 export type MembershipCreateInput = z.infer<typeof membershipCreateSchema>;
+
+// IDs opacos: formato no validado aquí (el 404 ante inexistente es la
+// respuesta); evita acoplar a un formato de cuid concreto.
+const idSchema = z.string().min(1).max(64);
+
+export const categoryCreateSchema = z.object({
+  name: nameSchema,
+  slug: slugSchema,
+  parentId: idSchema.nullish(),
+  position: z.coerce.number().int().min(0).max(1000000).default(0),
+  isActive: z.boolean().default(true),
+});
+
+export type CategoryCreateInput = z.infer<typeof categoryCreateSchema>;
+
+export const categoryUpdateSchema = z
+  .object({
+    name: nameSchema.optional(),
+    parentId: idSchema.nullable().optional(),
+    position: z.coerce.number().int().min(0).max(1000000).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(
+    (value) =>
+      value.name !== undefined ||
+      value.parentId !== undefined ||
+      value.position !== undefined ||
+      value.isActive !== undefined,
+    { message: 'Nada para actualizar' },
+  );
+
+export type CategoryUpdateInput = z.infer<typeof categoryUpdateSchema>;

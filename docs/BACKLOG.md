@@ -29,9 +29,10 @@
       (Verificado 2026-10-14.)
 - [ ] B2.7 `docs/SECURITY.md` completo (base en B2.1).
 
-## Fase 3 — Catálogo e inventario
+## Fase 3 — Catálogo e inventario (en curso)
 
-- [ ] B3.1 Productos, variantes, categorías, imágenes (StorageProvider local).
+- [x] B3.0 Categorías y subcategorías con alcance tenant (verificado).
+- [ ] B3.1 Productos, variantes, imágenes (StorageProvider local), precios.
 - [ ] B3.2 Inventario: movimientos, ajustes con motivo, alertas.
 - [ ] B3.3 Importación CSV con preview/validación/confirmación.
 - [ ] B3.4 Panel admin de catálogo.
