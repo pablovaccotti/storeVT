@@ -1,5 +1,6 @@
 // Modelo fundacional (Fase 1): identidad + tenant.
 // Fase 2a: sesiones persistidas + auditoría de seguridad.
+// Fase 2b: tienda del comercio + seed del negocio propio.
 // El dominio comercial se diseña en ARCHITECTURE §9 y llega en sus fases.
 
 generator client {
@@ -23,6 +24,11 @@ enum TenantStatus {
   SUSPENDED
 }
 
+enum StoreStatus {
+  ACTIVE
+  INACTIVE
+}
+
 model Tenant {
   id          String       @id @default(cuid())
   name        String
@@ -32,6 +38,7 @@ model Tenant {
   updatedAt   DateTime     @updatedAt
   memberships Membership[]
   auditLogs   AuditLog[]
+  stores      Store[]
 
   @@map("tenants")
 }
@@ -64,6 +71,23 @@ model Membership {
   @@index([tenantId])
   @@index([userId])
   @@map("memberships")
+}
+
+model Store {
+  id        String      @id @default(cuid())
+  tenantId  String
+  name      String
+  slug      String
+  status    StoreStatus @default(ACTIVE)
+  currency  String      @default("ARS")
+  timezone  String      @default("America/Argentina/Buenos_Aires")
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  tenant    Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+  @@map("stores")
 }
 
 model Session {

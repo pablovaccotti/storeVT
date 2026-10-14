@@ -4,14 +4,12 @@ import type { LoginInput, RegisterInput } from '@tienda-saas/validation';
 import { getEnv } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
 import { getLogger } from '../../lib/logger.js';
+import type { RequestContext } from '../../lib/validation.js';
 import { hashPassword, verifyPassword } from './password.js';
 import type { IdentityRepository } from './repository.js';
 import { hashToken, newCsrfToken, newSessionToken } from './tokens.js';
 
-export interface RequestContext {
-  ip: string | null;
-  userAgent: string | null;
-}
+export type { RequestContext };
 
 export interface IssuedSession {
   token: string;

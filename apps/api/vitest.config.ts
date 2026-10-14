@@ -9,6 +9,10 @@ dotenv.config({ path: path.resolve(import.meta.dirname, '../../.env') });
 export default defineConfig({
   test: {
     environment: 'node',
+    // Los archivos comparten una misma base: se ejecutan en un solo worker
+    // para que las limpiezas (beforeEach) no se pisen entre sí (D17).
+    pool: 'forks',
+    poolOptions: { forks: { singleFork: true } },
   },
   resolve: {
     alias: {

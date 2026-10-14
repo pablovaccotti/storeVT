@@ -7,6 +7,7 @@ import morgan from 'morgan';
 import { getEnv } from './config/env.js';
 import { errorHandler, notFoundHandler } from './lib/errors.js';
 import { identityRouter } from './modules/identity/routes.js';
+import { tenantsRouter } from './modules/tenants/routes.js';
 import { healthRouter } from './routes/health.js';
 
 export function createApp(): express.Express {
@@ -31,6 +32,7 @@ export function createApp(): express.Express {
 
   app.use(env.API_PREFIX, healthRouter);
   app.use(env.API_PREFIX, identityRouter);
+  app.use(env.API_PREFIX, tenantsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -16,6 +16,7 @@ export async function cleanIdentityTables(): Promise<void> {
   if (!db) {
     throw new Error('Sin conexión a la base de datos');
   }
+  await db.store.deleteMany();
   await db.session.deleteMany();
   await db.auditLog.deleteMany();
   await db.membership.deleteMany();
@@ -45,4 +46,15 @@ export function cookieHeader(cookies: Record<string, string>): string {
   return Object.entries(cookies)
     .map(([key, value]) => `${key}=${value}`)
     .join('; ');
+}
+
+export function authedHeaders(
+  cookies: Record<string, string>,
+  withCsrf = false,
+): Record<string, string> {
+  const headers: Record<string, string> = { Cookie: cookieHeader(cookies) };
+  if (withCsrf && cookies['csrf']) {
+    headers['x-csrf-token'] = cookies['csrf'];
+  }
+  return headers;
 }

@@ -26,6 +26,8 @@ const emailSchema = z
   .max(254, 'El correo es demasiado largo')
   .email('El correo no es válido');
 
+export { emailSchema };
+
 export const registerSchema = z.object({
   email: emailSchema,
   name: z.string().trim().min(1).max(120).nullish(),
@@ -43,3 +45,45 @@ export const loginSchema = z.object({
 });
 
 export type LoginInput = z.infer<typeof loginSchema>;
+
+const slugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(1, 'El slug es obligatorio')
+  .max(63, 'El slug es demasiado largo')
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Slug inválido (minúsculas, números y guiones)');
+
+const nameSchema = z.string().trim().min(1, 'El nombre es obligatorio').max(120);
+
+export const tenantCreateSchema = z.object({
+  name: nameSchema,
+  slug: slugSchema,
+});
+
+export type TenantCreateInput = z.infer<typeof tenantCreateSchema>;
+
+export const storeCreateSchema = z.object({
+  name: nameSchema,
+  slug: slugSchema,
+});
+
+export type StoreCreateInput = z.infer<typeof storeCreateSchema>;
+
+export const storeUpdateSchema = z
+  .object({
+    name: nameSchema.optional(),
+    status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+  })
+  .refine((value) => value.name !== undefined || value.status !== undefined, {
+    message: 'Nada para actualizar',
+  });
+
+export type StoreUpdateInput = z.infer<typeof storeUpdateSchema>;
+
+export const membershipCreateSchema = z.object({
+  email: emailSchema,
+  role: z.enum(['OWNER', 'ADMIN', 'STAFF']),
+});
+
+export type MembershipCreateInput = z.infer<typeof membershipCreateSchema>;

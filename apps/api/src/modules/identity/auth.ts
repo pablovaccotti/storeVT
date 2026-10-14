@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { Role, TenantStatus } from '@prisma/client';
 import { AppError, asyncHandler } from '../../lib/errors.js';
 import { requireDb } from '../../lib/prisma.js';
 import { createIdentityRepository } from './repository.js';
@@ -17,6 +18,11 @@ declare global {
         sessionId: string;
         email: string;
         csrfToken: string;
+      };
+      tenant?: {
+        tenantId: string;
+        role: Role;
+        tenantStatus: TenantStatus;
       };
     }
   }
@@ -51,4 +57,48 @@ export function requireCsrf(req: Request, _res: Response, next: NextFunction): v
     return;
   }
   next();
+}
+
+// Resuelve el tenant desde `req.params.tenantId` y verifica membresía vigente
+// (D08). Ante un tenant ajeno responde 404 para no revelar su existencia.
+export const requireTenant = asyncHandler(
+  async (req: Request, _res: Response, next: NextFunction) => {
+    const auth = req.auth;
+    if (!auth) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Sesión requerida');
+    }
+    const tenantId = req.params['tenantId'];
+    if (typeof tenantId !== 'string' || tenantId.length === 0) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Falta el identificador del comercio');
+    }
+    const repo = createIdentityRepository(requireDb());
+    const membership = await repo.findMembership(auth.userId, tenantId);
+    if (!membership) {
+      throw new AppError(404, 'NOT_FOUND', 'Recurso no encontrado');
+    }
+    if (membership.tenant.status !== TenantStatus.ACTIVE) {
+      throw new AppError(403, 'TENANT_SUSPENDED', 'Comercio suspendido');
+    }
+    req.tenant = {
+      tenantId: membership.tenantId,
+      role: membership.role,
+      tenantStatus: membership.tenant.status,
+    };
+    next();
+  },
+);
+
+export function requireRole(...allowed: Role[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    const tenant = req.tenant;
+    if (!tenant) {
+      next(new AppError(401, 'UNAUTHORIZED', 'Sesión requerida'));
+      return;
+    }
+    if (!allowed.includes(tenant.role)) {
+      next(new AppError(403, 'FORBIDDEN', 'Permisos insuficientes'));
+      return;
+    }
+    next();
+  };
 }

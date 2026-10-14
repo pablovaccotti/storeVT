@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   healthResponseSchema,
   loginSchema,
+  membershipCreateSchema,
   paginationSchema,
   registerSchema,
+  storeUpdateSchema,
+  tenantCreateSchema,
 } from '../src/index.js';
 
 describe('paginationSchema', () => {
@@ -61,5 +64,39 @@ describe('loginSchema', () => {
 
   it('rechaza contraseña vacía', () => {
     expect(() => loginSchema.parse({ email: 'a@b.local', password: '' })).toThrow();
+  });
+});
+
+describe('tenantCreateSchema', () => {
+  it('acepta nombre y slug válidos', () => {
+    expect(tenantCreateSchema.parse({ name: 'Mi negocio', slug: 'mi-negocio' })).toEqual({
+      name: 'Mi negocio',
+      slug: 'mi-negocio',
+    });
+  });
+
+  it('rechaza slugs inválidos', () => {
+    expect(() => tenantCreateSchema.parse({ name: 'X', slug: 'Con Espacios!' })).toThrow();
+    expect(() => tenantCreateSchema.parse({ name: 'X', slug: '-inicial' })).toThrow();
+  });
+});
+
+describe('storeUpdateSchema', () => {
+  it('exige al menos un campo', () => {
+    expect(() => storeUpdateSchema.parse({})).toThrow();
+    expect(storeUpdateSchema.parse({ status: 'INACTIVE' })).toEqual({ status: 'INACTIVE' });
+  });
+
+  it('rechaza estados desconocidos', () => {
+    expect(() => storeUpdateSchema.parse({ status: 'ARCHIVED' })).toThrow();
+  });
+});
+
+describe('membershipCreateSchema', () => {
+  it('acepta roles del equipo y rechaza otros', () => {
+    expect(membershipCreateSchema.parse({ email: 'a@b.local', role: 'STAFF' })).toBeDefined();
+    expect(() =>
+      membershipCreateSchema.parse({ email: 'a@b.local', role: 'PLATFORM_ADMIN' }),
+    ).toThrow();
   });
 });

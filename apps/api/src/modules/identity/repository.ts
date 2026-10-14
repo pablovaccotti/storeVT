@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient, Role } from '@prisma/client';
 
 export interface CreateUserData {
   email: string;
@@ -44,6 +44,22 @@ export function createIdentityRepository(db: PrismaClient) {
     },
     revokeSession(id: string) {
       return db.session.update({ where: { id }, data: { revokedAt: new Date() } });
+    },
+    listMembershipsByUser(userId: string) {
+      return db.membership.findMany({
+        where: { userId },
+        include: { tenant: true },
+        orderBy: { createdAt: 'asc' },
+      });
+    },
+    findMembership(userId: string, tenantId: string) {
+      return db.membership.findUnique({
+        where: { userId_tenantId: { userId, tenantId } },
+        include: { tenant: true },
+      });
+    },
+    createMembership(data: { userId: string; tenantId: string; role: Role }) {
+      return db.membership.create({ data });
     },
     insertAudit(data: CreateAuditData) {
       return db.auditLog.create({
