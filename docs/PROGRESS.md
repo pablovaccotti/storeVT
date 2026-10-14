@@ -1,5 +1,39 @@
 # Bitácora de progreso
 
+## 2026-10-14 (sesión 4) — Fase 2b + 2c verificadas
+
+### Estado
+
+Fase 2 `en curso` (2a/2b/2c verificados; resta 2d email). Commits `b557038`
+(2b) y `2c22a35` (2c); historial reordenado en local sin remoto para que 2c
+contenga su suite (mismo contenido verificado, sin cambios de código).
+
+### 2b — Tenant, roles, stores, seed
+
+- Schema: `Store` + `StoreStatus`, migración `20261014230106_tenant_stores`.
+- `requireTenant` (`:tenantId` + membresía; ajeno → 404; suspendido → 403),
+  `requireRole`; endpoints tenants/stores/memberships con CSRF en mutaciones.
+- Creación atómica tenant+OWNER (transacción); P2002 → 409.
+- Seed idempotente `npx prisma db seed` (tenant+tienda+OWNER; verificado ×2).
+- Tests: 6 CRUD + 5 validación; suite api 25 + shared 3 + validation 13 = 41.
+
+### 2c — Aislamiento A-vs-B (6 tests, todos en verde)
+
+Lectura cruzada → 404, escritura cruzada → 404 (A intacto), inexistente →
+404, sin sesión → 401, sin CSRF → 403, suspendido → 403.
+
+### Comandos y resultados reales
+
+- `migrate dev --name tenant_stores` aplicada; `migrate status` al día.
+- `typecheck` limpio; `test` 41/41; `format:check` conforme; `build` OK.
+- Hallazgo: archivos de test en paralelo se pisaban la limpieza → Vitest en
+  un solo worker (`singleFork`, documentado en config).
+
+### Próxima tarea
+
+Fase 3: catálogo (categorías, productos, variantes, imágenes, stock).
+Resta decidir proveedor de email (2d, no bloquea).
+
 ## 2026-10-14 (sesión 3) — Auditoría + pivote a negocio propio (plan)
 
 ### Verificación del estado real (ejecutada)

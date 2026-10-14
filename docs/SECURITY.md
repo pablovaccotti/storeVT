@@ -23,10 +23,14 @@ como tal (sin afirmaciones de certificación legal).
 - Logout revoca la sesión y limpia cookies; `requireAuth` rechaza sesiones
   vencidas/revocadas con 401 `UNAUTHORIZED`.
 
-## 3. Autorización y tenant (Fase 2b–2c, pendiente)
+## 3. Autorización y tenant (Fase 2b–2c, implementado)
 
-- `requireTenant` + `requireRole` + repositorios con alcance obligatorio (D08).
-- Suite de aislamiento A-vs-B obligatoria antes de cerrar la fase.
+- `requireTenant` (tenant desde `:tenantId` + membresía vigente; ajeno →
+  404 para no revelar existencia; suspendido → 403) + `requireRole`
+  (403 `FORBIDDEN`). Ver D08.
+- Suite de aislamiento A-vs-B en verde (lectura, escritura, sesión, CSRF,
+  suspensión). Roles: OWNER gestiona miembros; ADMIN opera tiendas;
+  STAFF solo lectura en estos endpoints.
 
 ## 4. Pendiente (no implementado, no declarar terminado)
 

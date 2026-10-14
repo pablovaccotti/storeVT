@@ -19,10 +19,14 @@
       rate-limit en auth, CI con Postgres. (Verificado 2026-10-14.)
 - [ ] B2.2 Recuperación de contraseña y verificación de email (proveedor real
       o documentado como pendiente).
-- [ ] B2.3 Roles y permisos, `requireTenant`/`requireRole` (bloquea Fase 3).
-- [ ] B2.4 CRUD Tenant/Store básico + membresías + seed del negocio (D22).
-- [ ] B2.5 `AuditLog` operativo (base en B2.1; ampliar eventos).
-- [ ] B2.6 Suite de aislamiento multi-tenant (debe-fallar cruzado).
+- [x] B2.3 Roles y permisos, `requireTenant`/`requireRole` (bloquea Fase 3).
+      (Verificado 2026-10-14.)
+- [x] B2.4 CRUD Tenant/Store básico + membresías + seed del negocio (D22).
+      (Verificado 2026-10-14.)
+- [x] B2.5 `AuditLog` operativo (base en B2.1; ampliado a tenant/store/
+      membership en B2.2b). (Verificado 2026-10-14.)
+- [x] B2.6 Suite de aislamiento multi-tenant (debe-fallar cruzado).
+      (Verificado 2026-10-14.)
 - [ ] B2.7 `docs/SECURITY.md` completo (base en B2.1).
 
 ## Fase 3 — Catálogo e inventario
