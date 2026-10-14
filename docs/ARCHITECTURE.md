@@ -25,12 +25,12 @@ sin desarrollar funciones SaaS prematuras (D18).
 
 ## 3. Aplicaciones
 
-| App               | Directorio            | Fase  | Responsabilidad                              |
-| ----------------- | --------------------- | ----- | -------------------------------------------- |
-| API               | `apps/api`            | 1     | REST `/api/v1`, auth, lógica de negocio      |
-| Web pública       | `apps/storefront`     | 4     | Marca única: Tienda; Servicios (posterior)   |
-| Panel del negocio | `apps/admin`          | 3–7   | Dashboard, productos, pedidos, configuración |
-| Admin plataforma  | `apps/platform-admin` | dif.  | Diferido: solo lo que pida el negocio (F. 8) |
+| App               | Directorio            | Fase | Responsabilidad                              |
+| ----------------- | --------------------- | ---- | -------------------------------------------- |
+| API               | `apps/api`            | 1    | REST `/api/v1`, auth, lógica de negocio      |
+| Web pública       | `apps/storefront`     | 4    | Marca única: Tienda; Servicios (posterior)   |
+| Panel del negocio | `apps/admin`          | 3–7  | Dashboard, productos, pedidos, configuración |
+| Admin plataforma  | `apps/platform-admin` | dif. | Diferido: solo lo que pida el negocio (F. 8) |
 
 Rutas, permisos y responsabilidades separados; componentes/tipos compartidos
 vía `packages/ui` (fase de frontends).

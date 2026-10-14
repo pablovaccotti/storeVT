@@ -39,8 +39,8 @@ Incrementos:
       básico + membresías. Incluye seed del tenant del negocio + usuario OWNER
       (D22). Sin esto no hay catálogo con alcance (bloquea Fase 3).
 - [ ] **2c. Aislamiento**: suite que prueba que el tenant A no lee ni modifica
-  datos de B (debe-fallar cruzado). Aunque se opere un solo tenant, el
-  aislamiento queda verificado para el futuro.
+      datos de B (debe-fallar cruzado). Aunque se opere un solo tenant, el
+      aislamiento queda verificado para el futuro.
 - [ ] **2d. Recuperación y verificación de email**: con proveedor real o
       documentado como pendiente (requiere decisión del proveedor).
 - Criterio de salida: tests de aislamiento + `docs/SECURITY.md` completo.
