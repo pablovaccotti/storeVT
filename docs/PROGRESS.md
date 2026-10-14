@@ -17,7 +17,7 @@ Fase 1 `verificada`. Próxima: Fase 2 (identidad y aislamiento multi-tenant).
   TenantStatus), `prisma/migrations/20261014220843_init_foundation/`,
   `migration_lock.toml`.
 - API: `apps/api/src/{index,app.ts,config/env.ts,lib/{logger,errors,prisma}.ts,
-  routes/health.ts}`, `tests/health.test.ts`, `vitest.config.ts`,
+routes/health.ts}`, `tests/health.test.ts`, `vitest.config.ts`,
   `tsconfig{,.check}.json`.
 - Paquetes: `packages/shared` (tipos, `paginate`, tests),
   `packages/validation` (Zod: paginación, health; tests).
