@@ -1,5 +1,27 @@
 # Bitácora de progreso
 
+## 2026-10-15 (sesión 13) — Carga de catálogo de prueba (verificado)
+
+### Implementado
+
+- `scripts/seed-catalog.ts` (tsx): carga 10 categorías + 50 productos (58
+  variantes) vía API real con sesión OWNER (login + CSRF + `/tenants/mine`).
+  Idempotente (omite slugs/SKUs existentes, reporta conflictos), dry-run por
+  defecto, `--apply` para escribir. Sin imágenes (sin fuente, documentado).
+- Todos PUBLISHED al crear (flujo admitido: `status` es campo del alta).
+  Stock inicial generó movimientos INBOUND (Fase 3c) automáticamente.
+
+### Comandos y resultados reales
+
+- Dry-run limpio (10 cat + 50 prod planeados, 0 conflictos).
+- `--apply`: 10 categorías + 50 productos creados; 2ª corrida: 0 creados,
+  50 omitidos (idempotencia probada).
+- Verificación (solo lectura): 10 categorías, 50 productos, 50 slugs
+  únicos, 58 SKUs únicos, todo PUBLISHED, todo con categoría, precios y
+  stock válidos, 50 movimientos. Catálogo público `total=50`.
+- `tsc --strict` y Prettier del script en verde. Sin migraciones, sin
+  borrados, sin tests (vacían tablas), sin tocar el OWNER.
+
 ## 2026-10-15 (sesión 11) — Recuperación de acceso OWNER (herramienta lista)
 
 ### Diagnóstico (solo lectura)
