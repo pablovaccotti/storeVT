@@ -52,8 +52,11 @@ Incrementos:
       (`parentId`), slug único por tenant, anti-ciclos, borrado bloqueado con
       hijas, roles OWNER/ADMIN, aislamiento verificado.
       (Verificado 2026-10-14.)
-- [ ] **3b. Productos**: crear/editar/publicar, marca, SKU, variantes,
-      imágenes, precios ARS + promocional, categorías, búsqueda/filtros.
+- [x] **3b. Productos**: crear/consultar/editar/eliminar con variantes
+      (SKU único por tenant, precio fuente única, stock por variante),
+      imágenes locales validadas, categorías, búsqueda/filtros/orden/
+      paginación server-side, aislamiento verificado. Sin datos inventados.
+      (Verificado 2026-10-14.)
 - [ ] **3c. Stock**: movimientos, ajustes con motivo, alertas bajo stock,
       anti-sobreventa.
 - [ ] **3d. CSV**: importación con preview/validación/confirmación.

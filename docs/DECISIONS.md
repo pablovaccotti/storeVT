@@ -209,3 +209,24 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
   tienda + categorías.
 - Consecuencia: si un tenant necesitara taxonomías por tienda, se agrega
   `storeId` con migración; el contrato actual no lo impide.
+
+## D24 — Precio con fuente única en la variante
+
+- Fecha: 2026-10-14. Estado: aceptada (Fase 3b).
+- Contexto: evitar dos fuentes de precio (producto vs variante) que diverjan.
+- Decisión: el precio vive solo en `ProductVariant` (`Decimal(12,2)`,
+  `compareAtPrice` opcional mayor al precio); el producto expone `minPrice`
+  desnormalizado solo para ordenar con paginación (Prisma no ordena por
+  agregados de relación) y se recalcula en cada cambio de variante.
+- Consecuencia: crear producto exige ≥1 variante; el checkout usará precios
+  de variante recalculados en servidor.
+
+## D25 — Imágenes locales en desarrollo, interfaz desde el día uno
+
+- Fecha: 2026-10-14. Estado: aceptada (Fase 3b).
+- Decisión: `StorageProvider` con `LocalStorageProvider` (`uploads/<tenant>/`
+  con nombres aleatorios, MIME jpeg/png/webp, tope por `UPLOAD_MAX_MB`,
+  servido en `/uploads` solo como desarrollo); producción usará proveedor de
+  objetos con la misma forma de ruta.
+- Consecuencia: el borrado elimina fila + archivo (mejor esfuerzo, con log);
+  el límite de 10 imágenes por producto es operativo, no de negocio.

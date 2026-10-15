@@ -6,9 +6,12 @@ import {
   loginSchema,
   membershipCreateSchema,
   paginationSchema,
+  productCreateSchema,
+  productUpdateSchema,
   registerSchema,
   storeUpdateSchema,
   tenantCreateSchema,
+  variantUpdateSchema,
 } from '../src/index.js';
 
 describe('paginationSchema', () => {
@@ -127,5 +130,61 @@ describe('categoryUpdateSchema', () => {
 
   it('exige al menos un campo', () => {
     expect(() => categoryUpdateSchema.parse({})).toThrow();
+  });
+});
+
+const validVariant = {
+  name: 'Blanco 110V',
+  sku: 'VT-B-001',
+  price: '1500.00',
+  stock: 10,
+};
+
+describe('productCreateSchema', () => {
+  it('acepta producto con variantes y normaliza importes', () => {
+    const parsed = productCreateSchema.parse({
+      name: 'Ventilador',
+      slug: 'ventilador',
+      variants: [validVariant],
+    });
+    expect(parsed.variants[0]?.price).toBe('1500.00');
+    expect(parsed.status).toBe('DRAFT');
+  });
+
+  it('exige al menos una variante y rechaza importes inválidos', () => {
+    expect(() => productCreateSchema.parse({ name: 'X', slug: 'x', variants: [] })).toThrow();
+    expect(() =>
+      productCreateSchema.parse({
+        name: 'X',
+        slug: 'x',
+        variants: [{ ...validVariant, price: '10.001' }],
+      }),
+    ).toThrow();
+    expect(() =>
+      productCreateSchema.parse({
+        name: 'X',
+        slug: 'x',
+        variants: [{ ...validVariant, price: '100', compareAtPrice: '50' }],
+      }),
+    ).toThrow();
+  });
+});
+
+describe('variantUpdateSchema', () => {
+  it('permite limpiar el precio de comparación con null', () => {
+    expect(variantUpdateSchema.parse({ compareAtPrice: null })).toEqual({ compareAtPrice: null });
+  });
+
+  it('exige al menos un campo', () => {
+    expect(() => variantUpdateSchema.parse({})).toThrow();
+  });
+});
+
+describe('productUpdateSchema', () => {
+  it('acepta despublicar y limpiar marca', () => {
+    expect(productUpdateSchema.parse({ status: 'ARCHIVED', brand: null })).toEqual({
+      status: 'ARCHIVED',
+      brand: null,
+    });
   });
 });

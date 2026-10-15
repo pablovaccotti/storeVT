@@ -119,3 +119,104 @@ export const categoryUpdateSchema = z
   );
 
 export type CategoryUpdateInput = z.infer<typeof categoryUpdateSchema>;
+
+// Dinero: Decimal(12,2) en base; se acepta número o string decimal con como
+// máximo 2 decimales; nunca float para cálculo (D07).
+const moneySchema = z
+  .union([z.number(), z.string()])
+  .refine((value) => {
+    const text = typeof value === 'number' ? String(value) : value.trim();
+    return /^\d{1,10}(\.\d{1,2})?$/.test(text);
+  }, 'Importe inválido (máximo 2 decimales, sin negativos)')
+  .transform((value) => (typeof value === 'number' ? String(value) : value.trim()));
+
+const variantInputSchema = z
+  .object({
+    name: nameSchema,
+    sku: z.string().trim().min(1, 'El SKU es obligatorio').max(64),
+    price: moneySchema,
+    compareAtPrice: moneySchema.optional(),
+    stock: z.coerce.number().int().min(0).max(1000000).default(0),
+    attributes: z.record(z.string(), z.string().max(120)).optional(),
+    position: z.coerce.number().int().min(0).max(1000000).default(0),
+    isActive: z.boolean().default(true),
+  })
+  .refine(
+    (value) =>
+      value.compareAtPrice === undefined || Number(value.compareAtPrice) > Number(value.price),
+    { message: 'El precio de comparación debe ser mayor al precio', path: ['compareAtPrice'] },
+  );
+
+export const productCreateSchema = z.object({
+  name: nameSchema,
+  slug: slugSchema,
+  description: z.string().trim().max(5000).nullish(),
+  brand: z.string().trim().max(120).nullish(),
+  status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).default('DRAFT'),
+  categoryIds: z.array(idSchema).max(20).default([]),
+  variants: z.array(variantInputSchema).min(1, 'Al menos una variante').max(50),
+});
+
+export type ProductCreateInput = z.infer<typeof productCreateSchema>;
+export type VariantCreateInput = z.infer<typeof variantInputSchema>;
+export const variantCreateSchema = variantInputSchema;
+
+export const productUpdateSchema = z
+  .object({
+    name: nameSchema.optional(),
+    description: z.string().trim().max(5000).nullable().optional(),
+    brand: z.string().trim().max(120).nullable().optional(),
+    status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).optional(),
+    categoryIds: z.array(idSchema).max(20).optional(),
+  })
+  .refine(
+    (value) =>
+      value.name !== undefined ||
+      value.description !== undefined ||
+      value.brand !== undefined ||
+      value.status !== undefined ||
+      value.categoryIds !== undefined,
+    { message: 'Nada para actualizar' },
+  );
+
+export type ProductUpdateInput = z.infer<typeof productUpdateSchema>;
+
+export const variantUpdateSchema = z
+  .object({
+    name: nameSchema.optional(),
+    price: moneySchema.optional(),
+    compareAtPrice: moneySchema.nullable().optional(),
+    stock: z.coerce.number().int().min(0).max(1000000).optional(),
+    attributes: z.record(z.string(), z.string().max(120)).nullable().optional(),
+    position: z.coerce.number().int().min(0).max(1000000).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(
+    (value) =>
+      value.name !== undefined ||
+      value.price !== undefined ||
+      value.compareAtPrice !== undefined ||
+      value.stock !== undefined ||
+      value.attributes !== undefined ||
+      value.position !== undefined ||
+      value.isActive !== undefined,
+    { message: 'Nada para actualizar' },
+  );
+
+export type VariantUpdateInput = z.infer<typeof variantUpdateSchema>;
+
+const productQuerySchema = paginationSchema.extend({
+  search: z.string().trim().max(120).default(''),
+  status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).optional(),
+  categoryId: idSchema.optional(),
+  order: z.enum(['newest', 'name', 'price_asc', 'price_desc']).default('newest'),
+});
+
+export type ProductQuery = z.infer<typeof productQuerySchema>;
+export { productQuerySchema };
+
+export const productImageMetaSchema = z.object({
+  alt: z.string().trim().max(200).nullish(),
+});
+
+export type ProductImageMeta = z.infer<typeof productImageMetaSchema>;

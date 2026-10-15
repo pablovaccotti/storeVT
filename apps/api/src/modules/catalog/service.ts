@@ -1,21 +1,10 @@
 import { Prisma } from '@prisma/client';
 import type { CategoryCreateInput, CategoryUpdateInput } from '@tienda-saas/validation';
 import { AppError } from '../../lib/errors.js';
-import { getLogger } from '../../lib/logger.js';
+import { safeAudit } from '../../lib/audit.js';
 import type { RequestContext } from '../../lib/validation.js';
 import type { IdentityRepository } from '../identity/repository.js';
 import type { CatalogRepository } from './repository.js';
-
-async function safeAudit(
-  repo: IdentityRepository,
-  data: Parameters<IdentityRepository['insertAudit']>[0],
-): Promise<void> {
-  try {
-    await repo.insertAudit(data);
-  } catch (err) {
-    getLogger().warn({ err, action: data.action }, 'No se pudo registrar el evento de auditoría');
-  }
-}
 
 function isUniqueConflict(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';

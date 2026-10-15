@@ -8,6 +8,8 @@ const envSchema = z.object({
   DATABASE_URL: z.string().default(''),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
+  UPLOAD_DIR: z.string().min(1).default('uploads'),
+  UPLOAD_MAX_MB: z.coerce.number().int().min(1).max(20).default(5),
 });
 
 export type Env = z.infer<typeof envSchema>;

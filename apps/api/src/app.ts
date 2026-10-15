@@ -36,6 +36,10 @@ export function createApp(): express.Express {
   app.use(env.API_PREFIX, tenantsRouter);
   app.use(env.API_PREFIX, catalogRouter);
 
+  // Archivos subidos en desarrollo (D25). En producción, servir desde el
+  // proveedor de objetos o CDN con la misma forma `uploads/<tenant>/<file>`.
+  app.use('/uploads', express.static(env.UPLOAD_DIR, { maxAge: '7d', immutable: false }));
+
   app.use(notFoundHandler);
   app.use(errorHandler);
   return app;

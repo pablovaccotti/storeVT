@@ -44,3 +44,6 @@ como tal (sin afirmaciones de certificación legal).
 - Secretos solo en `.env` (nunca versionado); logs sin contraseñas, tokens ni
   PII innecesaria; `AuditLog` en registro/login/logout (y fallos); CORS
   restringido; Helmet; JSON limitado a 1 MB; errores sin detalles internos.
+- Subidas (Fase 3b): MIME restringido (jpeg/png/webp), tope de tamaño por
+  entorno, nombres aleatorios por servidor, aislamiento por tenant en disco,
+  borrado con ruta reconstruida de forma segura (anti-traversal).

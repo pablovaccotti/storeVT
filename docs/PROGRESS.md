@@ -1,5 +1,31 @@
 # Bitácora de progreso
 
+## 2026-10-14 (sesión 6) — Fase 3b productos (verificado)
+
+### Implementado
+
+- Schema: `Product` (+`minPrice`, `ProductStatus`), `ProductVariant`
+  (SKU único por tenant, precio/comparación, stock, atributos),
+  `ProductImage`, `ProductCategory`; migraciones `catalog_products` y
+  `catalog_products_min_price` aplicadas.
+- Módulo `catalog`: CRUD productos (transaccional), variantes (borrado
+  bloqueado con stock), imágenes (multer + `StorageProvider` local,
+  MIME/tamaño validados, `DELETE` borra archivo), listado con
+  búsqueda/filtros/estado/categoría/orden/paginación server-side.
+- Decisiones D24 (precio fuente única) y D25 (imágenes locales).
+- Refactor: `safeAudit` compartido en `lib/audit.ts` (3 módulos).
+
+### Comandos y resultados reales
+
+- `typecheck` limpio; `test` 67/67 (api 42, shared 3, validation 22);
+  `format:check` conforme; `build` OK.
+- Hallazgos: P2002 del adapter pg trae el constraint (no `target`) → mapeo
+  409 por nombre de índice; Prisma no ordena por agregados → `minPrice`.
+
+### Próxima tarea
+
+3c: stock (movimientos, ajustes con motivo, alertas). 2d email pendiente.
+
 ## 2026-10-14 (sesión 5) — Fase 3a categorías (verificado)
 
 ### Implementado
