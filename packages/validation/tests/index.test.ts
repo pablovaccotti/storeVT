@@ -280,9 +280,7 @@ describe('publicProductQuerySchema', () => {
 
 describe('cartValidateSchema', () => {
   it('acepta hasta 50 líneas con cantidades 1-99', () => {
-    expect(
-      cartValidateSchema.parse({ items: [{ variantId: 'v1', quantity: 2 }] }),
-    ).toBeDefined();
+    expect(cartValidateSchema.parse({ items: [{ variantId: 'v1', quantity: 2 }] })).toBeDefined();
     expect(() => cartValidateSchema.parse({ items: [] })).toThrow();
     expect(() => cartValidateSchema.parse({ items: [{ variantId: 'v1', quantity: 0 }] })).toThrow();
     expect(() =>
