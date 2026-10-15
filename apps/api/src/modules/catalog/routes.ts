@@ -6,9 +6,11 @@ import { AppError } from '../../lib/errors.js';
 import { ALLOWED_IMAGE_MIMES } from '../../lib/storage.js';
 import { requireAuth, requireCsrf, requireRole, requireTenant } from '../identity/auth.js';
 import * as controller from './controller.js';
+import * as inventory from './inventory-controller.js';
 import * as products from './product-controller.js';
 
 const manageProduct = [requireAuth, requireTenant, requireCsrf, requireRole('OWNER', 'ADMIN')];
+const manageStock = [requireAuth, requireTenant, requireCsrf, requireRole('OWNER', 'ADMIN')];
 
 function uploadSingle(req: Request, res: Response, next: NextFunction): void {
   upload.single('image')(req, res, (err: unknown) => {
@@ -121,4 +123,28 @@ catalogRouter.delete(
   '/tenants/:tenantId/products/:productId/images/:imageId',
   ...manageProduct,
   products.deleteImageHandler,
+);
+
+catalogRouter.post(
+  '/tenants/:tenantId/inventory/inbound',
+  ...manageStock,
+  inventory.inboundHandler,
+);
+catalogRouter.post(
+  '/tenants/:tenantId/inventory/outbound',
+  ...manageStock,
+  inventory.outboundHandler,
+);
+catalogRouter.post('/tenants/:tenantId/inventory/adjust', ...manageStock, inventory.adjustHandler);
+catalogRouter.get(
+  '/tenants/:tenantId/inventory/movements',
+  requireAuth,
+  requireTenant,
+  inventory.listMovementsHandler,
+);
+catalogRouter.get(
+  '/tenants/:tenantId/inventory/alerts',
+  requireAuth,
+  requireTenant,
+  inventory.alertsHandler,
 );

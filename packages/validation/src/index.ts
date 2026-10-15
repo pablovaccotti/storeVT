@@ -137,6 +137,7 @@ const variantInputSchema = z
     price: moneySchema,
     compareAtPrice: moneySchema.optional(),
     stock: z.coerce.number().int().min(0).max(1000000).default(0),
+    lowStockThreshold: z.coerce.number().int().min(0).max(1000000).nullish(),
     attributes: z.record(z.string(), z.string().max(120)).optional(),
     position: z.coerce.number().int().min(0).max(1000000).default(0),
     isActive: z.boolean().default(true),
@@ -186,7 +187,8 @@ export const variantUpdateSchema = z
     name: nameSchema.optional(),
     price: moneySchema.optional(),
     compareAtPrice: moneySchema.nullable().optional(),
-    stock: z.coerce.number().int().min(0).max(1000000).optional(),
+    // El stock NO se edita directo: solo vía movimientos de inventario (3c).
+    lowStockThreshold: z.coerce.number().int().min(0).max(1000000).nullable().optional(),
     attributes: z.record(z.string(), z.string().max(120)).nullable().optional(),
     position: z.coerce.number().int().min(0).max(1000000).optional(),
     isActive: z.boolean().optional(),
@@ -196,7 +198,7 @@ export const variantUpdateSchema = z
       value.name !== undefined ||
       value.price !== undefined ||
       value.compareAtPrice !== undefined ||
-      value.stock !== undefined ||
+      value.lowStockThreshold !== undefined ||
       value.attributes !== undefined ||
       value.position !== undefined ||
       value.isActive !== undefined,
@@ -220,3 +222,56 @@ export const productImageMetaSchema = z.object({
 });
 
 export type ProductImageMeta = z.infer<typeof productImageMetaSchema>;
+
+const quantitySchema = z.coerce
+  .number()
+  .int('La cantidad debe ser entera')
+  .min(1, 'La cantidad debe ser mayor a cero')
+  .max(1000000);
+
+const reasonSchema = z.string().trim().min(1, 'El motivo es obligatorio').max(500);
+
+const idempotencyKeySchema = z.string().trim().min(8).max(128).nullish();
+
+const referenceSchema = z.string().trim().max(120).nullish();
+
+export const stockInboundSchema = z.object({
+  variantId: idSchema,
+  quantity: quantitySchema,
+  reason: z.string().trim().max(500).nullish(),
+  reference: referenceSchema,
+  idempotencyKey: idempotencyKeySchema,
+});
+
+export type StockInboundInput = z.infer<typeof stockInboundSchema>;
+
+export const stockOutboundSchema = z.object({
+  variantId: idSchema,
+  quantity: quantitySchema,
+  reason: reasonSchema,
+  reference: referenceSchema,
+  idempotencyKey: idempotencyKeySchema,
+});
+
+export type StockOutboundInput = z.infer<typeof stockOutboundSchema>;
+
+export const stockAdjustSchema = z.object({
+  variantId: idSchema,
+  targetStock: z.coerce.number().int().min(0).max(1000000),
+  reason: reasonSchema,
+  reference: referenceSchema,
+  idempotencyKey: idempotencyKeySchema,
+});
+
+export type StockAdjustInput = z.infer<typeof stockAdjustSchema>;
+
+const movementQuerySchema = paginationSchema.extend({
+  variantId: idSchema.optional(),
+  productId: idSchema.optional(),
+  type: z.enum(['INBOUND', 'OUTBOUND', 'ADJUSTMENT']).optional(),
+  from: z.string().datetime({ offset: true }).optional(),
+  to: z.string().datetime({ offset: true }).optional(),
+});
+
+export type MovementQuery = z.infer<typeof movementQuerySchema>;
+export { movementQuerySchema };

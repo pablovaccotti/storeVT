@@ -230,3 +230,24 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
   objetos con la misma forma de ruta.
 - Consecuencia: el borrado elimina fila + archivo (mejor esfuerzo, con log);
   el límite de 10 imágenes por producto es operativo, no de negocio.
+
+## D26 — Inventario con historial y concurrencia segura (sin stock negativo)
+
+- Fecha: 2026-10-14. Estado: aceptada (Fase 3c).
+- Contexto: el stock directo por PATCH rompía la coherencia saldo/historial y
+  el read-modify-write pierde movimientos en concurrencia.
+- Decisión:
+  1. `InventoryMovement` (tipo, delta con signo, anterior/posterior,
+     motivo, referencia, clave de idempotencia única por tenant, responsable).
+     Invariante: `stock = Σ quantity`.
+  2. El stock deja de editarse directo (cambio de contrato 3b documentado);
+     toda variación pasa por entradas/salidas/ajustes, y el alta con stock
+     emite su movimiento inicial.
+  3. Entradas/salidas con `UPDATE` relativo atómico (sin stock negativo,
+     sin excepción de negocio); ajustes con compare-and-set optimista
+     (409 `STOCK_CONFLICT` para reintentar).
+  4. Idempotencia por clave de cliente (200 + `replayed` ante repetidos;
+     la carrera perdedora hace rollback y devuelve el movimiento ganador).
+  5. Umbral simple por variante (`lowStockThreshold` nullable); alertas por
+     consulta, sin notificaciones externas todavía.
+- Consecuencia: base lista para reserva/liberación de checkout (Fase 5).

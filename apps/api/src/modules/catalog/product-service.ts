@@ -68,7 +68,7 @@ export async function createProduct(
 ) {
   await requireCategoriesInTenant(catalog, tenantId, input.categoryIds);
   try {
-    const product = await products.createProduct({ tenantId, ...input });
+    const product = await products.createProduct({ tenantId, actorUserId, ...input });
     await safeAudit(identity, {
       action: 'product.created',
       actorUserId,
@@ -193,7 +193,7 @@ export async function createVariant(
 ) {
   await requireProduct(products, tenantId, productId);
   try {
-    const variant = await products.createVariant(productId, { tenantId, ...input });
+    const variant = await products.createVariant(productId, { tenantId, actorUserId, ...input });
     await safeAudit(identity, {
       action: 'variant.created',
       actorUserId,
@@ -243,7 +243,9 @@ export async function updateVariant(
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.price !== undefined ? { price: input.price } : {}),
     ...(input.compareAtPrice !== undefined ? { compareAtPrice: input.compareAtPrice } : {}),
-    ...(input.stock !== undefined ? { stock: input.stock } : {}),
+    ...(input.lowStockThreshold !== undefined
+      ? { lowStockThreshold: input.lowStockThreshold }
+      : {}),
     ...(input.attributes !== undefined ? { attributes: input.attributes } : {}),
     ...(input.position !== undefined ? { position: input.position } : {}),
     ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),

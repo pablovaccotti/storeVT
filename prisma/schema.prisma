@@ -3,6 +3,7 @@
 // Fase 2b: tienda del comercio + seed del negocio propio.
 // Fase 3a: categorías del catálogo (alcance por tenant).
 // Fase 3b: productos, variantes, imágenes (precio fuente única: variante).
+// Fase 3c: movimientos de inventario auditables (única vía de cambio de stock).
 // El resto del dominio comercial llega en sus fases.
 
 generator client {
@@ -43,6 +44,7 @@ model Tenant {
   stores      Store[]
   categories  Category[]
   products    Product[]
+  movements   InventoryMovement[]
 
   @@map("tenants")
 }
@@ -58,6 +60,7 @@ model User {
   memberships     Membership[]
   sessions        Session[]
   auditActions    AuditLog[]   @relation("AuditActor")
+  inventoryActions InventoryMovement[]
 
   @@map("users")
 }
@@ -153,12 +156,14 @@ model ProductVariant {
   price          Decimal   @db.Decimal(12, 2)
   compareAtPrice Decimal?  @db.Decimal(12, 2)
   stock          Int       @default(0)
+  lowStockThreshold Int?
   attributes     Json?
   position       Int       @default(0)
   isActive       Boolean   @default(true)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   product        Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  movements      InventoryMovement[]
 
   @@unique([tenantId, sku])
   @@index([productId])
@@ -188,6 +193,36 @@ model ProductCategory {
   @@id([productId, categoryId])
   @@index([categoryId])
   @@map("product_categories")
+}
+
+enum MovementType {
+  INBOUND
+  OUTBOUND
+  ADJUSTMENT
+}
+
+model InventoryMovement {
+  id             String       @id @default(cuid())
+  tenantId       String
+  variantId      String
+  type           MovementType
+  quantity       Int
+  previousStock  Int
+  resultingStock Int
+  reason         String?
+  reference      String?
+  idempotencyKey String?
+  actorUserId    String?
+  createdAt      DateTime     @default(now())
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  variant        ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  actor          User?        @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId])
+  @@index([variantId])
+  @@index([tenantId, createdAt])
+  @@map("inventory_movements")
 }
 
 model Session {

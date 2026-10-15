@@ -57,8 +57,9 @@ Incrementos:
       imágenes locales validadas, categorías, búsqueda/filtros/orden/
       paginación server-side, aislamiento verificado. Sin datos inventados.
       (Verificado 2026-10-14.)
-- [ ] **3c. Stock**: movimientos, ajustes con motivo, alertas bajo stock,
-      anti-sobreventa.
+- [x] **3c. Stock**: movimientos auditables, ajustes atómicos con motivo,
+      alertas de sin/bajo stock, anti-sobreventa e idempotencia.
+      (Verificado 2026-10-14.)
 - [ ] **3d. CSV**: importación con preview/validación/confirmación.
 - [ ] **3e. Panel admin de catálogo**.
 - Criterio: catálogo persistido y probado vía API, sin datos inventados.

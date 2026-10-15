@@ -1,5 +1,34 @@
 # Bitácora de progreso
 
+## 2026-10-14 (sesión 7) — Fase 3c inventario (verificado)
+
+### Implementado
+
+- Schema: `InventoryMovement` (+`MovementType`, clave única por tenant),
+  `lowStockThreshold` en variante; migración `inventory_movements` aplicada.
+- Endpoints `/inventory/{inbound,outbound,adjust,movements,alerts}` con
+  roles OWNER/ADMIN + CSRF; `tenantId`/responsable solo de servidor.
+- Concurrencia (D26): UPDATE relativo atómico, ajuste optimista (409),
+  idempotencia (200 + `replayed`, rollback del perdedor), sin negativos.
+- Fin del stock directo por PATCH (cambio de contrato 3b, documentado);
+  movimiento inicial en altas con stock; `safeAudit` compartido.
+- Decisión D26; ARCHITECTURE/SECURITY actualizados.
+
+### Comandos y resultados reales
+
+- `typecheck` limpio; `test` 84/84 (api 54, shared 3, validation 27);
+  `format:check` conforme; `build` OK; `migrate status` al día.
+- 12 tests integración: entradas/salidas/ajustes, motivo obligatorio,
+  cantidades inválidas, negativo sin movimientos (rollback), coherencia
+  saldo = Σ, STAFF 403, cross-tenant 404, idempotencia, 10 paralelas exactas,
+  ajustes concurrentes 1×200 + 1×409, filtros/paginación, alertas.
+- Hallazgos: 429 de auth en tests → limpieza por dominio (`cleanCatalogTables`,
+  sin debilitar rate-limit); P2002 trae constraint (reuso); replay 200.
+
+### Próxima tarea
+
+3d: importación CSV. 2d email pendiente (no bloquea).
+
 ## 2026-10-14 (sesión 6) — Fase 3b productos (verificado)
 
 ### Implementado

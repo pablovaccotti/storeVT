@@ -16,6 +16,7 @@ export async function cleanIdentityTables(): Promise<void> {
   if (!db) {
     throw new Error('Sin conexión a la base de datos');
   }
+  await db.inventoryMovement.deleteMany();
   await db.productImage.deleteMany();
   await db.productCategory.deleteMany();
   await db.productVariant.deleteMany();
@@ -27,6 +28,21 @@ export async function cleanIdentityTables(): Promise<void> {
   await db.membership.deleteMany();
   await db.user.deleteMany();
   await db.tenant.deleteMany();
+}
+
+// Limpieza de dominio entre tests sin re-registrar usuarios (evita chocar
+// con el rate-limit de auth): tenants, sesiones y membresías se conservan.
+export async function cleanCatalogTables(): Promise<void> {
+  const db = getPrisma();
+  if (!db) {
+    throw new Error('Sin conexión a la base de datos');
+  }
+  await db.inventoryMovement.deleteMany();
+  await db.productImage.deleteMany();
+  await db.productCategory.deleteMany();
+  await db.productVariant.deleteMany();
+  await db.product.deleteMany();
+  await db.category.deleteMany();
 }
 
 export function uniqueEmail(prefix: string): string {

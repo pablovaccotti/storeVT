@@ -56,11 +56,13 @@ export function createCatalogRepository(db: PrismaClient) {
 
 export interface CreateVariantData {
   tenantId: string;
+  actorUserId: string;
   name: string;
   sku: string;
   price: string;
   compareAtPrice?: string | null;
   stock?: number;
+  lowStockThreshold?: number | null;
   attributes?: Prisma.InputJsonValue | null;
   position?: number;
   isActive?: boolean;
@@ -70,7 +72,7 @@ export interface UpdateVariantData {
   name?: string;
   price?: string;
   compareAtPrice?: string | null;
-  stock?: number;
+  lowStockThreshold?: number | null;
   attributes?: Prisma.InputJsonValue | null;
   position?: number;
   isActive?: boolean;
@@ -96,13 +98,14 @@ export function createProductRepository(db: PrismaClient) {
   return {
     createProduct(data: {
       tenantId: string;
+      actorUserId: string;
       name: string;
       slug: string;
       description?: string | null;
       brand?: string | null;
       status: ProductStatus;
       categoryIds: string[];
-      variants: Omit<CreateVariantData, 'tenantId'>[];
+      variants: Omit<CreateVariantData, 'tenantId' | 'actorUserId'>[];
     }) {
       return db.$transaction(async (tx) => {
         const product = await tx.product.create({
@@ -116,7 +119,7 @@ export function createProductRepository(db: PrismaClient) {
           },
         });
         for (const variant of data.variants) {
-          await tx.productVariant.create({
+          const created = await tx.productVariant.create({
             data: {
               tenantId: data.tenantId,
               productId: product.id,
@@ -125,11 +128,27 @@ export function createProductRepository(db: PrismaClient) {
               price: variant.price,
               compareAtPrice: variant.compareAtPrice ?? null,
               stock: variant.stock ?? 0,
+              lowStockThreshold: variant.lowStockThreshold ?? null,
               attributes: variant.attributes ?? undefined,
               position: variant.position ?? 0,
               isActive: variant.isActive ?? true,
             },
           });
+          // Stock inicial auditado: coherencia saldo = suma de movimientos (D26).
+          if ((variant.stock ?? 0) > 0) {
+            await tx.inventoryMovement.create({
+              data: {
+                tenantId: data.tenantId,
+                variantId: created.id,
+                type: 'INBOUND',
+                quantity: variant.stock ?? 0,
+                previousStock: 0,
+                resultingStock: variant.stock ?? 0,
+                reason: 'Stock inicial del producto',
+                actorUserId: data.actorUserId,
+              },
+            });
+          }
         }
         if (data.categoryIds.length > 0) {
           await tx.productCategory.createMany({
@@ -188,6 +207,9 @@ export function createProductRepository(db: PrismaClient) {
     findVariant(tenantId: string, productId: string, variantId: string) {
       return db.productVariant.findFirst({ where: { id: variantId, productId, tenantId } });
     },
+    findVariantInTenant(tenantId: string, variantId: string) {
+      return db.productVariant.findFirst({ where: { id: variantId, tenantId } });
+    },
     createVariant(productId: string, data: CreateVariantData) {
       return db.$transaction(async (tx) => {
         const variant = await tx.productVariant.create({
@@ -199,11 +221,26 @@ export function createProductRepository(db: PrismaClient) {
             price: data.price,
             compareAtPrice: data.compareAtPrice ?? null,
             stock: data.stock ?? 0,
+            lowStockThreshold: data.lowStockThreshold ?? null,
             attributes: data.attributes ?? undefined,
             position: data.position ?? 0,
             isActive: data.isActive ?? true,
           },
         });
+        if ((data.stock ?? 0) > 0) {
+          await tx.inventoryMovement.create({
+            data: {
+              tenantId: data.tenantId,
+              variantId: variant.id,
+              type: 'INBOUND',
+              quantity: data.stock ?? 0,
+              previousStock: 0,
+              resultingStock: data.stock ?? 0,
+              reason: 'Stock inicial de la variante',
+              actorUserId: data.actorUserId,
+            },
+          });
+        }
         await refreshMinPrice(tx as unknown as PrismaClient, productId);
         return variant;
       });
@@ -218,7 +255,9 @@ export function createProductRepository(db: PrismaClient) {
           ...(data.compareAtPrice !== undefined
             ? { compareAtPrice: data.compareAtPrice ?? Prisma.DbNull }
             : {}),
-          ...(data.stock !== undefined ? { stock: data.stock } : {}),
+          ...(data.lowStockThreshold !== undefined
+            ? { lowStockThreshold: data.lowStockThreshold }
+            : {}),
           ...(data.attributes !== undefined
             ? { attributes: data.attributes ?? Prisma.DbNull }
             : {}),
@@ -306,3 +345,166 @@ async function refreshMinPrice(db: PrismaClient, productId: string): Promise<voi
 }
 
 export type CatalogRepository = ReturnType<typeof createCatalogRepository>;
+
+export type MovementType = 'INBOUND' | 'OUTBOUND' | 'ADJUSTMENT';
+
+export interface CreateMovementData {
+  tenantId: string;
+  variantId: string;
+  type: MovementType;
+  quantity: number;
+  previousStock: number;
+  resultingStock: number;
+  reason?: string | null;
+  reference?: string | null;
+  idempotencyKey?: string | null;
+  actorUserId?: string | null;
+}
+
+export interface MovementListFilter {
+  tenantId: string;
+  variantId?: string;
+  productId?: string;
+  type?: MovementType;
+  from?: Date;
+  to?: Date;
+  skip: number;
+  take: number;
+}
+
+export interface AlertVariant {
+  id: string;
+  sku: string;
+  name: string;
+  stock: number;
+  lowStockThreshold: number | null;
+  productId: string;
+  productName: string;
+}
+
+const movementDetailInclude = {
+  variant: {
+    select: {
+      id: true,
+      sku: true,
+      name: true,
+      product: { select: { id: true, name: true } },
+    },
+  },
+} as const;
+
+export function createInventoryRepository(db: PrismaClient) {
+  return {
+    findMovementByKey(tenantId: string, idempotencyKey: string) {
+      return db.inventoryMovement.findUnique({
+        where: { tenantId_idempotencyKey: { tenantId, idempotencyKey } },
+        include: movementDetailInclude,
+      });
+    },
+    findMovement(tenantId: string, movementId: string) {
+      return db.inventoryMovement.findFirst({
+        where: { id: movementId, tenantId },
+        include: movementDetailInclude,
+      });
+    },
+    // UPDATE atómico relativo: el incremento lo aplica la base, sin
+    // read-modify-write, por lo que nunca se pierden movimientos (D26).
+    // Devuelve el stock resultante o null si no aplicó (inexistente o
+    // violaría el piso de stock).
+    applyRelativeDelta(
+      tx: Prisma.TransactionClient,
+      tenantId: string,
+      variantId: string,
+      delta: number,
+      forbidNegative: boolean,
+    ) {
+      if (forbidNegative) {
+        return tx.$queryRaw<Array<{ stock: number }>>`
+          UPDATE "product_variants" SET "stock" = "stock" + ${delta}, "updatedAt" = NOW()
+          WHERE "id" = ${variantId} AND "tenantId" = ${tenantId} AND "stock" + ${delta} >= 0
+          RETURNING "stock"`;
+      }
+      return tx.$queryRaw<Array<{ stock: number }>>`
+        UPDATE "product_variants" SET "stock" = "stock" + ${delta}, "updatedAt" = NOW()
+        WHERE "id" = ${variantId} AND "tenantId" = ${tenantId}
+        RETURNING "stock"`;
+    },
+    // Ajuste absoluto optimista: solo aplica si el stock sigue siendo el
+    // leído (0 filas = conflicto concurrente → 409 para reintentar).
+    applyAbsoluteSet(
+      tx: Prisma.TransactionClient,
+      tenantId: string,
+      variantId: string,
+      expectedPrevious: number,
+      target: number,
+    ) {
+      return tx.$queryRaw<Array<{ stock: number }>>`
+        UPDATE "product_variants" SET "stock" = ${target}, "updatedAt" = NOW()
+        WHERE "id" = ${variantId} AND "tenantId" = ${tenantId} AND "stock" = ${expectedPrevious}
+        RETURNING "stock"`;
+    },
+    createMovement(tx: Prisma.TransactionClient, data: CreateMovementData) {
+      return tx.inventoryMovement.create({
+        data: {
+          tenantId: data.tenantId,
+          variantId: data.variantId,
+          type: data.type,
+          quantity: data.quantity,
+          previousStock: data.previousStock,
+          resultingStock: data.resultingStock,
+          reason: data.reason ?? null,
+          reference: data.reference ?? null,
+          idempotencyKey: data.idempotencyKey ?? null,
+          actorUserId: data.actorUserId ?? null,
+        },
+        include: movementDetailInclude,
+      });
+    },
+    countMovements(filter: Omit<MovementListFilter, 'skip' | 'take'>) {
+      return db.inventoryMovement.count({ where: buildMovementWhere(filter) });
+    },
+    listMovements(filter: MovementListFilter) {
+      return db.inventoryMovement.findMany({
+        where: buildMovementWhere(filter),
+        include: movementDetailInclude,
+        orderBy: { createdAt: 'desc' },
+        skip: filter.skip,
+        take: filter.take,
+      });
+    },
+    outOfStock(tenantId: string) {
+      return db.$queryRaw<AlertVariant[]>`
+        SELECT v."id", v."sku", v."name", v."stock", v."lowStockThreshold", v."productId", p."name" AS "productName"
+        FROM "product_variants" v JOIN "products" p ON p."id" = v."productId"
+        WHERE v."tenantId" = ${tenantId} AND v."stock" = 0
+        ORDER BY v."updatedAt" DESC`;
+    },
+    lowStock(tenantId: string) {
+      return db.$queryRaw<AlertVariant[]>`
+        SELECT v."id", v."sku", v."name", v."stock", v."lowStockThreshold", v."productId", p."name" AS "productName"
+        FROM "product_variants" v JOIN "products" p ON p."id" = v."productId"
+        WHERE v."tenantId" = ${tenantId} AND v."stock" > 0
+          AND v."lowStockThreshold" IS NOT NULL AND v."stock" <= v."lowStockThreshold"
+        ORDER BY v."stock" ASC`;
+    },
+  };
+}
+
+export type InventoryRepository = ReturnType<typeof createInventoryRepository>;
+
+function buildMovementWhere(filter: Omit<MovementListFilter, 'skip' | 'take'>) {
+  return {
+    tenantId: filter.tenantId,
+    ...(filter.variantId ? { variantId: filter.variantId } : {}),
+    ...(filter.productId ? { variant: { productId: filter.productId } } : {}),
+    ...(filter.type ? { type: filter.type } : {}),
+    ...(filter.from || filter.to
+      ? {
+          createdAt: {
+            ...(filter.from ? { gte: filter.from } : {}),
+            ...(filter.to ? { lte: filter.to } : {}),
+          },
+        }
+      : {}),
+  };
+}

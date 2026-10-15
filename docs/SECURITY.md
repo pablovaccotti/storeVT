@@ -47,3 +47,6 @@ como tal (sin afirmaciones de certificación legal).
 - Subidas (Fase 3b): MIME restringido (jpeg/png/webp), tope de tamaño por
   entorno, nombres aleatorios por servidor, aislamiento por tenant en disco,
   borrado con ruta reconstruida de forma segura (anti-traversal).
+- Inventario (Fase 3c): mutaciones solo OWNER/ADMIN con CSRF; `tenantId` y
+  responsable resueltos en servidor (nunca del cliente); sin stock negativo;
+  claves de idempotencia por tenant.

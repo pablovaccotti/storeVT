@@ -47,8 +47,9 @@ vía `packages/ui` (fase de frontends).
   mecanismo primario (documentar `SET LOCAL app.tenant_id` por transacción).
 - Dinero: `Decimal(12,2)` + `currency` explícita (`ARS`); históricos copiados
   en `OrderItem` (precio, nombre, variante) para inmutabilidad del pedido.
-- Stock: sin decremento al abrir el checkout; reserva con expiración +
-  liberación (diseño en Fase 5).
+- Stock: historial `InventoryMovement` como única vía de cambio (3c);
+  entradas/salidas atómicas, ajustes optimistas, idempotencia por clave;
+  reserva con expiración + liberación para checkout (diseño en Fase 5).
 
 Modelo inicial (Fase 1): `Tenant`, `User`, `Membership`, enum `Role`
 (`PLATFORM_ADMIN`, `OWNER`, `ADMIN`, `STAFF`, `CUSTOMER`). Sesiones y auditoría

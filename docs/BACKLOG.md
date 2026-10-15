@@ -34,7 +34,8 @@
 - [x] B3.0 Categorías y subcategorías con alcance tenant (verificado).
 - [x] B3.1 Productos, variantes (precio fuente única), imágenes locales,
       búsqueda/filtros/orden/paginación (verificado 2026-10-14).
-- [ ] B3.2 Inventario: movimientos, ajustes con motivo, alertas.
+- [x] B3.2 Inventario: movimientos auditables, ajustes atómicos con motivo,
+      alertas sin/bajo stock, idempotencia (verificado 2026-10-14).
 - [ ] B3.3 Importación CSV con preview/validación/confirmación.
 - [ ] B3.4 Panel admin de catálogo.
 

@@ -5,10 +5,14 @@ import {
   healthResponseSchema,
   loginSchema,
   membershipCreateSchema,
+  movementQuerySchema,
   paginationSchema,
   productCreateSchema,
   productUpdateSchema,
   registerSchema,
+  stockAdjustSchema,
+  stockInboundSchema,
+  stockOutboundSchema,
   storeUpdateSchema,
   tenantCreateSchema,
   variantUpdateSchema,
@@ -185,6 +189,47 @@ describe('productUpdateSchema', () => {
     expect(productUpdateSchema.parse({ status: 'ARCHIVED', brand: null })).toEqual({
       status: 'ARCHIVED',
       brand: null,
+    });
+  });
+});
+
+describe('stockInboundSchema', () => {
+  it('acepta entrada válida con clave de idempotencia', () => {
+    expect(
+      stockInboundSchema.parse({ variantId: 'abc', quantity: 5, idempotencyKey: 'clave-1234' }),
+    ).toBeDefined();
+  });
+
+  it('rechaza cantidad cero o negativa', () => {
+    expect(() => stockInboundSchema.parse({ variantId: 'abc', quantity: 0 })).toThrow();
+    expect(() => stockInboundSchema.parse({ variantId: 'abc', quantity: -3 })).toThrow();
+  });
+});
+
+describe('stockOutboundSchema', () => {
+  it('exige motivo', () => {
+    expect(() => stockOutboundSchema.parse({ variantId: 'abc', quantity: 1 })).toThrow();
+    expect(
+      stockOutboundSchema.parse({ variantId: 'abc', quantity: 1, reason: 'Merma' }),
+    ).toBeDefined();
+  });
+});
+
+describe('stockAdjustSchema', () => {
+  it('exige objetivo no negativo y motivo', () => {
+    expect(() =>
+      stockAdjustSchema.parse({ variantId: 'abc', targetStock: -1, reason: 'X' }),
+    ).toThrow();
+    expect(() => stockAdjustSchema.parse({ variantId: 'abc', targetStock: 5 })).toThrow();
+  });
+});
+
+describe('movementQuerySchema', () => {
+  it('aplica paginación por defecto y acepta filtros', () => {
+    expect(movementQuerySchema.parse({ type: 'INBOUND' })).toMatchObject({
+      page: 1,
+      pageSize: 20,
+      type: 'INBOUND',
     });
   });
 });
