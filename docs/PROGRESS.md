@@ -28,6 +28,15 @@
 Usuario: definir `OWNER_EMAIL` y `OWNER_PASSWORD` en su `.env` y avisar para
 ejecutar con `--apply`, luego login en `:5174/ingresar`.
 
+## 2026-10-15 (sesión 12) — Acceso OWNER habilitado (verificado)
+
+- Usuario configuró credenciales locales; diagnóstico mostró que no existía
+  nada (ni usuario, ni tenant, ni tienda, ni membresía).
+- Ejecutado `scripts/ensure-owner.ts --apply`: usuario creado, tenant
+  `negocio` + membresía OWNER + tienda `tienda` verificados; re-diagnóstico
+  confirma los cuatro EXISTE. Sin borrados ni cambios a auth/permisos.
+- Sin secretos en código, logs ni Git (solo estados).
+
 ## 2026-10-15 (sesión 10) — Fase 4a catálogo público y carrito (verificado)
 
 ### Implementado
