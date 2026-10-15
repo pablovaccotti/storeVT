@@ -19,7 +19,7 @@
 - `scripts/ensure-owner.ts` (tsx, como el seed): lee correo/clave SOLO de
   env local, valida con Zod, modo diagnóstico por defecto, `--apply` para
   crear o actualizar solo el hash + upserts de tenant/membresía OWNER/tienda
-  + auditoría. Sin borrados.
+  - auditoría. Sin borrados.
 - Verificado: `tsc --strict`, Prettier y `typecheck` de la API en verde;
   dry-run rechaza correctamente sin variables (cero contacto con la DB).
 
