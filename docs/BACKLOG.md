@@ -38,7 +38,7 @@
       alertas sin/bajo stock, idempotencia (verificado 2026-10-14).
 - [x] B3.3 Importación CSV con preview/validación/confirmación atómica
       (verificado 2026-10-14).
-- [ ] B3.4 Panel admin de catálogo.
+- [x] B3.4 Panel admin de catálogo, inventario e importación (verificado).
 
 ## Fase 4 — Storefront
 

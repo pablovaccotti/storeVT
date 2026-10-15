@@ -54,3 +54,7 @@ como tal (sin afirmaciones de certificación legal).
   en disco; topes de MB/filas/errores; cabeceras estrictas; rechazo de
   fórmulas y saltos de línea; errores sin datos de otros tenants; expiración
   y confirmación única con reclamo optimista.
+- Panel web (Fase 3e): sesión por cookies (`credentials: include`, CSRF en
+  mutaciones); sin tokens en `localStorage`; tenant elegido solo entre los
+  propios (`/tenants/mine`, en memoria); acciones ocultas por rol sin
+  depender de eso (el backend autoriza); sin secretos en el código.

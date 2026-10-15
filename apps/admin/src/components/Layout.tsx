@@ -1,0 +1,80 @@
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext.js';
+
+const LINKS = [
+  { to: '/', label: 'Resumen', end: true },
+  { to: '/productos', label: 'Productos' },
+  { to: '/categorias', label: 'Categorías' },
+  { to: '/inventario', label: 'Inventario' },
+  { to: '/importacion', label: 'Importación' },
+];
+
+export function Layout() {
+  const { user, tenants, activeTenant, selectTenant, logout } = useAuth();
+  const navigate = useNavigate();
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/ingresar');
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="border-b bg-white">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-4 py-3">
+          <span className="text-lg font-bold">Panel · Tienda</span>
+          {tenants.length > 1 && (
+            <label className="ml-auto flex items-center gap-2 text-sm">
+              Comercio
+              <select
+                aria-label="Comercio activo"
+                value={activeTenant?.id ?? ''}
+                onChange={(event) => selectTenant(event.target.value)}
+                className="rounded border border-slate-300 px-2 py-1"
+              >
+                {tenants.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {tenants.length <= 1 && activeTenant && (
+            <span className="ml-auto text-sm text-slate-600">{activeTenant.name}</span>
+          )}
+          <span className="text-sm text-slate-600">{user?.email}</span>
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100"
+          >
+            Salir
+          </button>
+        </div>
+        <nav aria-label="Administración" className="mx-auto max-w-6xl px-4">
+          <ul className="flex flex-wrap gap-1 pb-2">
+            {LINKS.map((link) => (
+              <li key={link.to}>
+                <NavLink
+                  to={link.to}
+                  end={link.end}
+                  className={({ isActive }) =>
+                    `rounded px-3 py-1.5 text-sm font-medium ${
+                      isActive ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-200'
+                    }`
+                  }
+                >
+                  {link.label}
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      </header>
+      <main className="mx-auto max-w-6xl px-4 py-6">
+        <Outlet />
+      </main>
+    </div>
+  );
+}

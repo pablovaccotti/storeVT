@@ -1,5 +1,34 @@
 # Bitácora de progreso
 
+## 2026-10-15 (sesión 9) — Fase 3e panel admin (verificado)
+
+### Implementado
+
+- `apps/admin` (React 19 + Vite 7 + TS + Router + Tailwind + RHF + Zod):
+  login, resumen, productos (filtros/orden/paginación, crear/editar con
+  variantes/categorías/imágenes, publicar/despublicar), categorías,
+  inventario (movimientos, alertas, entradas/salidas/ajustes con manejo de
+  `STOCK_CONFLICT`), importación (upload, preview, errores, confirmación).
+- Cliente API con cookies + CSRF, sin tokens en storage; tenant en memoria
+  desde `/tenants/mine`; acciones ocultas por rol (backend autoriza).
+- Decisión D28 (stack compatible con npm 10, sin UI kit, proxy dev).
+
+### Comandos y resultados reales
+
+- `typecheck` limpio; `test` 126/126 (api 69, admin 24, shared 3,
+  validation 30); `format:check` conforme; `build` OK (incl. Vite).
+- Panel servido en `http://localhost:5174` (HTTP 200 verificado).
+- 24 tests frontend: cliente (CSRF, errores, red), formato, UI,
+  listados (carga/error/vacío/permisos), inventario, importación.
+- Hallazgos: `vitest@5` rompe arborist de npm 10 → Vitest 3; `undici@8`
+  no arranca en Node 20 → `jsdom@26` hoisteado a raíz; RTL sin `globals`
+  requiere `cleanup` manual; default-import de user-event falla en tipos
+  (se usa import nombrado).
+
+### Próxima tarea
+
+Fase 4 storefront (catálogo público + carrito). 2d email pendiente.
+
 ## 2026-10-14 (sesión 8) — Fase 3d importación CSV (verificado)
 
 ### Implementado

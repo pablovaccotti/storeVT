@@ -6,11 +6,13 @@
   "packageManager": "npm@10.8.2",
   "workspaces": [
     "apps/api",
+    "apps/admin",
     "packages/*"
   ],
   "scripts": {
     "dev": "npm run dev -w apps/api",
-    "build": "npm run build -w packages/shared && npm run build -w packages/validation && npm run build -w apps/api",
+    "dev:admin": "npm run dev -w apps/admin",
+    "build": "npm run build -w packages/shared && npm run build -w packages/validation && npm run build -w apps/api && npm run build -w apps/admin",
     "start": "npm run start -w apps/api",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
@@ -19,6 +21,7 @@
   },
   "devDependencies": {
     "dotenv": "^18.0.8",
+    "jsdom": "^26.0.0",
     "prettier": "^3.0.0",
     "prisma": "^7.10.0",
     "typescript": "~5.9.3"

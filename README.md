@@ -7,8 +7,8 @@ sección de **servicios profesionales** (web, sistemas, automatización, IA,
 datos). Arquitectura modular con aislamiento por tenant, sin funciones SaaS
 prematuras. Ver `docs/ROADMAP.md` y decisión D18.
 
-> Estado: **Fase 3 en curso** (categorías verificadas; siguen productos,
-> stock e importación). Ver `docs/PROGRESS.md`.
+> Estado: **Fase 3 en curso** (catálogo, inventario e importación
+> verificados, con panel admin funcional). Ver `docs/PROGRESS.md`.
 
 ## Requisitos
 
@@ -31,6 +31,7 @@ npx prisma migrate dev
 
 ```powershell
 npm run dev -w apps/api     # API en http://localhost:3001
+npm run dev:admin            # Panel en http://localhost:5174 (proxy /api)
 ```
 
 - Salud: `GET http://localhost:3001/api/v1/health` →
@@ -43,10 +44,11 @@ npm run dev -w apps/api     # API en http://localhost:3001
 | Comando                           | Qué hace                               |
 | --------------------------------- | -------------------------------------- |
 | `npm run dev`                     | API en modo desarrollo (tsx watch)     |
-| `npm run build`                   | Compila API + paquetes                 |
-| `npm run start`                   | Ejecuta lo compilado                   |
+| `npm run dev:admin`               | Panel admin (Vite, puerto 5174)        |
+| `npm run build`                   | Compila paquetes + API + panel         |
+| `npm run start`                   | Ejecuta la API compilada               |
 | `npm run typecheck`               | `tsc --noEmit` en todos los workspaces |
-| `npm run test`                    | Suite de pruebas (vitest)              |
+| `npm run test`                    | Suites de pruebas (vitest)             |
 | `npm run format` / `format:check` | Prettier write/check                   |
 
 Prisma (desde la raíz): `npx prisma generate|migrate dev|studio`.
@@ -54,13 +56,16 @@ Prisma (desde la raíz): `npx prisma generate|migrate dev|studio`.
 ## Variables de entorno
 
 Ver `.env.example`: `DATABASE_URL`, `PORT`, `API_PREFIX`, `CORS_ORIGIN`,
-`SESSION_TTL_DAYS`, `LOG_LEVEL`. Nunca versionar `.env`.
+`SESSION_TTL_DAYS`, `UPLOAD_DIR`, `UPLOAD_MAX_MB`, `IMPORT_*`. Nunca
+versionar `.env`. El panel usa `VITE_API_URL` (opcional, ver
+`apps/admin/README.md`).
 
 ## Estructura
 
 ```
-apps/api/            API Express (única app andamiada en Fase 1)
-apps/storefront|admin|platform-admin/  placeholders (fases 4/8)
+apps/api/            API Express (auth, tenants, catálogo, inventario)
+apps/admin/          Panel web del negocio (React + Vite, puerto 5174)
+apps/storefront|platform-admin/  placeholders (fase 4 / diferido)
 packages/validation  esquemas Zod compartidos
 packages/shared      tipos y utilidades puras
 prisma/              schema.prisma + migraciones (+ prisma.config.ts en raíz)

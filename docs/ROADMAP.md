@@ -63,6 +63,9 @@ Incrementos:
 - [x] **3d. Importación CSV**: preview sin persistir, confirmación atómica
       con reclamo optimista, sin sobrescritura, stock vía movimientos,
       documentado en `docs/IMPORT_CSV.md`. (Verificado 2026-10-14.)
+- [x] **3e. Panel admin**: `apps/admin` (React + Vite) con resumen,
+      productos, categorías, inventario e importación consumiendo la API real,
+      tests de componentes y flujos. (Verificado 2026-10-15.)
 - [ ] **3d. CSV**: importación con preview/validación/confirmación.
 - [ ] **3e. Panel admin de catálogo**.
 - Criterio: catálogo persistido y probado vía API, sin datos inventados.
