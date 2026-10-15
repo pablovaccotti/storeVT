@@ -33,6 +33,11 @@ export function createIdentityRepository(db: PrismaClient) {
     createUser(data: CreateUserData) {
       return db.user.create({ data });
     },
+    // Actualización acotada solo del hash (recuperación de acceso, Fase 2d).
+    // No toca email, ID ni otros datos del usuario.
+    updatePasswordHash(userId: string, passwordHash: string) {
+      return db.user.update({ where: { id: userId }, data: { passwordHash } });
+    },
     createSession(data: CreateSessionData) {
       return db.session.create({ data });
     },

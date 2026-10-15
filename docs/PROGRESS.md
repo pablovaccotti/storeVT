@@ -1,5 +1,33 @@
 # Bitácora de progreso
 
+## 2026-10-15 (sesión 11) — Recuperación de acceso OWNER (herramienta lista)
+
+### Diagnóstico (solo lectura)
+
+- DB con 1 usuario residual de tests, sin membresías/tenants/tiendas/productos.
+  No hay propietario: el seed nunca se aplicó (o los tests vaciaron todo).
+- `.env` sin `OWNER_*` ni `SEED_OWNER_*` (verificado existencia, no valores).
+- Confirmado: no existía función de actualización de contraseñas; auth por
+  cookie de sesión, rate-limit en login; panel requiere OWNER o ADMIN
+  (`canManage`, `requireRole`), por lo que OWNER es suficiente y correcto
+  (PLATFORM_ADMIN es solo para el futuro panel global).
+
+### Implementado (sin escribir en la base todavía)
+
+- `apps/api/src/modules/identity/repository.ts`: `updatePasswordHash`
+  (acota la actualización solo al hash).
+- `scripts/ensure-owner.ts` (tsx, como el seed): lee correo/clave SOLO de
+  env local, valida con Zod, modo diagnóstico por defecto, `--apply` para
+  crear o actualizar solo el hash + upserts de tenant/membresía OWNER/tienda
+  + auditoría. Sin borrados.
+- Verificado: `tsc --strict`, Prettier y `typecheck` de la API en verde;
+  dry-run rechaza correctamente sin variables (cero contacto con la DB).
+
+### Pendiente
+
+Usuario: definir `OWNER_EMAIL` y `OWNER_PASSWORD` en su `.env` y avisar para
+ejecutar con `--apply`, luego login en `:5174/ingresar`.
+
 ## 2026-10-15 (sesión 10) — Fase 4a catálogo público y carrito (verificado)
 
 ### Implementado
