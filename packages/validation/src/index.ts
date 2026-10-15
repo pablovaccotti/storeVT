@@ -223,6 +223,26 @@ export const productImageMetaSchema = z.object({
 
 export type ProductImageMeta = z.infer<typeof productImageMetaSchema>;
 
+// Catálogo público: sin `status` (siempre PUBLISHED) y categoría por slug.
+export const publicProductQuerySchema = paginationSchema.extend({
+  search: z.string().trim().max(120).default(''),
+  category: slugSchema.nullish(),
+  order: z.enum(['newest', 'name', 'price_asc', 'price_desc']).default('newest'),
+});
+
+export type PublicProductQuery = z.infer<typeof publicProductQuerySchema>;
+
+const cartItemSchema = z.object({
+  variantId: idSchema,
+  quantity: z.coerce.number().int().min(1).max(99),
+});
+
+export const cartValidateSchema = z.object({
+  items: z.array(cartItemSchema).min(1).max(50),
+});
+
+export type CartValidateInput = z.infer<typeof cartValidateSchema>;
+
 // Celdas CSV: se normalizan (trim, '' → undefined) antes de validar.
 // Se rechazan fórmulas y saltos de línea (riesgo al re-exportar CSV).
 function normalizeCell(value: unknown): unknown {

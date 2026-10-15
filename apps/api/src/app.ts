@@ -9,6 +9,7 @@ import { errorHandler, notFoundHandler } from './lib/errors.js';
 import { identityRouter } from './modules/identity/routes.js';
 import { tenantsRouter } from './modules/tenants/routes.js';
 import { catalogRouter } from './modules/catalog/routes.js';
+import { storefrontRouter } from './modules/storefront/routes.js';
 import { healthRouter } from './routes/health.js';
 
 export function createApp(): express.Express {
@@ -35,6 +36,7 @@ export function createApp(): express.Express {
   app.use(env.API_PREFIX, identityRouter);
   app.use(env.API_PREFIX, tenantsRouter);
   app.use(env.API_PREFIX, catalogRouter);
+  app.use(env.API_PREFIX, storefrontRouter);
 
   // Archivos subidos en desarrollo (D25). En producción, servir desde el
   // proveedor de objetos o CDN con la misma forma `uploads/<tenant>/<file>`.

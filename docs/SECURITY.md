@@ -58,3 +58,7 @@ como tal (sin afirmaciones de certificación legal).
   mutaciones); sin tokens en `localStorage`; tenant elegido solo entre los
   propios (`/tenants/mine`, en memoria); acciones ocultas por rol sin
   depender de eso (el backend autoriza); sin secretos en el código.
+- Tienda pública (Fase 4a): endpoints sin auth bajo rate-limit global;
+  tenant resuelto en servidor desde el slug; DTO mínimo sin datos
+  administrativos; carrito local solo con ids+cantidades (precios/stock
+  siempre del servidor, tope 50 líneas).

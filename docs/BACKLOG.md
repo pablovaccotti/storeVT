@@ -40,12 +40,15 @@
       (verificado 2026-10-14).
 - [x] B3.4 Panel admin de catálogo, inventario e importación (verificado).
 
-## Fase 4 — Storefront
+## Fase 4 — Storefront (en curso)
 
-- [ ] B4.1 Andamiaje `apps/storefront` (React 19 + Vite + Tailwind).
-- [ ] B4.2 Home, catálogo, búsqueda, filtros, ficha.
-- [ ] B4.3 Carrito persistente server-side (`Cart`/`CartItem`, un tenant por
-      carrito, recálculo en servidor).
+- [x] B4.1 `apps/storefront` (React 19 + Vite 7 + Tailwind) + inicio con
+      categorías y novedades (verificado 2026-10-15).
+- [x] B4.2 Catálogo público: búsqueda, filtros, orden, paginación y ficha con
+      variantes, solo publicados (verificado 2026-10-15).
+- [x] B4.3 Carrito en `localStorage` (solo ids+cantidades) con revalidación
+      server-side de precios/stock (verificado 2026-10-15; carrito server
+      con checkout en Fase 5).
 - [ ] B4.4 Theming por tienda (lista controlada).
 
 ## Fase 5 — Checkout, pedidos y recupero

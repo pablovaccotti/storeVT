@@ -66,9 +66,17 @@ Incrementos:
 - [x] **3e. Panel admin**: `apps/admin` (React + Vite) con resumen,
       productos, categorías, inventario e importación consumiendo la API real,
       tests de componentes y flujos. (Verificado 2026-10-15.)
-- [ ] **3d. CSV**: importación con preview/validación/confirmación.
-- [ ] **3e. Panel admin de catálogo**.
 - Criterio: catálogo persistido y probado vía API, sin datos inventados.
+
+## Fase 4 — Web pública: tienda — `en curso`
+
+- [x] **4a. Catálogo público y carrito**: endpoints públicos por slug
+      (`store`, `categories`, `products`, `cart/validate`, sin auth, solo
+      publicados), `apps/storefront` (inicio, catálogo con búsqueda/filtros/
+      orden/paginación, ficha con variantes, carrito en `localStorage` solo
+      con ids+cantidades y revalidación server-side). Sin checkout ni pedidos.
+      (Verificado 2026-10-15.)
+- [ ] **4b. Theming** por tienda (lista controlada).
 
 ## Fase 4 — Web pública: tienda — `pendiente`
 

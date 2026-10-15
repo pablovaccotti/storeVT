@@ -7,8 +7,8 @@ sección de **servicios profesionales** (web, sistemas, automatización, IA,
 datos). Arquitectura modular con aislamiento por tenant, sin funciones SaaS
 prematuras. Ver `docs/ROADMAP.md` y decisión D18.
 
-> Estado: **Fase 3 en curso** (catálogo, inventario e importación
-> verificados, con panel admin funcional). Ver `docs/PROGRESS.md`.
+> Estado: **Fase 4 en curso** (catálogo público y carrito verificados).
+> Ver `docs/PROGRESS.md`.
 
 ## Requisitos
 
@@ -32,6 +32,7 @@ npx prisma migrate dev
 ```powershell
 npm run dev -w apps/api     # API en http://localhost:3001
 npm run dev:admin            # Panel en http://localhost:5174 (proxy /api)
+npm run dev:store            # Tienda en http://localhost:5173 (proxy /api)
 ```
 
 - Salud: `GET http://localhost:3001/api/v1/health` →
@@ -45,6 +46,7 @@ npm run dev:admin            # Panel en http://localhost:5174 (proxy /api)
 | --------------------------------- | -------------------------------------- |
 | `npm run dev`                     | API en modo desarrollo (tsx watch)     |
 | `npm run dev:admin`               | Panel admin (Vite, puerto 5174)        |
+| `npm run dev:store`               | Tienda pública (Vite, puerto 5173)     |
 | `npm run build`                   | Compila paquetes + API + panel         |
 | `npm run start`                   | Ejecuta la API compilada               |
 | `npm run typecheck`               | `tsc --noEmit` en todos los workspaces |
@@ -65,7 +67,8 @@ versionar `.env`. El panel usa `VITE_API_URL` (opcional, ver
 ```
 apps/api/            API Express (auth, tenants, catálogo, inventario)
 apps/admin/          Panel web del negocio (React + Vite, puerto 5174)
-apps/storefront|platform-admin/  placeholders (fase 4 / diferido)
+apps/storefront/     Tienda pública (React + Vite, puerto 5173)
+apps/platform-admin/  placeholder (diferido)
 packages/validation  esquemas Zod compartidos
 packages/shared      tipos y utilidades puras
 prisma/              schema.prisma + migraciones (+ prisma.config.ts en raíz)

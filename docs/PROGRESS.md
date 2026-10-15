@@ -1,5 +1,35 @@
 # Bitácora de progreso
 
+## 2026-10-15 (sesión 10) — Fase 4a catálogo público y carrito (verificado)
+
+### Implementado
+
+- API: módulo `storefront` con `GET /public/stores/:slug`,
+  `/categories`, `/products` (solo publicados, filtros/orden/paginación),
+  `/products/:slug` (borrador → 404), `POST /cart/validate` (subtotal
+  server-side, razones por ítem, sin persistir). DTO mínimo + `available`.
+- `apps/storefront` (mismo stack del panel, sin RHF): inicio (marca desde
+  la API, categorías, novedades), catálogo, ficha (variante, precio,
+  comparativo, atributos, disponibilidad), carrito (`localStorage` con
+  ids+cantidades, revalidación, subtotal estimado, inválidos).
+- Decisión D29 (slug→tenant en servidor, carrito local temporal, server
+  cart en Fase 5). Limpieza de ítems 3d/3e duplicados en ROADMAP.
+
+### Comandos y resultados reales
+
+- `typecheck` limpio; `test` 158/158 (api 79, admin 24, storefront 20,
+  shared 3, validation 32); `format:check` conforme; `build` OK.
+- 10 tests API (tienda 404, solo publicados/activos, filtros, detalle,
+  aislamiento cruzado, subtotales, razones, límites) + 20 frontend
+  (cliente sin credenciales, catálogo, detalle, carrito, persistencia).
+- Tienda servida en `http://localhost:5173` (HTTP 200 verificado).
+- Hallazgos: `include` amplio rompe el narrowing (usar `satisfies`);
+  DTO con mapeo explícito (sin `tenantId`, importes con 2 decimales).
+
+### Próxima tarea
+
+4b theming o Fase 5 checkout. 2d email pendiente (no bloquea).
+
 ## 2026-10-15 (sesión 9) — Fase 3e panel admin (verificado)
 
 ### Implementado

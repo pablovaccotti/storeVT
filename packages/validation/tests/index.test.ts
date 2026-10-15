@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cartValidateSchema,
   categoryCreateSchema,
   categoryUpdateSchema,
   csvRowSchema,
@@ -10,6 +11,7 @@ import {
   paginationSchema,
   productCreateSchema,
   productUpdateSchema,
+  publicProductQuerySchema,
   registerSchema,
   stockAdjustSchema,
   stockInboundSchema,
@@ -265,5 +267,28 @@ describe('csvRowSchema', () => {
 
   it('rechaza importes con coma decimal', () => {
     expect(() => csvRowSchema.parse({ ...validCsvRow, price: '1.500,00' })).toThrow();
+  });
+});
+
+describe('publicProductQuerySchema', () => {
+  it('aplica valores por defecto sin estado', () => {
+    const parsed = publicProductQuerySchema.parse({});
+    expect(parsed).toMatchObject({ page: 1, pageSize: 20, search: '', order: 'newest' });
+    expect(parsed).not.toHaveProperty('status');
+  });
+});
+
+describe('cartValidateSchema', () => {
+  it('acepta hasta 50 líneas con cantidades 1-99', () => {
+    expect(
+      cartValidateSchema.parse({ items: [{ variantId: 'v1', quantity: 2 }] }),
+    ).toBeDefined();
+    expect(() => cartValidateSchema.parse({ items: [] })).toThrow();
+    expect(() => cartValidateSchema.parse({ items: [{ variantId: 'v1', quantity: 0 }] })).toThrow();
+    expect(() =>
+      cartValidateSchema.parse({
+        items: Array.from({ length: 51 }, (_, i) => ({ variantId: `v${i}`, quantity: 1 })),
+      }),
+    ).toThrow();
   });
 });

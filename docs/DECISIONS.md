@@ -279,9 +279,27 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
 - Contexto: con npm 10.8.2, el grafo de `vitest@5` rompe arborist
   (`edgesOut`) y `undici@8` (vía `jsdom@30`) no arranca en Node 20.
 - Decisión: `apps/admin` con Vite 7 + React 19 + React Router 7 + Tailwind 4
-  - RHF 7 + Vitest 3 + RTL 16 + `jsdom@26` (sin `undici`; hoisteado a raíz
-    para que el runner lo resuelva). Sin librería de componentes: set mínimo
-    propio y accesible; se evalúa UI kit al crecer. Proxy Vite `/api` en
-    desarrollo (cookies mismas-origen); tenant en memoria (nunca tokens en
-    storage; el backend autoriza).
+  + RHF 7 + Vitest 3 + RTL 16 + `jsdom@26` (sin `undici`; hoisteado a raíz
+  para que el runner lo resuelva). Sin librería de componentes: set mínimo
+  propio y accesible; se evalúa UI kit al crecer. Proxy Vite `/api` en
+  desarrollo (cookies mismas-origen); tenant en memoria (nunca tokens en
+  storage; el backend autoriza).
 - Consecuencia: lockfile regenerado; reevaluar majors con npm 11/Node 22.
+
+## D29 — Catálogo público por slug y carrito local con revalidación
+
+- Fecha: 2026-10-15. Estado: aceptada (Fase 4a).
+- Contexto: la tienda pública no requiere cuentas (D20) y los endpoints de
+  catálogo exigían sesión.
+- Decisión:
+  1. Endpoints públicos `/public/stores/:storeSlug/...` (tienda, categorías
+     activas, productos publicados, `cart/validate`), sin auth; el tenant se
+     resuelve en servidor desde el slug (tienda inactiva/inexistente o tenant
+     suspendido → 404). DTO mínimo (sin `tenantId`, sin SKU, importes con 2
+     decimales, `available`).
+  2. Carrito en `localStorage` por tienda con solo `{variantId, quantity}`;
+     precios, stock y subtotal siempre del servidor (`cart/validate`, tope 50
+     líneas). El carrito persistente server-side con checkout llega en Fase 5
+     (`Cart`/`CheckoutSession` de ARCHITECTURE §9).
+  3. Tienda configurada por `VITE_STORE_SLUG` (defecto `tienda` del seed).
+- Consecuencia: ROADMAP Fase 4 dividida en 4a (verificado) y 4b (theming).
