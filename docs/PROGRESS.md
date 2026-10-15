@@ -1,5 +1,139 @@
 # Bitácora de progreso
 
+## 2026-10-15 (sesión 14) — Imágenes provisorias de prueba (verificado)
+
+### Implementado
+
+- `scripts/seed-dev-images.ts`: adjunta 1 foto por categoría (10 total) vía
+  endpoint real `POST .../images` con sesión OWNER (multipart + CSRF).
+  Idempotente (omite productos con imagen), dry-run por defecto.
+- Fotos genéricas libres (Unsplash License, verificadas por descarga real);
+  NO son fotos de los productos: solo para evaluar el diseño en desarrollo
+  y **deben eliminarse antes de producción**. Sin imágenes inventadas por IA.
+
+### Comandos y resultados reales
+
+- 9 fotos descargadas y verificadas como JPEG reales; 2ª corrida del
+  script: 0 adjuntadas, 10 omitidas (idempotencia probada).
+- Verificación: 10/50 productos con imagen en catálogo público; archivo
+  servido `HTTP 200 image/jpeg` con bytes completos.
+- `tsc --strict` y Prettier en verde. Sin migraciones, sin borrados.
+
+## 2026-10-15 (sesión 18) — Dark UI total en storefront (solo frontend)
+
+### Implementado
+
+- Fondo global negro (`html`/`body`/`#root`, `color-scheme: dark`).
+- `.sv-card` y `.sv-placeholder` redefinidos oscuros; `Badge`/`ErrorBox`/
+  `EmptyState`/`Spinner`/botón secundario/inputs en variantes translúcidas;
+  `SectionHeading` siempre claro (prop `dark` eliminada, sin usos).
+- Layout raíz negro; catálogo (panel, filtros, títulos), tarjetas (precio
+  cian, textos claros), detalle (inputs oscuros), Home (beneficios/bento),
+  carrito (ya oscuro; steppers con nombre único). Sin `!important` nuevos.
+- Sin cambios de lógica, rutas, datos, backend, DB ni dependencias.
+
+### Comandos y resultados reales
+
+- `typecheck -w apps/storefront` limpio; `test -w apps/storefront` 34/34;
+  `format:check` conforme; `build -w apps/storefront` OK.
+- Suite de API no ejecutada (usa DB de desarrollo con `deleteMany`).
+- Sin commit (a pedido).
+
+## 2026-10-15 (sesión 17) — Unificación visual StoreVT (solo frontend)
+
+### Implementado
+
+- Detalle en sección oscura (`bg-space`, halo, panel `sv-glass`) con textos
+  claros y precio en blanco; galería solo si hay imágenes reales.
+- Carrito en sección oscura con líneas en vidrio, steppers +/− accesibles,
+  resumen con subtotal cian; misma lógica y revalidación server-side.
+- Tarjetas Home (beneficios, bento) y CTAs del carrusel unificados a
+  `sv-card`/`sv-cta`; sin `--sv-muted` nuevo (se reutiliza `--sv-fog`).
+- Quitado `aria-label` duplicado del grupo de cantidad (un solo nombre
+  accesible por control). Sin cambios de rutas, datos, backend ni DB.
+
+### Comandos y resultados reales
+
+- `typecheck -w apps/storefront` limpio; `test -w apps/storefront` 34/34;
+  `format:check` conforme; `build -w apps/storefront` OK.
+- Suite de API no ejecutada (usa DB de desarrollo con `deleteMany`).
+- Solo `apps/storefront/*` modificado. Sin commit (a pedido).
+
+## 2026-10-15 (sesión 16) — Carrusel hero con productos reales (solo frontend)
+
+### Implementado
+
+- `HeroCarousel.tsx` nuevo: hasta 6 productos reales con variante, rotación
+  6 s con pausa en hover/foco/pestaña oculta, sin rotación con
+  `prefers-reduced-motion`, controles + indicadores accesibles, sin
+  duplicar con pocos, fallback elegante sin productos, limpieza de
+  intervalos y guardas anti-desmontaje.
+- `lib/product.ts` nuevo: `initials`, `firstAvailableVariant`,
+  `discountPercent`, `selectCarouselProducts` (+ tests); `ProductCard` y
+  detalle reutilizan `initials`.
+- `HomePage` usa el carrusel en lugar del hero estático; CSS `.sv-float`
+  (solo sin reduced-motion). Sin cambios de backend, rutas ni contratos.
+
+### Comandos y resultados reales
+
+- `typecheck -w apps/storefront` limpio; `test -w apps/storefront` 34/34;
+  `format:check` conforme; `build -w apps/storefront` OK.
+- Suite de API no ejecutada (usa DB de desarrollo con `deleteMany`).
+- Servidor Vite en `http://localhost:5173` responde HTTP 200. Sin commits.
+
+## 2026-10-15 (sesión 15) — Ajuste visual fino StoreVT (solo frontend)
+
+### Implementado
+
+- Tokens nuevos en `index.css` (`--sv-radius-card`, `--sv-shadow-card*`,
+  `--sv-cta-*`, `--sv-border-card/ghost`, clases `.sv-hero`, `.sv-bleed`,
+  `.sv-card`, `.sv-cta`, `.sv-placeholder`); sin `!important` nuevos, sin
+  valores duplicados (se reutiliza `--sv-fog`).
+- Header/footer con borde fantasma `rgba(255,255,255,0.05)`; hero con banda
+  negra continua (`.sv-bleed`), gradiente `135deg`, radio 24, sombra profunda
+  y padding móvil reducido.
+- Botones primarios con gradiente cian `#00D2FF→#00FFFF`, texto negro
+  (contraste ~11:1), glow controlado, `min-h-[44px]`, disabled gris.
+- Tarjetas `sv-card` (20px, borde 0.05, elevación solo con `hover:hover`) y
+  placeholders platino con iniciales discretas; título catálogo editorial
+  (`-0.03em`, 3xl→5xl, `#86868B` secundario).
+- Tipografía de sistema (sin dependencias nuevas).
+
+### Comandos y resultados reales
+
+- `typecheck -w apps/storefront` limpio; `test -w apps/storefront` 21/21;
+  `format:check` conforme; `build -w apps/storefront` OK.
+- Suite de API no ejecutada (usa DB de desarrollo con `deleteMany`).
+- Diff revisado: solo `apps/storefront/*`; backend/DB intactos. Sin commit.
+
+## 2026-10-15 (sesión 14) — Rediseño visual StoreVT (solo frontend)
+
+### Implementado
+
+- Identidad StoreVT en `apps/storefront`: tokens CSS centralizados
+  (`--sv-*`: negro `#000000`, `#0B0C10`, blanco, `#F5F5F7`, cian `#00D2FF`,
+  radios 14/24/28/píldora, glass con fallback, `prefers-reduced-motion`).
+- Layout con header/footer negros, logo tipográfico, nav real (Inicio,
+  Catálogo, Carrito + contador) y título dinámico con nombre de la tienda.
+- Home: hero oscuro editorial + panel de vidrio con producto real,
+  beneficios solo verificables, destacados, Bento con categorías reales,
+  sección innovación abstracta (sin claims de funciones).
+- Tarjetas premium con descuento data-driven, detalle y carrito
+  reestilados sin cambiar lógica, rutas ni contratos.
+- Tipografía de sistema refinada (sin dependencias nuevas); Inter queda
+  pendiente de aprobación como dependencia.
+
+### Comandos y resultados reales
+
+- `typecheck` (monorepo) limpio; `test -w apps/storefront` 21/21;
+  `test -w apps/admin` 24/24; `shared` 3/3; `validation` 32/32;
+  `format:check` conforme; `build` OK (incl. Vite storefront).
+- Suite de API **no ejecutada a propósito**: usa la base de desarrollo con
+  `deleteMany` y borraría el catálogo (50 productos). Último verde
+  registrado: 79/79.
+- Servidor Vite verificado en `http://localhost:5173` (HTTP 200).
+- Sin cambios de backend, migraciones, DB ni secretos. Sin commit (a pedido).
+
 ## 2026-10-15 (sesión 13) — Carga de catálogo de prueba (verificado)
 
 ### Implementado

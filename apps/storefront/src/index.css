@@ -1,10 +1,206 @@
 @import 'tailwindcss';
 
+/* StoreVT · tokens centralizados (Fase 4a visual).
+   Los componentes usan estas variables; no hay valores arbitrarios sueltos. */
+:root {
+  --sv-black: #000000;
+  --sv-space: #0b0c10;
+  --sv-deep: #121212;
+  --sv-white: #ffffff;
+  --sv-platinum: #f5f5f7;
+  --sv-mist: #f0f2f5;
+  --sv-cyan: #00d2ff;
+  --sv-cyan-bright: #00ffff;
+  --sv-fog: #86868b;
+  --sv-ink: #000000;
+  --sv-ink-inverse: rgba(255, 255, 255, 0.9);
+  --sv-radius-xl: 28px;
+  --sv-radius-lg: 24px;
+  --sv-radius-card: 20px;
+  --sv-radius-md: 14px;
+  --sv-radius-control: 14px;
+  --sv-radius-pill: 999px;
+  --sv-border-light: 1px solid rgba(0, 0, 0, 0.06);
+  --sv-border-card: 1px solid rgba(0, 0, 0, 0.05);
+  --sv-border-dark: 1px solid rgba(255, 255, 255, 0.08);
+  --sv-border-ghost: 1px solid rgba(255, 255, 255, 0.05);
+  --sv-shadow-card: 0 10px 30px rgba(0, 0, 0, 0.03);
+  --sv-shadow-card-hover: 0 20px 40px rgba(0, 0, 0, 0.08);
+  --sv-shadow-hero: 0 20px 40px rgba(0, 0, 0, 0.5);
+  --sv-cta-gradient: linear-gradient(90deg, #00d2ff 0%, #00ffff 100%);
+  --sv-cta-shadow: 0 4px 15px rgba(0, 255, 255, 0.2);
+  --sv-cta-shadow-hover: 0 6px 20px rgba(0, 255, 255, 0.4);
+  --sv-ease: 220ms ease;
+  --sv-ease-card: transform 0.3s ease, box-shadow 0.3s ease;
+  --sv-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+html {
+  background-color: #000000;
+  color-scheme: dark;
+}
+
 body {
-  font-family:
-    system-ui,
-    -apple-system,
-    'Segoe UI',
-    Roboto,
-    sans-serif;
+  font-family: var(--sv-font);
+  background-color: var(--sv-black);
+  color: #ffffff;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#root {
+  min-height: 100vh;
+  background-color: var(--sv-black);
+}
+
+::selection {
+  background: var(--sv-cyan);
+  color: #000;
+}
+
+/* Foco visible consistente para teclado */
+:where(a, button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--sv-cyan);
+  outline-offset: 2px;
+}
+
+/* Superficie translúcida con alternativa sólida si no hay backdrop-filter */
+.sv-glass {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+@supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
+  .sv-glass {
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+  }
+}
+.sv-glass-light {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+}
+@supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
+  .sv-glass-light {
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+  }
+}
+
+/* Hero inmersivo: gradiente diagonal exacto + borde fantasma */
+.sv-hero {
+  background: linear-gradient(135deg, #0b0c10 0%, #000000 100%);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 24px;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* Banda negra continua a lo ancho sin romper el ancho máximo del contenido */
+.sv-bleed {
+  box-shadow: 0 0 0 100vmax #000000;
+  clip-path: inset(0 -100vmax);
+}
+
+/* Superficie oscura para tarjetas y paneles (la tienda es Dark UI;
+   no hay superficies claras por defecto) */
+.sv-card {
+  background: rgba(255, 255, 255, 0.035);
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  transition:
+    transform 0.3s ease,
+    box-shadow 0.3s ease,
+    border-color 0.3s ease;
+}
+@media (hover: hover) {
+  .sv-card-lift:hover {
+    transform: translateY(-5px);
+    border-color: rgba(0, 210, 255, 0.35);
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* CTA cian con brillo controlado (texto negro: contraste ~11:1) */
+.sv-cta {
+  background: linear-gradient(90deg, #00d2ff 0%, #00ffff 100%);
+  border: none;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  box-shadow: 0 4px 15px rgba(0, 255, 255, 0.2);
+  transition:
+    box-shadow 0.3s ease,
+    transform 0.3s ease,
+    filter 0.3s ease;
+}
+@media (hover: hover) {
+  .sv-cta:not(:disabled):hover {
+    box-shadow: 0 6px 20px rgba(0, 255, 255, 0.4);
+    transform: scale(1.02);
+  }
+}
+.sv-cta:disabled {
+  background: #cbd5e1;
+  color: #64748b;
+  box-shadow: none;
+  transform: none;
+}
+
+/* Placeholder oscuro para productos sin foto (nunca fotos inventadas) */
+.sv-placeholder {
+  background: linear-gradient(135deg, #1a1d24 0%, #0b0c10 100%);
+  border-radius: 16px;
+  color: #86868b;
+  font-weight: 600;
+}
+
+/* Opciones nativas de los selects sobre fondo oscuro */
+select option {
+  background-color: #0b0c10;
+  color: #ffffff;
+}
+
+/* Flotación muy sutil para la imagen del carrusel (solo sin reduced-motion) */
+@media (prefers-reduced-motion: no-preference) {
+  .sv-float {
+    animation: sv-float 7s ease-in-out infinite;
+  }
+}
+
+@keyframes sv-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+/* Halo cian sutil para el hero (solo decorativo) */
+.sv-glow {
+  background: radial-gradient(
+    closest-side,
+    rgba(0, 210, 255, 0.16),
+    rgba(0, 210, 255, 0.04) 55%,
+    transparent 75%
+  );
+}
+
+.sv-grid-lines {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 90% 80% at 50% 20%, black 30%, transparent 75%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

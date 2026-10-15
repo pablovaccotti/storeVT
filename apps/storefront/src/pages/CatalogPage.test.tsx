@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CartProvider } from '../cart/CartContext.js';
 import { CatalogPage } from './CatalogPage.js';
 import * as api from '../lib/api.js';
 
@@ -31,7 +32,9 @@ beforeEach(() => {
 function renderPage(path = '/catalogo') {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <CatalogPage />
+      <CartProvider>
+        <CatalogPage />
+      </CartProvider>
     </MemoryRouter>,
   );
 }

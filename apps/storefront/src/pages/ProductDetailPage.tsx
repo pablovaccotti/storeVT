@@ -73,115 +73,154 @@ export function ProductDetailPage() {
   };
 
   return (
-    <div className="space-y-4">
-      <Link to="/catalogo" className="text-sm text-emerald-800 underline">
+    <div className="space-y-5">
+      <Link
+        to="/catalogo"
+        className="text-sm font-medium text-slate-300 underline underline-offset-4 hover:text-white"
+      >
         ← Volver al catálogo
       </Link>
-      <div className="grid gap-6 md:grid-cols-2">
-        <div>
-          {image ? (
-            <img
-              src={`/${image.path}`}
-              alt={image.alt ?? product.name}
-              className="aspect-square w-full rounded object-cover"
-            />
-          ) : (
-            <span className="flex aspect-square w-full items-center justify-center rounded bg-slate-200 text-slate-500">
-              Sin foto
-            </span>
-          )}
-          {product.images.length > 1 && (
-            <div className="mt-2 flex gap-2">
-              {product.images.map((img) => (
-                <img
-                  key={img.id}
-                  src={`/${img.path}`}
-                  alt={img.alt ?? product.name}
-                  className="h-16 w-16 rounded object-cover"
-                  loading="lazy"
-                />
-              ))}
-            </div>
-          )}
-        </div>
-        <div className="space-y-3">
-          {product.brand && <p className="text-sm uppercase text-slate-500">{product.brand}</p>}
-          <h1 className="text-2xl font-bold">{product.name}</h1>
-          <p className="text-sm text-slate-500">
-            Categorías: {product.categories.map((c) => c.name).join(', ') || '—'}
-          </p>
-          {product.description && <p className="text-slate-700">{product.description}</p>}
-          {product.variants.length > 1 && (
-            <label className="block">
-              <span className="mb-1 block text-sm font-medium">Variante</span>
-              <SelectInput value={variantId} onChange={(event) => setVariantId(event.target.value)}>
-                {product.variants.map((v) => (
-                  <option key={v.id} value={v.id} disabled={!v.available}>
-                    {v.name}
-                    {!v.available ? ' (sin stock)' : ''}
-                  </option>
-                ))}
-              </SelectInput>
-            </label>
-          )}
-          {variant && (
-            <>
-              <div className="flex items-baseline gap-2">
-                <span className="text-3xl font-bold text-emerald-800">
-                  {formatARS(variant.price, product.currency)}
+      <section
+        aria-label={`Detalle de ${product.name}`}
+        className="relative overflow-hidden rounded-[var(--sv-radius-xl)] bg-[var(--sv-space)] text-white"
+        style={{ border: 'var(--sv-border-ghost)' }}
+      >
+        <div aria-hidden="true" className="sv-grid-lines absolute inset-0" />
+        <div aria-hidden="true" className="sv-glow absolute -right-24 -top-24 h-96 w-96" />
+        <div className="relative grid gap-6 p-5 sm:p-8 md:grid-cols-2 md:gap-10 md:p-10">
+          <div>
+            {image ? (
+              <img
+                src={`/${image.path}`}
+                alt={image.alt ?? product.name}
+                className="aspect-square w-full rounded-[var(--sv-radius-lg)] bg-white/[0.04] object-cover"
+                style={{ border: 'var(--sv-border-dark)' }}
+              />
+            ) : (
+              <span className="flex aspect-square w-full items-center justify-center rounded-[var(--sv-radius-lg)] bg-white/[0.04]">
+                <span className="sv-placeholder flex h-24 w-24 items-center justify-center rounded-[16px] text-3xl">
+                  {product.name
+                    .split(' ')
+                    .slice(0, 2)
+                    .map((word) => word[0] ?? '')
+                    .join('')
+                    .toUpperCase()}
                 </span>
-                {variant.compareAtPrice &&
-                  Number(variant.compareAtPrice) > Number(variant.price) && (
-                    <span className="text-lg text-slate-400 line-through">
-                      {formatARS(variant.compareAtPrice, product.currency)}
-                    </span>
-                  )}
+              </span>
+            )}
+            {product.images.length > 1 && (
+              <div className="mt-3 flex gap-2">
+                {product.images.map((img) => (
+                  <img
+                    key={img.id}
+                    src={`/${img.path}`}
+                    alt={img.alt ?? product.name}
+                    className="h-16 w-16 rounded-[var(--sv-radius-md)] object-cover"
+                    style={{ border: 'var(--sv-border-dark)' }}
+                    loading="lazy"
+                  />
+                ))}
               </div>
-              <p>
-                <Badge tone={variant.available ? 'green' : 'red'}>
-                  {availabilityLabel(variant.available, variant.stock)}
-                </Badge>
-              </p>
-              {variant.attributes && Object.keys(variant.attributes).length > 0 && (
-                <dl className="grid grid-cols-2 gap-1 text-sm">
-                  {Object.entries(variant.attributes).map(([key, value]) => (
-                    <div key={key} className="flex gap-1">
-                      <dt className="capitalize text-slate-500">{key}:</dt>
-                      <dd>{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              )}
-              <div className="flex items-center gap-2">
-                <label className="text-sm font-medium" htmlFor="cantidad">
-                  Cantidad
-                </label>
-                <input
-                  id="cantidad"
-                  type="number"
-                  min={1}
-                  max={Math.min(99, Math.max(variant.stock, 1))}
-                  value={quantity}
-                  onChange={(event) => setQuantity(Math.max(1, Number(event.target.value) || 1))}
-                  className="w-20 rounded border border-slate-300 px-2 py-1"
-                />
-                <Button disabled={!variant.available} onClick={handleAdd}>
-                  Agregar al carrito
-                </Button>
-              </div>
-              {added && (
-                <p role="status" className="text-sm text-emerald-700">
-                  Agregado al{' '}
-                  <Link to="/carrito" className="underline">
-                    carrito
-                  </Link>
-                  . El precio final se confirma al comprar.
+            )}
+          </div>
+          <div className="sv-glass rounded-[var(--sv-radius-lg)] p-6 md:p-8">
+            <div className="space-y-4">
+              {product.brand && (
+                <p className="text-xs font-bold uppercase tracking-[0.18em] text-[var(--sv-cyan)]">
+                  {product.brand}
                 </p>
               )}
-            </>
-          )}
+              <h1 className="text-3xl font-extrabold tracking-tight md:text-4xl">{product.name}</h1>
+              <p className="text-sm text-[var(--sv-ink-inverse)]">
+                Categorías: {product.categories.map((c) => c.name).join(', ') || '—'}
+              </p>
+              {product.description && (
+                <p className="leading-relaxed text-[var(--sv-ink-inverse)]">
+                  {product.description}
+                </p>
+              )}
+              {product.variants.length > 1 && (
+                <label className="block">
+                  <span className="mb-1 block text-sm font-medium">Variante</span>
+                  <SelectInput
+                    value={variantId}
+                    onChange={(event) => setVariantId(event.target.value)}
+                  >
+                    {product.variants.map((v) => (
+                      <option key={v.id} value={v.id} disabled={!v.available}>
+                        {v.name}
+                        {!v.available ? ' (sin stock)' : ''}
+                      </option>
+                    ))}
+                  </SelectInput>
+                </label>
+              )}
+              {variant && (
+                <>
+                  <div className="flex items-baseline gap-3">
+                    <span className="text-4xl font-extrabold tracking-tight text-white">
+                      {formatARS(variant.price, product.currency)}
+                    </span>
+                    {variant.compareAtPrice &&
+                      Number(variant.compareAtPrice) > Number(variant.price) && (
+                        <span className="text-xl text-[var(--sv-fog)] line-through">
+                          {formatARS(variant.compareAtPrice, product.currency)}
+                        </span>
+                      )}
+                  </div>
+                  <p>
+                    <Badge tone={variant.available ? 'green' : 'red'}>
+                      {availabilityLabel(variant.available, variant.stock)}
+                    </Badge>
+                  </p>
+                  {variant.attributes && Object.keys(variant.attributes).length > 0 && (
+                    <dl className="grid grid-cols-2 gap-1 text-sm">
+                      {Object.entries(variant.attributes).map(([key, value]) => (
+                        <div key={key} className="flex gap-1">
+                          <dt className="capitalize text-[var(--sv-fog)]">{key}:</dt>
+                          <dd className="text-white">{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <label className="text-sm font-medium" htmlFor="cantidad">
+                      Cantidad
+                    </label>
+                    <input
+                      id="cantidad"
+                      type="number"
+                      min={1}
+                      max={Math.min(99, Math.max(variant.stock, 1))}
+                      value={quantity}
+                      onChange={(event) =>
+                        setQuantity(Math.max(1, Number(event.target.value) || 1))
+                      }
+                      className="w-20 rounded-[var(--sv-radius-md)] border border-white/20 bg-white/10 px-2 py-2 text-center text-white"
+                    />
+                    <Button
+                      disabled={!variant.available}
+                      onClick={handleAdd}
+                      className="px-6 py-2.5"
+                    >
+                      Agregar al carrito
+                    </Button>
+                  </div>
+                  {added && (
+                    <p role="status" className="text-sm font-medium text-[var(--sv-cyan)]">
+                      Agregado al{' '}
+                      <Link to="/carrito" className="underline underline-offset-4">
+                        carrito
+                      </Link>
+                      . El precio final se confirma al comprar.
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 }

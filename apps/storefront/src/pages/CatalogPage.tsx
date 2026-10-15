@@ -70,37 +70,48 @@ export function CatalogPage() {
   }, [load]);
 
   return (
-    <div className="space-y-4">
-      <h1 className="text-2xl font-bold">Catálogo</h1>
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-        <TextInput
-          aria-label="Buscar productos"
-          placeholder="Buscar…"
-          defaultValue={search}
-          onChange={(event) => update({ buscar: event.target.value, pagina: '' })}
-        />
-        <SelectInput
-          aria-label="Categoría"
-          value={category}
-          onChange={(event) => update({ categoria: event.target.value, pagina: '' })}
-        >
-          <option value="">Todas las categorías</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.slug}>
-              {c.name}
-            </option>
-          ))}
-        </SelectInput>
-        <SelectInput
-          aria-label="Orden"
-          value={order}
-          onChange={(event) => update({ orden: event.target.value })}
-        >
-          <option value="newest">Novedades</option>
-          <option value="name">Nombre</option>
-          <option value="price_asc">Menor precio</option>
-          <option value="price_desc">Mayor precio</option>
-        </SelectInput>
+    <div className="space-y-5">
+      <div
+        className="bg-[var(--sv-space)] p-6 sm:p-8 md:p-10"
+        style={{ borderRadius: 'var(--sv-radius-card)', border: 'var(--sv-border-ghost)' }}
+      >
+        <p className="text-xs font-bold uppercase tracking-[0.2em] text-[var(--sv-cyan)]">Tienda</p>
+        <h1 className="mt-1 text-3xl font-extrabold leading-[1.1] tracking-[-0.03em] text-white md:text-5xl">
+          Catálogo
+        </h1>
+        <p className="mt-1 text-[var(--sv-ink-inverse)]">
+          Precios en pesos, disponibilidad verificada y novedades primero si querés.
+        </p>
+        <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4">
+          <TextInput
+            aria-label="Buscar productos"
+            placeholder="Buscar…"
+            defaultValue={search}
+            onChange={(event) => update({ buscar: event.target.value, pagina: '' })}
+          />
+          <SelectInput
+            aria-label="Categoría"
+            value={category}
+            onChange={(event) => update({ categoria: event.target.value, pagina: '' })}
+          >
+            <option value="">Todas las categorías</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.slug}>
+                {c.name}
+              </option>
+            ))}
+          </SelectInput>
+          <SelectInput
+            aria-label="Orden"
+            value={order}
+            onChange={(event) => update({ orden: event.target.value })}
+          >
+            <option value="newest">Novedades</option>
+            <option value="name">Nombre</option>
+            <option value="price_asc">Menor precio</option>
+            <option value="price_desc">Mayor precio</option>
+          </SelectInput>
+        </div>
       </div>
       {error && <ErrorBox message={error} onRetry={() => void load()} />}
       {loading || !result ? (
@@ -109,17 +120,19 @@ export function CatalogPage() {
         <EmptyState title="Sin resultados" hint="Probá con otra búsqueda o categoría." />
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
             {result.items.map((product) => (
               <ProductCard key={product.id} product={product} />
             ))}
           </div>
-          <Pagination
-            page={result.page}
-            pageSize={result.pageSize}
-            total={result.total}
-            onPage={(next) => update({ pagina: String(next) })}
-          />
+          <div className="flex justify-center">
+            <Pagination
+              page={result.page}
+              pageSize={result.pageSize}
+              total={result.total}
+              onPage={(next) => update({ pagina: String(next) })}
+            />
+          </div>
         </>
       )}
     </div>
