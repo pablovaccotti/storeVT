@@ -10,6 +10,10 @@ const envSchema = z.object({
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
   UPLOAD_DIR: z.string().min(1).default('uploads'),
   UPLOAD_MAX_MB: z.coerce.number().int().min(1).max(20).default(5),
+  IMPORT_MAX_MB: z.coerce.number().int().min(1).max(20).default(2),
+  IMPORT_MAX_ROWS: z.coerce.number().int().min(1).max(5000).default(500),
+  IMPORT_MAX_ERRORS: z.coerce.number().int().min(1).max(1000).default(100),
+  IMPORT_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
 });
 
 export type Env = z.infer<typeof envSchema>;

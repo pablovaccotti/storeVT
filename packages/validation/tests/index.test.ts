@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   categoryCreateSchema,
   categoryUpdateSchema,
+  csvRowSchema,
   healthResponseSchema,
   loginSchema,
   membershipCreateSchema,
@@ -231,5 +232,38 @@ describe('movementQuerySchema', () => {
       pageSize: 20,
       type: 'INBOUND',
     });
+  });
+});
+
+const validCsvRow = {
+  product_name: 'Ventilador',
+  product_slug: 'ventilador',
+  description: '',
+  brand: '',
+  status: 'DRAFT',
+  categories: '',
+  variant_name: 'Blanca',
+  variant_sku: 'VT-001',
+  price: '1500.00',
+  compare_at_price: '',
+  stock: '10',
+  low_stock_threshold: '',
+  variant_attributes: '',
+};
+
+describe('csvRowSchema', () => {
+  it('normaliza vacíos y aplica valores coherentes', () => {
+    const parsed = csvRowSchema.parse(validCsvRow);
+    expect(parsed.description).toBeUndefined();
+    expect(parsed.stock).toBe(10);
+  });
+
+  it('rechaza fórmulas y saltos de línea', () => {
+    expect(() => csvRowSchema.parse({ ...validCsvRow, product_name: '=CMD(x)' })).toThrow();
+    expect(() => csvRowSchema.parse({ ...validCsvRow, description: 'línea1\nlínea2' })).toThrow();
+  });
+
+  it('rechaza importes con coma decimal', () => {
+    expect(() => csvRowSchema.parse({ ...validCsvRow, price: '1.500,00' })).toThrow();
   });
 });

@@ -60,6 +60,9 @@ Incrementos:
 - [x] **3c. Stock**: movimientos auditables, ajustes atómicos con motivo,
       alertas de sin/bajo stock, anti-sobreventa e idempotencia.
       (Verificado 2026-10-14.)
+- [x] **3d. Importación CSV**: preview sin persistir, confirmación atómica
+      con reclamo optimista, sin sobrescritura, stock vía movimientos,
+      documentado en `docs/IMPORT_CSV.md`. (Verificado 2026-10-14.)
 - [ ] **3d. CSV**: importación con preview/validación/confirmación.
 - [ ] **3e. Panel admin de catálogo**.
 - Criterio: catálogo persistido y probado vía API, sin datos inventados.

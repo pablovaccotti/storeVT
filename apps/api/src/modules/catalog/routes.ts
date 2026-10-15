@@ -6,26 +6,40 @@ import { AppError } from '../../lib/errors.js';
 import { ALLOWED_IMAGE_MIMES } from '../../lib/storage.js';
 import { requireAuth, requireCsrf, requireRole, requireTenant } from '../identity/auth.js';
 import * as controller from './controller.js';
+import * as imports from './import-controller.js';
 import * as inventory from './inventory-controller.js';
 import * as products from './product-controller.js';
 
 const manageProduct = [requireAuth, requireTenant, requireCsrf, requireRole('OWNER', 'ADMIN')];
 const manageStock = [requireAuth, requireTenant, requireCsrf, requireRole('OWNER', 'ADMIN')];
+const manageImport = [requireAuth, requireTenant, requireCsrf, requireRole('OWNER', 'ADMIN')];
+
+function mapUploadError(err: unknown, tooLarge: AppError, invalid: AppError): AppError {
+  if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+    return tooLarge;
+  }
+  return err instanceof AppError ? err : invalid;
+}
+
+function singleFile(upload: multer.Multer, field: string, tooLarge: AppError, invalid: AppError) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    upload.single(field)(req, res, (err: unknown) => {
+      if (!err) {
+        next();
+        return;
+      }
+      next(mapUploadError(err, tooLarge, invalid));
+    });
+  };
+}
 
 function uploadSingle(req: Request, res: Response, next: NextFunction): void {
-  upload.single('image')(req, res, (err: unknown) => {
-    if (!err) {
-      next();
-      return;
-    }
-    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-      next(
-        new AppError(400, 'IMAGE_TOO_LARGE', `La imagen supera los ${getEnv().UPLOAD_MAX_MB} MB`),
-      );
-      return;
-    }
-    next(err instanceof AppError ? err : new AppError(400, 'INVALID_IMAGE', 'Imagen inválida'));
-  });
+  singleFile(
+    upload,
+    'image',
+    new AppError(400, 'IMAGE_TOO_LARGE', `La imagen supera los ${getEnv().UPLOAD_MAX_MB} MB`),
+    new AppError(400, 'INVALID_IMAGE', 'Imagen inválida'),
+  )(req, res, next);
 }
 
 const upload = multer({
@@ -39,6 +53,26 @@ const upload = multer({
     }
   },
 });
+
+// CSV en memoria (sin temporales en disco): el límite real lo valida el
+// servicio contra IMPORT_MAX_MB, aquí solo un tope operativo.
+const csvUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: getEnv().IMPORT_MAX_MB * 1024 * 1024 + 1024, files: 1 },
+});
+
+function uploadCsv(req: Request, res: Response, next: NextFunction): void {
+  singleFile(
+    csvUpload,
+    'file',
+    new AppError(
+      400,
+      'FILE_TOO_LARGE',
+      `El archivo supera los ${getEnv().IMPORT_MAX_MB} MB permitidos`,
+    ),
+    new AppError(400, 'INVALID_FILE', 'Archivo inválido'),
+  )(req, res, next);
+}
 
 export const catalogRouter = Router();
 
@@ -147,4 +181,28 @@ catalogRouter.get(
   requireAuth,
   requireTenant,
   inventory.alertsHandler,
+);
+
+catalogRouter.post(
+  '/tenants/:tenantId/imports/preview',
+  ...manageImport,
+  uploadCsv,
+  imports.previewImportHandler,
+);
+catalogRouter.get(
+  '/tenants/:tenantId/imports',
+  requireAuth,
+  requireTenant,
+  imports.listImportsHandler,
+);
+catalogRouter.get(
+  '/tenants/:tenantId/imports/:importId',
+  requireAuth,
+  requireTenant,
+  imports.getImportHandler,
+);
+catalogRouter.post(
+  '/tenants/:tenantId/imports/:importId/confirm',
+  ...manageImport,
+  imports.confirmImportHandler,
 );

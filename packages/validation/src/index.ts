@@ -223,6 +223,80 @@ export const productImageMetaSchema = z.object({
 
 export type ProductImageMeta = z.infer<typeof productImageMetaSchema>;
 
+// Celdas CSV: se normalizan (trim, '' → undefined) antes de validar.
+// Se rechazan fórmulas y saltos de línea (riesgo al re-exportar CSV).
+function normalizeCell(value: unknown): unknown {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function noFormula(field: string) {
+  return (value: string | null | undefined) =>
+    value == null || (!/^[=+\-@\t]/.test(value) && !/[\r\n\0]/.test(value));
+}
+
+const FORMULA_MESSAGE = 'Contenido no permitido en la celda';
+
+const csvStatusSchema = z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']);
+
+export const csvRowSchema = z.preprocess(
+  (row: unknown) => {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) {
+      return row;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(row)) {
+      out[key] = normalizeCell(value);
+    }
+    return out;
+  },
+  z.object({
+    product_name: nameSchema.refine(noFormula('product_name'), { message: FORMULA_MESSAGE }),
+    product_slug: slugSchema,
+    description: z
+      .string()
+      .trim()
+      .max(5000)
+      .nullish()
+      .refine(noFormula('description'), { message: FORMULA_MESSAGE }),
+    brand: z
+      .string()
+      .trim()
+      .max(120)
+      .nullish()
+      .refine(noFormula('brand'), { message: FORMULA_MESSAGE }),
+    status: csvStatusSchema.nullish(),
+    categories: z
+      .string()
+      .trim()
+      .max(500)
+      .nullish()
+      .refine(noFormula('categories'), { message: FORMULA_MESSAGE }),
+    variant_name: nameSchema.refine(noFormula('variant_name'), { message: FORMULA_MESSAGE }),
+    variant_sku: z
+      .string()
+      .trim()
+      .min(1, 'El SKU es obligatorio')
+      .max(64)
+      .refine(noFormula('variant_sku'), { message: FORMULA_MESSAGE }),
+    price: moneySchema,
+    compare_at_price: moneySchema.nullish(),
+    stock: z.coerce.number().int().min(0).max(1000000).nullish(),
+    low_stock_threshold: z.coerce.number().int().min(0).max(1000000).nullish(),
+    variant_attributes: z
+      .string()
+      .trim()
+      .max(2000)
+      .nullish()
+      .refine(noFormula('variant_attributes'), { message: FORMULA_MESSAGE }),
+  }),
+);
+
+export type CsvRowInput = z.infer<typeof csvRowSchema>;
+
 const quantitySchema = z.coerce
   .number()
   .int('La cantidad debe ser entera')

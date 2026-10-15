@@ -16,6 +16,7 @@ export async function cleanIdentityTables(): Promise<void> {
   if (!db) {
     throw new Error('Sin conexión a la base de datos');
   }
+  await db.productImport.deleteMany();
   await db.inventoryMovement.deleteMany();
   await db.productImage.deleteMany();
   await db.productCategory.deleteMany();
@@ -37,6 +38,7 @@ export async function cleanCatalogTables(): Promise<void> {
   if (!db) {
     throw new Error('Sin conexión a la base de datos');
   }
+  await db.productImport.deleteMany();
   await db.inventoryMovement.deleteMany();
   await db.productImage.deleteMany();
   await db.productCategory.deleteMany();

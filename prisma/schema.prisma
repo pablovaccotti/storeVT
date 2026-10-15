@@ -4,6 +4,7 @@
 // Fase 3a: categorías del catálogo (alcance por tenant).
 // Fase 3b: productos, variantes, imágenes (precio fuente única: variante).
 // Fase 3c: movimientos de inventario auditables (única vía de cambio de stock).
+// Fase 3d: importaciones CSV con preview y confirmación atómica.
 // El resto del dominio comercial llega en sus fases.
 
 generator client {
@@ -45,6 +46,7 @@ model Tenant {
   categories  Category[]
   products    Product[]
   movements   InventoryMovement[]
+  imports     ProductImport[]
 
   @@map("tenants")
 }
@@ -61,6 +63,7 @@ model User {
   sessions        Session[]
   auditActions    AuditLog[]   @relation("AuditActor")
   inventoryActions InventoryMovement[]
+  createdImports  ProductImport[]
 
   @@map("users")
 }
@@ -223,6 +226,37 @@ model InventoryMovement {
   @@index([variantId])
   @@index([tenantId, createdAt])
   @@map("inventory_movements")
+}
+
+enum ImportStatus {
+  PENDING
+  CONFIRMED
+  FAILED
+  EXPIRED
+}
+
+model ProductImport {
+  id             String       @id @default(cuid())
+  tenantId       String
+  createdByUserId String
+  status         ImportStatus @default(PENDING)
+  filename       String
+  rowCount       Int
+  validCount     Int
+  invalidCount   Int
+  skippedCount   Int          @default(0)
+  payload        Json
+  errors         Json
+  result         Json?
+  expiresAt      DateTime
+  confirmedAt    DateTime?
+  createdAt      DateTime     @default(now())
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy      User         @relation(fields: [createdByUserId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, status])
+  @@index([expiresAt])
+  @@map("product_imports")
 }
 
 model Session {

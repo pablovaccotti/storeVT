@@ -51,6 +51,15 @@ export function createCatalogRepository(db: PrismaClient) {
     findCategoriesInTenant(tenantId: string, categoryIds: string[]) {
       return db.category.findMany({ where: { tenantId, id: { in: categoryIds } } });
     },
+    findCategoriesBySlugs(tenantId: string, slugs: string[]) {
+      if (slugs.length === 0) {
+        return [];
+      }
+      return db.category.findMany({
+        where: { tenantId, slug: { in: slugs } },
+        select: { id: true, slug: true },
+      });
+    },
   };
 }
 
@@ -94,70 +103,83 @@ const productDetailInclude: Prisma.ProductInclude = {
   categories: { include: { category: true } },
 };
 
+export interface InsertProductGraphData {
+  tenantId: string;
+  actorUserId: string;
+  name: string;
+  slug: string;
+  description?: string | null;
+  brand?: string | null;
+  status: ProductStatus;
+  categoryIds: string[];
+  variants: Omit<CreateVariantData, 'tenantId' | 'actorUserId'>[];
+}
+
+// Inserta producto + variantes + movimientos iniciales + categorías dentro de
+// la transacción dada. Compartido por el alta manual y la importación CSV
+// para no duplicar la escritura del grafo.
+export async function insertProductGraph(
+  tx: Prisma.TransactionClient,
+  data: InsertProductGraphData,
+): Promise<string> {
+  const product = await tx.product.create({
+    data: {
+      tenantId: data.tenantId,
+      name: data.name,
+      slug: data.slug,
+      description: data.description ?? null,
+      brand: data.brand ?? null,
+      status: data.status,
+    },
+  });
+  for (const variant of data.variants) {
+    const created = await tx.productVariant.create({
+      data: {
+        tenantId: data.tenantId,
+        productId: product.id,
+        name: variant.name,
+        sku: variant.sku,
+        price: variant.price,
+        compareAtPrice: variant.compareAtPrice ?? null,
+        stock: variant.stock ?? 0,
+        lowStockThreshold: variant.lowStockThreshold ?? null,
+        attributes: variant.attributes ?? undefined,
+        position: variant.position ?? 0,
+        isActive: variant.isActive ?? true,
+      },
+    });
+    // Stock inicial auditado: coherencia saldo = suma de movimientos (D26).
+    if ((variant.stock ?? 0) > 0) {
+      await tx.inventoryMovement.create({
+        data: {
+          tenantId: data.tenantId,
+          variantId: created.id,
+          type: 'INBOUND',
+          quantity: variant.stock ?? 0,
+          previousStock: 0,
+          resultingStock: variant.stock ?? 0,
+          reason: 'Stock inicial del producto',
+          actorUserId: data.actorUserId,
+        },
+      });
+    }
+  }
+  if (data.categoryIds.length > 0) {
+    await tx.productCategory.createMany({
+      data: data.categoryIds.map((categoryId) => ({ productId: product.id, categoryId })),
+    });
+  }
+  await refreshMinPrice(tx as unknown as PrismaClient, product.id);
+  return product.id;
+}
+
 export function createProductRepository(db: PrismaClient) {
   return {
-    createProduct(data: {
-      tenantId: string;
-      actorUserId: string;
-      name: string;
-      slug: string;
-      description?: string | null;
-      brand?: string | null;
-      status: ProductStatus;
-      categoryIds: string[];
-      variants: Omit<CreateVariantData, 'tenantId' | 'actorUserId'>[];
-    }) {
+    createProduct(data: InsertProductGraphData) {
       return db.$transaction(async (tx) => {
-        const product = await tx.product.create({
-          data: {
-            tenantId: data.tenantId,
-            name: data.name,
-            slug: data.slug,
-            description: data.description ?? null,
-            brand: data.brand ?? null,
-            status: data.status,
-          },
-        });
-        for (const variant of data.variants) {
-          const created = await tx.productVariant.create({
-            data: {
-              tenantId: data.tenantId,
-              productId: product.id,
-              name: variant.name,
-              sku: variant.sku,
-              price: variant.price,
-              compareAtPrice: variant.compareAtPrice ?? null,
-              stock: variant.stock ?? 0,
-              lowStockThreshold: variant.lowStockThreshold ?? null,
-              attributes: variant.attributes ?? undefined,
-              position: variant.position ?? 0,
-              isActive: variant.isActive ?? true,
-            },
-          });
-          // Stock inicial auditado: coherencia saldo = suma de movimientos (D26).
-          if ((variant.stock ?? 0) > 0) {
-            await tx.inventoryMovement.create({
-              data: {
-                tenantId: data.tenantId,
-                variantId: created.id,
-                type: 'INBOUND',
-                quantity: variant.stock ?? 0,
-                previousStock: 0,
-                resultingStock: variant.stock ?? 0,
-                reason: 'Stock inicial del producto',
-                actorUserId: data.actorUserId,
-              },
-            });
-          }
-        }
-        if (data.categoryIds.length > 0) {
-          await tx.productCategory.createMany({
-            data: data.categoryIds.map((categoryId) => ({ productId: product.id, categoryId })),
-          });
-        }
-        await refreshMinPrice(tx as unknown as PrismaClient, product.id);
+        const productId = await insertProductGraph(tx, data);
         return tx.product.findUniqueOrThrow({
-          where: { id: product.id },
+          where: { id: productId },
           include: productDetailInclude,
         });
       });
@@ -178,6 +200,24 @@ export function createProductRepository(db: PrismaClient) {
       return db.product.findFirst({
         where: { id: productId, tenantId },
         include: productDetailInclude,
+      });
+    },
+    findProductsBySlugs(tenantId: string, slugs: string[]) {
+      if (slugs.length === 0) {
+        return [];
+      }
+      return db.product.findMany({
+        where: { tenantId, slug: { in: slugs } },
+        select: { slug: true },
+      });
+    },
+    findVariantsBySkus(tenantId: string, skus: string[]) {
+      if (skus.length === 0) {
+        return [];
+      }
+      return db.productVariant.findMany({
+        where: { tenantId, sku: { in: skus } },
+        select: { sku: true },
       });
     },
     updateProduct(

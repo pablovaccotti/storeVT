@@ -36,7 +36,8 @@
       búsqueda/filtros/orden/paginación (verificado 2026-10-14).
 - [x] B3.2 Inventario: movimientos auditables, ajustes atómicos con motivo,
       alertas sin/bajo stock, idempotencia (verificado 2026-10-14).
-- [ ] B3.3 Importación CSV con preview/validación/confirmación.
+- [x] B3.3 Importación CSV con preview/validación/confirmación atómica
+      (verificado 2026-10-14).
 - [ ] B3.4 Panel admin de catálogo.
 
 ## Fase 4 — Storefront

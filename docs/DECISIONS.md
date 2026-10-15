@@ -251,3 +251,24 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
   5. Umbral simple por variante (`lowStockThreshold` nullable); alertas por
      consulta, sin notificaciones externas todavía.
 - Consecuencia: base lista para reserva/liberación de checkout (Fase 5).
+
+## D27 — Importación CSV con preview y confirmación atómica (sin overwrite)
+
+- Fecha: 2026-10-14. Estado: aceptada (Fase 3d).
+- Contexto: altas masivas iniciales sin pisar datos ni romper D24/D26.
+- Decisión:
+  1. Dependencia `csv-parse` (solo parseo; nunca se ejecuta contenido).
+  2. `ProductImport` (payload validado, errores por fila/columna, estados
+     `PENDING/CONFIRMED/FAILED/EXPIRED`, expiración configurable): la vista
+     previa no persiste productos; la confirmación usa el payload guardado
+     (nunca una lista del navegador) en una sola transacción con reclamo
+     optimista (confirmaciones repetidas/concurrentes → 409).
+  3. Sin sobrescritura silenciosa: slug existente → omitido e informado;
+     SKU tomado o categorías ajenas → error que bloquea confirmar (422);
+     conflicto posterior a la preview → rollback total (409 + `FAILED`).
+  4. Stock importado vía movimientos `INBOUND` (D26); precio fuente única
+     por variante (D24); categorías existentes del tenant (sin autocreación).
+  5. Seguridad: memoria (sin temporales en disco), tope de MB/filas/errores
+     por entorno, cabeceras estrictas, rechazo de fórmulas y saltos de línea.
+- Consecuencia: formato y límites documentados en `docs/IMPORT_CSV.md`;
+  panel admin futuro consume los mismos endpoints.

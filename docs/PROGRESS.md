@@ -1,5 +1,34 @@
 # Bitácora de progreso
 
+## 2026-10-14 (sesión 8) — Fase 3d importación CSV (verificado)
+
+### Implementado
+
+- Schema: `ProductImport` (+`ImportStatus`); migración `catalog_imports`.
+- Endpoints `/imports/preview|list|detail|confirm` (OWNER/ADMIN + CSRF).
+- Preview sin persistir (errores por fila/columna); confirmación en una
+  transacción con reclamo optimista; sin sobrescritura (omitidos informados);
+  stock vía movimientos `INBOUND`; reutilización de `insertProductGraph`.
+- Dep `csv-parse`; límites `IMPORT_*` en env; formato en `docs/IMPORT_CSV.md`;
+  decisión D27; SECURITY actualizado.
+
+### Comandos y resultados reales
+
+- `typecheck` limpio; `test` 102/102 (api 69, shared 3, validation 30);
+  `format:check` conforme; `build` OK; `migrate status` al día.
+- 15 tests integración + 3 validación: válido, vacío/malformado/extensión,
+  cabeceras, filas/columnas, precios, fórmulas, SKU dup/existente, slugs
+  omitidos, categorías ajenas, STAFF 403, cross-tenant 404, tamaño/filas,
+  confirm OK con movimientos, 422 parcial sin crear, repetida/concurrente
+  409, rollback total ante conflicto, expirada 410, listado propio.
+- Hallazgos: `findCategoriesInTenant` busca por id (nuevo
+  `findCategoriesBySlugs`); replay 200 era expectation del test.
+
+### Próxima tarea
+
+3e: panel admin de catálogo (consume estas APIs) o Fase 4 storefront.
+2d email pendiente (no bloquea).
+
 ## 2026-10-14 (sesión 7) — Fase 3c inventario (verificado)
 
 ### Implementado

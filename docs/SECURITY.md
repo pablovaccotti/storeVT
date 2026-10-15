@@ -50,3 +50,7 @@ como tal (sin afirmaciones de certificación legal).
 - Inventario (Fase 3c): mutaciones solo OWNER/ADMIN con CSRF; `tenantId` y
   responsable resueltos en servidor (nunca del cliente); sin stock negativo;
   claves de idempotencia por tenant.
+- Importación CSV (Fase 3d): solo OWNER/ADMIN con CSRF; memoria sin temporales
+  en disco; topes de MB/filas/errores; cabeceras estrictas; rechazo de
+  fórmulas y saltos de línea; errores sin datos de otros tenants; expiración
+  y confirmación única con reclamo optimista.
