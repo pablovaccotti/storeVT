@@ -279,9 +279,9 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
 - Contexto: con npm 10.8.2, el grafo de `vitest@5` rompe arborist
   (`edgesOut`) y `undici@8` (vía `jsdom@30`) no arranca en Node 20.
 - Decisión: `apps/admin` con Vite 7 + React 19 + React Router 7 + Tailwind 4
-  + RHF 7 + Vitest 3 + RTL 16 + `jsdom@26` (sin `undici`; hoisteado a raíz
-  para que el runner lo resuelva). Sin librería de componentes: set mínimo
-  propio y accesible; se evalúa UI kit al crecer. Proxy Vite `/api` en
-  desarrollo (cookies mismas-origen); tenant en memoria (nunca tokens en
-  storage; el backend autoriza).
+  - RHF 7 + Vitest 3 + RTL 16 + `jsdom@26` (sin `undici`; hoisteado a raíz
+    para que el runner lo resuelva). Sin librería de componentes: set mínimo
+    propio y accesible; se evalúa UI kit al crecer. Proxy Vite `/api` en
+    desarrollo (cookies mismas-origen); tenant en memoria (nunca tokens en
+    storage; el backend autoriza).
 - Consecuencia: lockfile regenerado; reevaluar majors con npm 11/Node 22.
