@@ -284,4 +284,31 @@ describe('validación de carrito', () => {
     expect(res.body.data.items[0]).toMatchObject({ ok: false, reason: 'NOT_FOUND' });
     expect(res.body.data.subtotal).toBe('0.00');
   });
+
+  it('devuelve imagen, slug, variante y SKU para explicar el ítem', async () => {
+    const created = await setupProduct(storeA, { status: 'PUBLISHED' });
+    const db = getPrisma();
+    if (!db) {
+      throw new Error('Sin conexión a la base de datos');
+    }
+    const product = await db.product.findFirstOrThrow({
+      where: { tenantId: storeA.tenantId, slug: created.slug },
+      include: { variants: true },
+    });
+    await db.productImage.create({
+      data: { productId: product.id, path: 'uploads/x/foto.jpg', alt: 'Foto', position: 0 },
+    });
+    const variantId = product.variants[0]?.id as string;
+    const res = await request(app)
+      .post('/api/v1/public/stores/tienda-a/cart/validate')
+      .send({ items: [{ variantId, quantity: 1 }] })
+      .expect(200);
+    expect(res.body.data.items[0]).toMatchObject({
+      ok: true,
+      productSlug: created.slug,
+      variantName: 'Blanco 110V',
+      sku: product.variants[0]?.sku,
+      image: { path: 'uploads/x/foto.jpg', alt: 'Foto' },
+    });
+  });
 });

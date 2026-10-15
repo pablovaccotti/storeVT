@@ -1,5 +1,25 @@
 # Bitácora de progreso
 
+## 2026-10-15 (sesión 15) — Carrito con imagen y detalle explicado (verificado)
+
+### Implementado
+
+- `POST /cart/validate` ahora devuelve por ítem `productSlug`,
+  `variantName`, `sku` e `image {path, alt}` (datos ya existentes; sin
+  cambios de schema ni migraciones).
+- Carrito muestra miniatura 72px adaptada (o inicial si no hay foto),
+  nombre enlazado a la ficha, variante + SKU y precios; resto intacto.
+- Tests: nuevo caso backend (imagen/slug/SKU) y caso frontend (imagen,
+  enlace, variante); mocks actualizados al contrato.
+
+### Comandos y resultados reales
+
+- `typecheck` (api + storefront) limpio; frontend 35/35; `format:check`
+  conforme; `build` storefront OK.
+- Suite de API no ejecutada (usa DB de desarrollo con `deleteMany`).
+- Verificación viva de solo lectura en puerto temporal contra datos
+  reales: ítem con imagen, slug, variante y SKU correctos.
+
 ## 2026-10-15 (sesión 14) — Imágenes provisorias de prueba (verificado)
 
 ### Implementado

@@ -86,11 +86,24 @@ export function createStorefrontRepository(db: PrismaClient) {
         select: {
           id: true,
           name: true,
+          sku: true,
           price: true,
           compareAtPrice: true,
           stock: true,
           isActive: true,
-          product: { select: { id: true, name: true, status: true } },
+          product: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              status: true,
+              images: {
+                take: 1,
+                orderBy: { position: 'asc' },
+                select: { path: true, alt: true },
+              },
+            },
+          },
         },
       });
     },

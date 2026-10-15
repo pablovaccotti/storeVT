@@ -79,25 +79,58 @@ export function CartPage() {
                   style={{ borderRadius: 'var(--sv-radius-card)' }}
                 >
                   <div className="flex flex-wrap items-center gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="font-semibold text-white">{info?.name ?? 'Validando…'}</p>
-                      {info && !info.ok && info.reason && (
-                        <p>
-                          <Badge tone="red">{REASON_LABELS[info.reason]}</Badge>
-                          {info.stock !== null && (
-                            <span className="text-xs text-[var(--sv-fog)]">
-                              {' '}
-                              (stock: {info.stock})
-                            </span>
-                          )}
-                        </p>
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      {info?.image ? (
+                        <img
+                          src={`/${info.image.path}`}
+                          alt={info.image.alt ?? info.name ?? 'Producto'}
+                          className="h-[72px] w-[72px] shrink-0 rounded-[var(--sv-radius-md)] object-cover"
+                          style={{ border: 'var(--sv-border-dark)' }}
+                          loading="lazy"
+                        />
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[var(--sv-radius-md)] bg-white/[0.04] text-lg font-extrabold text-[var(--sv-fog)]"
+                        >
+                          {(info?.name ?? '?').slice(0, 1).toUpperCase()}
+                        </span>
                       )}
-                      {info?.ok && (
-                        <p className="text-sm text-[var(--sv-ink-inverse)]">
-                          {formatARS(info.price ?? '0')} c/u · Subtotal{' '}
-                          {formatARS(String(Number(info.price ?? '0') * line.quantity))}
-                        </p>
-                      )}
+                      <div className="min-w-0 flex-1">
+                        {info?.productSlug ? (
+                          <Link
+                            to={`/producto/${info.productSlug}`}
+                            className="font-semibold text-white hover:underline"
+                          >
+                            {info?.name ?? 'Validando…'}
+                          </Link>
+                        ) : (
+                          <p className="font-semibold text-white">{info?.name ?? 'Validando…'}</p>
+                        )}
+                        {info?.variantName && (
+                          <p className="text-xs text-[var(--sv-fog)]">
+                            Variante: {info.variantName}
+                            {info.sku ? ` · SKU ${info.sku}` : ''}
+                          </p>
+                        )}
+                        {info && !info.ok && info.reason && (
+                          <p>
+                            <Badge tone="red">{REASON_LABELS[info.reason]}</Badge>
+                            {info.stock !== null && (
+                              <span className="text-xs text-[var(--sv-fog)]">
+                                {' '}
+                                (stock: {info.stock})
+                              </span>
+                            )}
+                          </p>
+                        )}
+                        {info?.ok && (
+                          <p className="text-sm text-[var(--sv-ink-inverse)]">
+                            {formatARS(info.price ?? '0')} c/u · Subtotal{' '}
+                            {formatARS(String(Number(info.price ?? '0') * line.quantity))}
+                          </p>
+                        )}
+                      </div>
                     </div>
                     <div className="flex items-center gap-1">
                       <Button

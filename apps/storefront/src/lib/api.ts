@@ -101,6 +101,10 @@ export interface ValidatedCartItem {
   ok: boolean;
   reason: CartItemReason | null;
   name: string | null;
+  productSlug: string | null;
+  variantName: string | null;
+  sku: string | null;
+  image: { path: string; alt: string | null } | null;
   price: string | null;
   compareAtPrice: string | null;
   stock: number | null;

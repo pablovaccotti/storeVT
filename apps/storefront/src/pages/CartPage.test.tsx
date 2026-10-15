@@ -19,6 +19,10 @@ const validated = {
       ok: true,
       reason: null,
       name: 'Ventilador · Blanco',
+      productSlug: 'ventilador-turbo',
+      variantName: 'Blanco',
+      sku: 'VT-B-001',
+      image: { path: 'uploads/t/foto.jpg', alt: 'Foto' },
       price: '1500.00',
       compareAtPrice: null,
       stock: 10,
@@ -63,6 +67,22 @@ describe('CartPage', () => {
     expect(api.validateCart).toHaveBeenCalledWith('tienda', [{ variantId: 'v1', quantity: 2 }]);
   });
 
+  it('muestra imagen, variante, SKU y enlace al producto', async () => {
+    localStorage.setItem(
+      'storefront:cart:tienda',
+      JSON.stringify([{ variantId: 'v1', quantity: 2 }]),
+    );
+    renderPage();
+    const img = await screen.findByAltText('Foto');
+    expect(img.getAttribute('src')).toBe('/uploads/t/foto.jpg');
+    expect(screen.getByText(/Variante:/)).toHaveTextContent('Blanco');
+    expect(screen.getByText(/SKU VT-B-001/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Ventilador · Blanco' })).toHaveAttribute(
+      'href',
+      '/producto/ventilador-turbo',
+    );
+  });
+
   it('cambia cantidades y quita líneas', async () => {
     const user = userEvent.setup();
     localStorage.setItem(
@@ -89,6 +109,10 @@ describe('CartPage', () => {
           ok: false,
           reason: 'OUT_OF_STOCK',
           name: 'Pava · Única',
+          productSlug: 'pava-electrica',
+          variantName: 'Única',
+          sku: 'PV-001',
+          image: null,
           price: '900.00',
           compareAtPrice: null,
           stock: 0,

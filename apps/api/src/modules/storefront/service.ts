@@ -139,9 +139,20 @@ export interface ValidatedCartItem {
   ok: boolean;
   reason: CartItemReason | null;
   name: string | null;
+  productSlug: string | null;
+  variantName: string | null;
+  sku: string | null;
+  image: { path: string; alt: string | null } | null;
   price: string | null;
   compareAtPrice: string | null;
   stock: number | null;
+}
+
+function cartImageOf(variant: {
+  product: { images: Array<{ path: string; alt: string | null }> };
+}): { path: string; alt: string | null } | null {
+  const first = variant.product.images[0];
+  return first ? { path: first.path, alt: first.alt } : null;
 }
 
 function toCents(amount: string): number {
@@ -173,6 +184,10 @@ export async function validateCart(
         ok: false,
         reason: 'NOT_FOUND' as const,
         name: null,
+        productSlug: null,
+        variantName: null,
+        sku: null,
+        image: null,
         price: null,
         compareAtPrice: null,
         stock: null,
@@ -181,6 +196,7 @@ export async function validateCart(
     const name = `${variant.product.name} · ${variant.name}`;
     const price = variant.price.toString();
     const compareAtPrice = variant.compareAtPrice ? variant.compareAtPrice.toString() : null;
+    const image = cartImageOf(variant);
     if (variant.product.status !== 'PUBLISHED' || !variant.isActive) {
       return {
         variantId: item.variantId,
@@ -188,6 +204,10 @@ export async function validateCart(
         ok: false,
         reason: 'UNAVAILABLE' as const,
         name,
+        productSlug: variant.product.slug,
+        variantName: variant.name,
+        sku: variant.sku,
+        image,
         price,
         compareAtPrice,
         stock: variant.stock,
@@ -200,6 +220,10 @@ export async function validateCart(
         ok: false,
         reason: 'OUT_OF_STOCK' as const,
         name,
+        productSlug: variant.product.slug,
+        variantName: variant.name,
+        sku: variant.sku,
+        image,
         price,
         compareAtPrice,
         stock: variant.stock,
@@ -212,6 +236,10 @@ export async function validateCart(
         ok: false,
         reason: 'INSUFFICIENT_STOCK' as const,
         name,
+        productSlug: variant.product.slug,
+        variantName: variant.name,
+        sku: variant.sku,
+        image,
         price,
         compareAtPrice,
         stock: variant.stock,
@@ -225,6 +253,10 @@ export async function validateCart(
       ok: true,
       reason: null,
       name,
+      productSlug: variant.product.slug,
+      variantName: variant.name,
+      sku: variant.sku,
+      image,
       price,
       compareAtPrice,
       stock: variant.stock,
