@@ -59,6 +59,42 @@ export function requireCsrf(req: Request, _res: Response, next: NextFunction): v
   next();
 }
 
+// En superficies con identidad mixta (carrito B5.0): si hay sesión válida se
+// exige CSRF como en toda mutación autenticada con cookies; el invitado (sin
+// sesión) sigue el régimen público (cookie propia + SameSite=Lax).
+export function requireCsrfForSession(req: Request, res: Response, next: NextFunction): void {
+  if (!req.auth) {
+    next();
+    return;
+  }
+  requireCsrf(req, res, next);
+}
+
+// Autenticación oportunista para superficies públicas (carrito, B5.0): si hay
+// sesión válida se expone `req.auth`; si no, continúa como invitado sin 401.
+export const optionalAuth = asyncHandler(
+  async (req: Request, _res: Response, next: NextFunction) => {
+    const raw = req.cookies?.[SESSION_COOKIE];
+    if (typeof raw !== 'string' || raw.length === 0) {
+      next();
+      return;
+    }
+    const repo = createIdentityRepository(requireDb());
+    const session = await repo.findActiveSession(hashToken(raw));
+    if (!session) {
+      next();
+      return;
+    }
+    req.auth = {
+      userId: session.userId,
+      sessionId: session.id,
+      email: session.user.email,
+      csrfToken: session.csrfToken,
+    };
+    next();
+  },
+);
+
 // Resuelve el tenant desde `req.params.tenantId` y verifica membresía vigente
 // (D08). Ante un tenant ajeno responde 404 para no revelar su existencia.
 export const requireTenant = asyncHandler(

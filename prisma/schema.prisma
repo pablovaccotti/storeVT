@@ -34,19 +34,24 @@ enum StoreStatus {
 }
 
 model Tenant {
-  id          String       @id @default(cuid())
-  name        String
-  slug        String       @unique
-  status      TenantStatus @default(ACTIVE)
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  memberships Membership[]
-  auditLogs   AuditLog[]
-  stores      Store[]
-  categories  Category[]
-  products    Product[]
-  movements   InventoryMovement[]
-  imports     ProductImport[]
+  id            String       @id @default(cuid())
+  name          String
+  slug          String       @unique
+  status        TenantStatus @default(ACTIVE)
+  orderSequence Int          @default(0)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  memberships   Membership[]
+  auditLogs     AuditLog[]
+  stores        Store[]
+  categories    Category[]
+  products      Product[]
+  carts         Cart[]
+  checkouts     CheckoutSession[]
+  orders        Order[]
+  movements     InventoryMovement[]
+  imports       ProductImport[]
+  reservations  StockReservation[]
 
   @@map("tenants")
 }
@@ -61,6 +66,7 @@ model User {
   updatedAt       DateTime     @updatedAt
   memberships     Membership[]
   sessions        Session[]
+  carts           Cart[]
   auditActions    AuditLog[]   @relation("AuditActor")
   inventoryActions InventoryMovement[]
   createdImports  ProductImport[]
@@ -91,9 +97,12 @@ model Store {
   status    StoreStatus @default(ACTIVE)
   currency  String      @default("ARS")
   timezone  String      @default("America/Argentina/Buenos_Aires")
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
-  tenant    Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  tenant         Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  carts          Cart[]
+  checkouts      CheckoutSession[]
+  orders         Order[]
 
   @@unique([tenantId, slug])
   @@index([tenantId])
@@ -143,6 +152,7 @@ model Product {
   variants    ProductVariant[]
   images      ProductImage[]
   categories  ProductCategory[]
+  cartItems   CartItem[]
 
   @@unique([tenantId, slug])
   @@index([tenantId])
@@ -167,6 +177,8 @@ model ProductVariant {
   updatedAt      DateTime  @updatedAt
   product        Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
   movements      InventoryMovement[]
+  cartItems      CartItem[]
+  reservations   StockReservation[]
 
   @@unique([tenantId, sku])
   @@index([productId])
@@ -202,6 +214,8 @@ enum MovementType {
   INBOUND
   OUTBOUND
   ADJUSTMENT
+  RESERVE
+  RELEASE
 }
 
 model InventoryMovement {
@@ -219,13 +233,43 @@ model InventoryMovement {
   createdAt      DateTime     @default(now())
   tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   variant        ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
-  actor          User?        @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  actor          User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId])
   @@index([variantId])
   @@index([tenantId, createdAt])
   @@map("inventory_movements")
+}
+
+// Reserva de stock por pedido (B5.2b): hold físico descontado de
+// `ProductVariant.stock` al crear el pedido. Fuente de verdad de cada
+// reserva; los movimientos RESERVE/RELEASE mantienen D26. Sin re-reserva.
+enum ReservationStatus {
+  ACTIVE
+  RELEASED
+  EXPIRED
+  CONSUMED
+}
+
+model StockReservation {
+  id        String            @id @default(cuid())
+  tenantId  String
+  orderId   String
+  variantId String
+  quantity  Int
+  status    ReservationStatus @default(ACTIVE)
+  expiresAt DateTime
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+  tenant    Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  order     Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant   ProductVariant    @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, variantId])
+  @@index([status, expiresAt])
+  @@index([tenantId])
+  @@map("stock_reservations")
 }
 
 enum ImportStatus {
@@ -293,4 +337,197 @@ model AuditLog {
   @@index([action])
   @@index([createdAt])
   @@map("audit_log")
+}
+
+// Carrito persistido (B5.0, D31/D32/D33): una fila por (tienda, dueño,
+// estado). El dueño es un usuario (`u:<userId>`) o una identidad anónima
+// (`g:<sha256 del token>`); el token original nunca se persiste.
+enum CartStatus {
+  ACTIVE
+  ABANDONED
+  CONVERTED
+  EXPIRED
+}
+
+model Cart {
+  id             String     @id @default(cuid())
+  tenantId       String
+  storeId        String
+  ownerUserId    String?
+  guestTokenHash String?
+  ownerKey       String
+  currency       String     @default("ARS")
+  status         CartStatus @default(ACTIVE)
+  lastActivityAt DateTime   @default(now())
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  tenant         Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store          Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  owner          User?      @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  items          CartItem[]
+  checkouts      CheckoutSession[]
+  orders         Order[]
+
+  // Como máximo un ACTIVE por (tienda, dueño); el resto de estados admite
+  // historial. El parcial vive en la migración (Prisma no lo expresa).
+  @@index([storeId, status])
+  @@index([storeId, ownerKey, status])
+  @@index([lastActivityAt])
+  @@map("carts")
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  cartId    String
+  productId String
+  variantId String
+  quantity  Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cart      Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product   Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@unique([cartId, variantId])
+  @@index([cartId])
+  @@index([variantId])
+  @@map("cart_items")
+}
+
+// Checkout (B5.1): prepara la compra desde un carrito validado, sin crear
+// pedido ni cobrar. Contacto/dirección como JSON validado (sin modelos
+// Customer/Address todavía); envío/pago solo selección. COMPLETED lo alcanza
+// recién B5.2 al crear el pedido.
+enum CheckoutStatus {
+  ACTIVE
+  COMPLETED
+  EXPIRED
+  CANCELLED
+}
+
+enum CheckoutStep {
+  CONTACT
+  ADDRESS
+  SHIPPING
+  PAYMENT
+  REVIEW
+}
+
+model CheckoutSession {
+  id             String         @id @default(cuid())
+  tenantId       String
+  storeId        String
+  cartId         String
+  ownerKey       String
+  tokenHash      String         @unique
+  status         CheckoutStatus @default(ACTIVE)
+  currentStep    CheckoutStep   @default(CONTACT)
+  contactJson    Json?
+  addressJson    Json?
+  shippingMethod String?
+  paymentMethod  String?
+  reviewSubtotal Decimal?  @db.Decimal(12, 2)
+  expiresAt      DateTime
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store          Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  cart           Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  orders         Order[]
+
+  // Como máximo una ACTIVE por carrito; el resto de estados admite historial.
+  // El parcial vive en la migración (Prisma no lo expresa).
+  @@index([storeId, status])
+  @@index([cartId, status])
+  @@index([expiresAt])
+  @@map("checkout_sessions")
+}
+
+// Pedido PENDING (B5.2a): fotografía inmutable de la compra al convertir una
+// sesión REVIEW. PENDING no significa pagado; no hay reserva de stock
+// (se resuelve antes del cobro). Estados futuros según ARCH §9.2.
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PREPARING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  REFUNDED
+}
+
+model Order {
+  id             String        @id @default(cuid())
+  tenantId       String
+  storeId        String
+  cartId         String
+  checkoutId     String        @unique
+  ownerKey       String
+  ownerUserId    String?
+  number         Int
+  status         OrderStatus   @default(PENDING)
+  paymentStatus  PaymentStatus @default(PENDING)
+  currency       String        @default("ARS")
+  subtotal       Decimal       @db.Decimal(12, 2)
+  shippingTotal  Decimal       @default(0) @db.Decimal(12, 2)
+  total          Decimal       @db.Decimal(12, 2)
+  contactJson    Json?
+  addressJson    Json?
+  shippingMethod String?
+  paymentMethod  String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  tenant         Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store          Store         @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  cart           Cart          @relation(fields: [cartId], references: [id], onDelete: Restrict)
+  checkout       CheckoutSession @relation(fields: [checkoutId], references: [id], onDelete: Restrict)
+  items          OrderItem[]
+  events         OrderEvent[]
+  reservations   StockReservation[]
+
+  @@unique([tenantId, number])
+  @@index([storeId, status])
+  @@index([ownerKey])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id          String   @id @default(cuid())
+  orderId     String
+  productId   String
+  variantId   String
+  productName String
+  variantName String
+  sku         String
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  quantity    Int
+  lineTotal   Decimal  @db.Decimal(12, 2)
+  createdAt   DateTime @default(now())
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([variantId])
+  @@map("order_items")
+}
+
+model OrderEvent {
+  id        String   @id @default(cuid())
+  orderId   String
+  action    String
+  metadata  Json?
+  createdAt DateTime @default(now())
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([action])
+  @@map("order_events")
 }

@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useCart } from '../cart/CartContext.js';
 import { formatARS } from '../lib/format.js';
 import { Badge, Button, EmptyState, ErrorBox, Spinner } from '../components/ui.js';
@@ -11,6 +11,7 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 export function CartPage() {
+  const navigate = useNavigate();
   const {
     lines,
     validation,
@@ -27,6 +28,7 @@ export function CartPage() {
     return (
       <div className="space-y-4">
         <h1 className="text-3xl font-extrabold tracking-tight">Carrito</h1>
+        {error && <ErrorBox message={error} onRetry={() => void revalidate()} />}
         <EmptyState title="Tu carrito está vacío" hint="Recorré el catálogo y agregá productos." />
         <Link to="/catalogo">
           <Button>Ver catálogo</Button>
@@ -188,6 +190,7 @@ export function CartPage() {
         <Button variant="secondary" onClick={clear}>
           Vaciar carrito
         </Button>
+        <Button onClick={() => navigate('/checkout')}>Iniciar compra</Button>
       </div>
     </div>
   );

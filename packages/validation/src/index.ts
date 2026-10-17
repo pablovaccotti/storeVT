@@ -243,6 +243,111 @@ export const cartValidateSchema = z.object({
 
 export type CartValidateInput = z.infer<typeof cartValidateSchema>;
 
+// Carrito persistido (B5.0): rangos iguales al carrito local (D29/D31).
+const cartQuantitySchema = z.coerce.number().int().min(1).max(99);
+
+export const cartAddSchema = z.object({
+  variantId: idSchema,
+  quantity: cartQuantitySchema.default(1),
+});
+
+export type CartAddInput = z.infer<typeof cartAddSchema>;
+
+export const cartUpdateSchema = z.object({
+  quantity: cartQuantitySchema,
+});
+
+export type CartUpdateInput = z.infer<typeof cartUpdateSchema>;
+
+export const cartSyncSchema = z.object({
+  items: z.array(cartItemSchema).max(50),
+});
+
+export type CartSyncInput = z.infer<typeof cartSyncSchema>;
+
+// Checkout (B5.1): contacto y dirección como JSON validado (sin modelos
+// Customer/Address todavía). Pasos sin saltos; envío/pago solo selección.
+const personNameSchema = z.string().trim().min(1, 'El nombre es obligatorio').max(120);
+
+const phoneSchema = z
+  .string()
+  .trim()
+  .min(6, 'El teléfono no es válido')
+  .max(30, 'El teléfono es demasiado largo')
+  .regex(/^[+0-9()\s.-]+$/, 'El teléfono no es válido');
+
+export const checkoutContactSchema = z.object({
+  name: personNameSchema,
+  email: emailSchema,
+  phone: phoneSchema,
+  dni: z.string().trim().max(12).nullish(),
+});
+
+export type CheckoutContactInput = z.infer<typeof checkoutContactSchema>;
+
+export const checkoutAddressSchema = z.object({
+  street: z.string().trim().min(1, 'La calle es obligatoria').max(120),
+  number: z.string().trim().min(1, 'La altura es obligatoria').max(20),
+  floor: z.string().trim().max(20).nullish(),
+  city: z.string().trim().min(1, 'La ciudad es obligatoria').max(120),
+  province: z.string().trim().min(1, 'La provincia es obligatoria').max(120),
+  postalCode: z.string().trim().min(3, 'El código postal no es válido').max(10),
+  notes: z.string().trim().max(300).nullish(),
+});
+
+export type CheckoutAddressInput = z.infer<typeof checkoutAddressSchema>;
+
+export const shippingMethodSchema = z.enum(['pickup', 'local_delivery', 'standard_shipping']);
+
+export type ShippingMethod = z.infer<typeof shippingMethodSchema>;
+
+// Selección sin procesamiento (el cobro real llega en Fase 6).
+export const paymentMethodSchema = z.enum(['mercadopago', 'cash', 'transfer']);
+
+export type PaymentMethod = z.infer<typeof paymentMethodSchema>;
+
+export const checkoutStepSchema = z.enum(['CONTACT', 'ADDRESS', 'SHIPPING', 'PAYMENT', 'REVIEW']);
+
+export type CheckoutStep = z.infer<typeof checkoutStepSchema>;
+
+const checkoutStepDataSchemas = {
+  CONTACT: checkoutContactSchema,
+  ADDRESS: checkoutAddressSchema,
+  SHIPPING: z.object({ method: shippingMethodSchema }),
+  PAYMENT: z.object({ method: paymentMethodSchema }),
+  REVIEW: z.object({}),
+} as const;
+
+export { checkoutStepDataSchemas };
+
+export const checkoutAdvanceSchema = z
+  .object({
+    step: checkoutStepSchema,
+    data: z.unknown(),
+  })
+  .superRefine((value, ctx) => {
+    const parsed = checkoutStepDataSchemas[value.step].safeParse(value.data);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        ctx.addIssue({ ...issue, path: ['data', ...(issue.path as Array<string | number>)] });
+      }
+    }
+  });
+
+export type CheckoutAdvanceInput = z.infer<typeof checkoutAdvanceSchema>;
+
+// Pedido PENDING (B5.2a): la creación no recibe importes (todo server-side).
+// Solo lectura por número secuencial del tenant.
+export const orderCreateSchema = z.object({});
+
+export type OrderCreateInput = z.infer<typeof orderCreateSchema>;
+
+export const orderNumberSchema = z.object({
+  number: z.coerce.number().int().positive(),
+});
+
+export type OrderNumberInput = z.infer<typeof orderNumberSchema>;
+
 // Celdas CSV: se normalizan (trim, '' → undefined) antes de validar.
 // Se rechazan fórmulas y saltos de línea (riesgo al re-exportar CSV).
 function normalizeCell(value: unknown): unknown {

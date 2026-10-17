@@ -9,6 +9,9 @@ dotenv.config({ path: path.resolve(import.meta.dirname, '../../.env') });
 export default defineConfig({
   test: {
     environment: 'node',
+    // Guardia de base de pruebas (D31): redirige DATABASE_URL a
+    // TEST_DATABASE_URL y aborta la suite si falta o es ambigua.
+    setupFiles: ['./tests/setup.ts'],
     // Los archivos comparten una misma base: se ejecutan en un solo worker
     // para que las limpiezas (beforeEach) no se pisen entre sí (D17).
     pool: 'forks',

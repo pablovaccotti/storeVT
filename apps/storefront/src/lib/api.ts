@@ -178,3 +178,187 @@ export const validateCart = (
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items }),
   });
+
+// Carrito persistido (B5.0): la identidad viaja en cookie HttpOnly (sesión o
+// token anónimo), por eso estas llamadas llevan credenciales mismas-origen.
+// Los precios/stock/subtotal siempre vienen del servidor.
+export interface ServerCartMeta {
+  status: string;
+  currency: string;
+  lastActivityAt: string;
+}
+
+export interface ServerCartView {
+  cart: ServerCartMeta | null;
+  items: ValidatedCartItem[];
+  subtotal: string;
+  currency: string;
+  okCount: number;
+  totalCount: number;
+}
+
+function cartRequest<T>(storeSlug: string, path: string, options: RequestInit = {}): Promise<T> {
+  // Con sesión iniciada el backend exige CSRF en mutaciones (misma
+  // convención que el resto de la API); el token viaja en cookie legible.
+  const headers = new Headers(options.headers ?? {});
+  if (options.method && options.method !== 'GET') {
+    const csrf = readCookie('csrf');
+    if (csrf && !headers.has('x-csrf-token')) {
+      headers.set('x-csrf-token', csrf);
+    }
+  }
+  return request<T>(storePath(storeSlug, path), {
+    ...options,
+    headers,
+    credentials: 'same-origin',
+  });
+}
+
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
+export const getServerCart = (storeSlug: string): Promise<ServerCartView> =>
+  cartRequest(storeSlug, '/cart');
+
+export const addServerItem = (
+  storeSlug: string,
+  variantId: string,
+  quantity: number,
+): Promise<ServerCartView> =>
+  cartRequest(storeSlug, '/cart/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ variantId, quantity }),
+  });
+
+export const updateServerItem = (
+  storeSlug: string,
+  variantId: string,
+  quantity: number,
+): Promise<ServerCartView> =>
+  cartRequest(storeSlug, `/cart/items/${encodeURIComponent(variantId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ quantity }),
+  });
+
+export const removeServerItem = (storeSlug: string, variantId: string): Promise<ServerCartView> =>
+  cartRequest(storeSlug, `/cart/items/${encodeURIComponent(variantId)}`, { method: 'DELETE' });
+
+export const clearServerCart = (storeSlug: string): Promise<ServerCartView> =>
+  cartRequest(storeSlug, '/cart', { method: 'DELETE' });
+
+export const syncServerCart = (
+  storeSlug: string,
+  items: Array<{ variantId: string; quantity: number }>,
+): Promise<ServerCartView> =>
+  cartRequest(storeSlug, '/cart/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items }),
+  });
+
+// Checkout (B5.1): prepara la compra desde el carrito. Sin pedido ni pago.
+export interface CheckoutSessionInfo {
+  status: string;
+  currentStep: string;
+  contact: Record<string, unknown> | null;
+  address: Record<string, unknown> | null;
+  shippingMethod: string | null;
+  paymentMethod: string | null;
+  expiresAt: string;
+}
+
+export interface CheckoutView {
+  session: CheckoutSessionInfo;
+  cart: ServerCartView;
+}
+
+export const startCheckout = (storeSlug: string): Promise<CheckoutView> =>
+  cartRequest(storeSlug, '/checkout', { method: 'POST' });
+
+export const getCheckout = (storeSlug: string): Promise<CheckoutView> =>
+  cartRequest(storeSlug, '/checkout');
+
+export const advanceCheckout = (
+  storeSlug: string,
+  step: string,
+  data: unknown,
+): Promise<CheckoutView> =>
+  cartRequest(storeSlug, '/checkout', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ step, data }),
+  });
+
+export const cancelCheckout = (storeSlug: string): Promise<{ ok: boolean }> =>
+  cartRequest(storeSlug, '/checkout', { method: 'DELETE' });
+
+// Pedidos (B5.2): lectura y mutación por número, dueño verificado en el
+// servidor. Nunca totales del cliente; la creación es idempotente.
+export interface OrderItemView {
+  productId: string;
+  variantId: string;
+  productName: string;
+  variantName: string;
+  sku: string;
+  unitPrice: string;
+  quantity: number;
+  lineTotal: string;
+}
+
+export type ReservationStatus = 'NONE' | 'ACTIVE' | 'EXPIRED' | 'RELEASED' | 'CONSUMED';
+
+export interface ReservationView {
+  status: ReservationStatus;
+  expiresAt: string | null;
+  isActive: boolean;
+}
+
+export interface OrderView {
+  order: {
+    id: string;
+    number: number;
+    status: string;
+    paymentStatus: string;
+    currency: string;
+    subtotal: string;
+    shippingTotal: string;
+    total: string;
+    contact: unknown;
+    address: unknown;
+    shippingMethod: string | null;
+    paymentMethod: string | null;
+    createdAt: string;
+  };
+  items: OrderItemView[];
+  reservation: ReservationView;
+}
+
+export const createOrder = (storeSlug: string): Promise<OrderView> =>
+  cartRequest(storeSlug, '/checkout/order', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+
+export const getOrder = (storeSlug: string, number: number): Promise<OrderView> =>
+  cartRequest(storeSlug, `/orders/${number}`);
+
+export const cancelOrder = (storeSlug: string, number: number): Promise<OrderView> =>
+  cartRequest(storeSlug, `/orders/${number}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });

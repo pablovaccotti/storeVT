@@ -1,9 +1,13 @@
 import type { Response } from 'superagent';
 import { getPrisma } from '../src/lib/prisma.js';
 import { checkDatabase } from '../src/lib/prisma.js';
+import { assertTestDatabaseActive } from './test-db.js';
 
 // La suite de la API exige Postgres real desde Fase 2 (D17).
 export async function requireTestDb(): Promise<void> {
+  // Defensa en profundidad (D31): además del setup global, cada helper
+  // destructivo confirma que la conexión efectiva es la base de pruebas.
+  assertTestDatabaseActive();
   if (!(await checkDatabase())) {
     throw new Error(
       'Tests requieren Postgres en marcha: docker compose up -d db (con .env y DATABASE_URL)',
@@ -12,10 +16,17 @@ export async function requireTestDb(): Promise<void> {
 }
 
 export async function cleanIdentityTables(): Promise<void> {
+  assertTestDatabaseActive();
   const db = getPrisma();
   if (!db) {
     throw new Error('Sin conexión a la base de datos');
   }
+  await db.orderEvent.deleteMany();
+  await db.stockReservation.deleteMany();
+  await db.orderItem.deleteMany();
+  await db.order.deleteMany();
+  await db.cartItem.deleteMany();
+  await db.cart.deleteMany();
   await db.productImport.deleteMany();
   await db.inventoryMovement.deleteMany();
   await db.productImage.deleteMany();
@@ -34,10 +45,17 @@ export async function cleanIdentityTables(): Promise<void> {
 // Limpieza de dominio entre tests sin re-registrar usuarios (evita chocar
 // con el rate-limit de auth): tenants, sesiones y membresías se conservan.
 export async function cleanCatalogTables(): Promise<void> {
+  assertTestDatabaseActive();
   const db = getPrisma();
   if (!db) {
     throw new Error('Sin conexión a la base de datos');
   }
+  await db.orderEvent.deleteMany();
+  await db.stockReservation.deleteMany();
+  await db.orderItem.deleteMany();
+  await db.order.deleteMany();
+  await db.cartItem.deleteMany();
+  await db.cart.deleteMany();
   await db.productImport.deleteMany();
   await db.inventoryMovement.deleteMany();
   await db.productImage.deleteMany();

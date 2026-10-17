@@ -303,3 +303,221 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
      (`Cart`/`CheckoutSession` de ARCHITECTURE §9).
   3. Tienda configurada por `VITE_STORE_SLUG` (defecto `tienda` del seed).
 - Consecuencia: ROADMAP Fase 4 dividida en 4a (verificado) y 4b (theming).
+
+## D30 — Base de datos dedicada para tests (aislamiento de la suite)
+
+- Fecha: 2026-10-15. Estado: aceptada.
+- Contexto: la suite de `apps/api` corre contra Postgres real (D17) y varios
+  helpers (`cleanIdentityTables`, `cleanCatalogTables`) ejecutan `deleteMany`
+  masivos. Hasta ahora usaban `DATABASE_URL` de desarrollo: los tests solo
+  eran seguros por datos aislados, no por aislamiento de base.
+- Decisión: variable dedicada `TEST_DATABASE_URL` con nombre reservado
+  `ecommerce_saas_test` (distinto del de desarrollo). `tests/setup.ts`
+  (setupFiles de Vitest) valida la URL con regla fail-closed (ausente,
+  protocolo no-postgres, nombre distinto del reservado, o colisión ambigua
+  dev/test → la suite aborta sin abrir conexiones) y redirige `DATABASE_URL`
+  a la base de pruebas antes de que se importe el código de la app. Los
+  helpers destructivos revalidan con `assertTestDatabaseActive()` en cada
+  llamada. CI levanta Postgres con `POSTGRES_DB=ecommerce_saas_test` y ambas
+  variables apuntando a la misma URL.
+- Consecuencia: los `deleteMany` de tests nunca pueden alcanzar la base de
+  desarrollo; sin `TEST_DATABASE_URL` la suite falla con mensaje claro.
+
+## D31 — Carrito persistido en el servidor (diseño; implementación posterior)
+
+- Fecha: 2026-10-15. Estado: aceptada (diseño; sin migraciones ni endpoints
+  todavía). No toca D30 (infra de tests) ni decisiones previas.
+- Contexto: hoy el carrito vive en `localStorage` y solo se revalida contra
+  `POST /public/stores/:storeSlug/cart/validate` (D29). Para el checkout en
+  5 pasos, el recupero de abandonados y la conciliación (Fase 5, ARCH §9) el
+  carrito debe existir en el servidor como entidad propia, sin pedir registro
+  (D20) y sin reservar stock al agregar (ARCH §9.3.3).
+- Decisión:
+  1. Modelos nuevos `Cart` y `CartItem` (no existen en el schema; no hay
+     equivalentes que reutilizar). `Cart`: `tenantId` + `storeId` (FK a
+     `Store`; un carrito pertenece a una sola tienda), `status` (`ACTIVE`,
+     `ABANDONED`, `CONVERTED`, `EXPIRED`; transiciones según ARCH §9.2),
+     `ownerUserId?` (solo si el comprador tiene cuenta; D20: el invitado es
+     el caso general), `guestTokenHash?` (identidad anónima: token aleatorio
+     de 256 bits, se guarda hash SHA-256, nunca el token en claro),
+     `currency` (heredada de `Store`), `lastActivityAt`, timestamps.
+     `CartItem`: `cartId` (FK con `onDelete: Cascade`), `productId` +
+     `variantId` (FKs; la variante debe ser del mismo tenant: se valida en
+     servicio, no solo por FK), `quantity` (entero 1–99), `@@unique([cartId,
+variantId])` (agregar dos veces la misma variante suma cantidad, nunca
+     duplica filas), tope 50 líneas por carrito (igual que
+     `cartValidateSchema`).
+  2. Aislamiento: todo acceso filtra por `tenantId` + `storeId` resueltos en
+     servidor desde el slug (tienda inactiva/inexistente → 404, como el
+     catálogo público). Un carrito nunca mezcla tiendas ni tenants; cambiar
+     de tienda usa otro carrito (sin fusiones entre tiendas).
+  3. Identificación: comprador con sesión → `ownerUserId`; invitado →
+     cookie `HttpOnly`/`Secure`/`SameSite=Lax` con el token (el servidor solo
+     acepta el hash). Un solo `ACTIVE` por (tienda, dueño): al crear, si ya
+     existe se reutiliza; recuperar por token de otra tienda o expirado →
+     404 sin revelar existencia.
+  4. `localStorage` queda como apoyo de UI (token + líneas optimistas para
+     render inmediato) y mecanismo de sincronización; jamás fuente de
+     precios, stock o totales: cada lectura/escritura relevante revalida en
+     servidor con la semántica ya probada de `validateCart`
+     (`NOT_FOUND`/`UNAVAILABLE`/`OUT_OF_STOCK`/`INSUFFICIENT_STOCK`,
+     subtotal server-side, precio fuente única en la variante según D24).
+  5. Comportamiento: producto desactivado o variante inactiva → ítem
+     inválido (`UNAVAILABLE`, se excluye del total); cambio de precio → rige
+     siempre el vigente en servidor; stock insuficiente → se informa el
+     disponible sin reservar (la reserva con expiración nace con el pago,
+     D15/D26; sin stock negativo); cantidad fuera de rango → 422.
+  6. Datos personales mínimos: el carrito de invitado no guarda PII (sin
+     email, nombre ni dirección); el contacto se pide recién en el checkout
+     (D20/D15). Nada personal en `localStorage` salvo el token.
+  7. `Customer` y `Address` **no** se crean en esta etapa: no existen en el
+     schema y pertenecen al checkout (Fase 5, ARCH §9.1 + D20). La identidad
+     del invitado es el token anónimo, no una fila de cliente.
+  8. Anti-abuso (D20): rate-limit en endpoints del carrito; sin
+     enumeración (tokens no secuenciales, 404 genéricos).
+- Consecuencia: la implementación posterior (modelos, migración, endpoints
+  `GET/PUT/DELETE` del carrito por slug, tests de recorrido con base de
+  pruebas D30) necesitará ítem de backlog propio (hoy B5 empieza en
+  `CheckoutSession`); el recupero (B5.3/B5.4) consume `Cart` sin cambios de
+  diseño.
+- Pendiente de definir al implementar: fusión al iniciar sesión (adoptar
+  carrito invitado vs. conservar el del usuario), TTL del carrito anónimo
+  y expiración coordinada con el umbral de abandono (D16).
+
+## D32 — Fusión del carrito de invitado al iniciar sesión
+
+- Fecha: 2026-10-15. Estado: aceptada (diseño; implementación B5.0).
+- Contexto: un comprador puede agregar productos como invitado (D20/D31) y
+  luego iniciar sesión; sin fusión perdería su carrito o duplicaría líneas.
+- Decisión: al iniciar sesión se fusiona el carrito anónimo (cookie validada)
+  con el carrito autenticado **de la misma tienda**, en una transacción:
+  líneas por variante, cantidades sumadas tras revalidar (tope 99 por línea,
+  tope 50 líneas), política determinista ante conflictos (lo válido nunca se
+  descarta en silencio; ante stock insuficiente rige lo disponible). La
+  fusión es idempotente ante reintentos (el carrito invitado se elimina tras
+  fusionar: un segundo intento es no-op). Solo misma tienda: carritos de
+  otras tiendas no se tocan. Sin alterar el contrato de `/auth/login`: la
+  fusión vive en endpoint propio del carrito que el storefront invoca tras
+  el login.
+- Consecuencia: el comprador conserva su carrito al identificarse, sin
+  duplicados ni mezclas entre tiendas.
+
+## D33 — Abandono y vencimiento del carrito por inactividad
+
+- Fecha: 2026-10-15. Estado: aceptada (diseño; implementación B5.0).
+- Contexto: el recupero de abandonados (D16, B5.3/B5.4) necesita estados
+  derivados de `lastActivityAt`; no hay scheduler en el proyecto.
+- Decisión: `ACTIVE → ABANDONED` tras 24 h sin actividad; `ACTIVE` o
+  `ABANDONED → EXPIRED` tras 30 días sin actividad (umbrales por entorno:
+  `CART_ABANDONED_AFTER_MINUTES = 1440`, `CART_EXPIRED_AFTER_DAYS = 30`).
+  `lastActivityAt` se actualiza solo en mutaciones reales (agregar, cambiar,
+  quitar, vaciar, sincronizar, fusionar). Transiciones perezosas y
+  deterministas al leer o modificar el carrito (sin tareas programadas); un
+  carrito `EXPIRED` nunca se reactiva con una cookie vieja (se crea uno
+  nuevo con token nuevo). Un carrito `ABANDONED` **sí** revive a `ACTIVE`
+  ante actividad válida (agregar, cambiar, quitar, vaciar, sincronizar,
+  fusionar): solo la inactividad sostenida sostiene el abandono, y el
+  recupero (B5.3/B5.4) solo considera carritos sin actividad reciente.
+  Sin borrado automático: la limpieza futura
+  requerirá tarea de mantenimiento documentada.
+- Consecuencia: el abandono se detecta sin infraestructura nueva y el
+  recupero (Fase 5) consume estos estados.
+
+## D34 — CheckoutSession sin pedido ni pago (diseño e implementación B5.1)
+
+- Fecha: 2026-10-15. Estado: aceptada (implementada y verificada).
+- Contexto: el checkout en 5 pasos (D15) necesita una sesión que prepare la
+  compra desde el carrito validado, sin crear pedido (B5.2) ni cobrar
+  (Fase 6). El modelo de datos personales (Customer/Address) aún no está
+  definido.
+- Decisión:
+  1. `CheckoutSession` (`tenantId`, `storeId`, `cartId`, `ownerKey`,
+     `tokenHash` único, `status` ACTIVE/COMPLETED/EXPIRED/CANCELLED,
+     `currentStep` CONTACT→ADDRESS→SHIPPING→PAYMENT→REVIEW,
+     `contactJson`/`addressJson`, `shippingMethod`/`paymentMethod`,
+     `expiresAt` con `CHECKOUT_TTL_HOURS = 24`). Token de 256 bits
+     independiente del carrito, cookie `checkout` HttpOnly/Lax con la
+     vigencia de la sesión; solo el hash se persiste.
+  2. Una sola ACTIVE por carrito (índice único parcial); creación
+     idempotente con adopción ante carreras (P2002); rotación del token si
+     se perdió la cookie. `COMPLETED` reservado para B5.2.
+  3. Contacto y dirección como JSON validado con Zod (claves ajenas
+     recortadas: los importes del cliente nunca se persisten); sin modelos
+     Customer/Address (los definirá B5.2 al crear pedidos).
+  4. Sin snapshot de precios: totales recalculados del carrito en cada
+     lectura y transición; cambios de precio/stock bloquean el avance con
+     motivos estructurados. Sin reserva de stock; envío/pago solo
+     selección validada, sin tarifas ni cobros.
+  5. Pasos sin saltos, validados contra lo persistido (nunca `currentStep`
+     del cliente); transiciones en transacción con bloqueo de fila.
+     Expiración perezosa en cada operación; expirada/cancelada nunca
+     revive (cancelar no invalida el carrito). Acceso por dueño exacto con
+     404 genérico; mutaciones con sesión exigen CSRF (`requireCsrfForSession`).
+- Consecuencia: B5.2 crea el pedido desde una sesión REVIEW válida; el
+  recupero y el panel (B5.3/B5.4) consumen estos estados sin cambios.
+
+## D35 — Pedido PENDING sin reserva ni pago (diseño e implementación B5.2a)
+
+- Fecha: 2026-10-15. Estado: aceptada (implementada y verificada).
+- Contexto: convertir una sesión REVIEW en pedido sin cobrar ni reservar
+  stock, con fotografía inmutable y sin duplicados ante carreras.
+- Decisión:
+  1. `Order` (`tenantId`, `storeId`, `cartId`, `checkoutId @unique`,
+     `ownerKey`, `ownerUserId?`, `number` secuencial por tenant vía
+     `Tenant.orderSequence` atómico, `status`/`paymentStatus` en PENDING
+     sin transiciones todavía, importes `Decimal(12,2)`,
+     `contactJson`/`addressJson` copiados, `shippingTotal = 0`),
+     `OrderItem` (IDs + nombres, SKU, precio unitario, cantidad, total de
+     línea), `OrderEvent` (`order.created`). Sin Customer/Address (los
+     define B5.2b/pedidos al cobrar); sin tarjeta/CVV jamás.
+  2. Creación en una transacción: sesión ACTIVE + REVIEW completo +
+     carrito totalmente válido (si no, 422 con motivos); el total debe
+     coincidir con el revisado (`reviewSubtotal` fijado al avanzar a
+     REVIEW; cambio posterior → 422 `CART_CHANGED`); numeración, pedido,
+     ítems, evento y sesión→COMPLETED (conversión, no pago) atómicos.
+  3. Idempotencia por `checkoutId` único: ante carrera se adopta el pedido
+     del ganador (dentro y fuera de la transacción) y el reintento tardío
+     lo devuelve con 200; nunca 500 ni filas parciales.
+  4. `PENDING` no significa pagado; **no hay reserva de stock**: no
+     garantiza disponibilidad futura. El cobro real queda bloqueado hasta
+     implementar y auditar reserva + transiciones (B5.2b/Fase 6).
+- Consecuencia: B5.2b (reserva) y Fase 6 (pagos) consumen este pedido sin
+  cambios de modelo.
+
+## D36 — Reserva física de stock al crear el pedido (diseño e implementación B5.2b)
+
+- Fecha: 2026-10-15. Estado: aceptada (implementada y verificada).
+- Contexto: los pedidos PENDING (D35) no reservaban stock; el cobro real
+  exige disponibilidad garantizada con expiración y liberación auditadas.
+- Decisión:
+  1. La reserva es un hold físico: al crear el pedido, en la misma
+     transacción, cada línea descuenta `ProductVariant.stock` con `UPDATE`
+     condicional atómico (`WHERE stock >= qty`), en orden estable de
+     variante. Sin stock → rollback total (422 `INSUFFICIENT_STOCK`).
+  2. `StockReservation` (`tenantId`, `orderId`, `variantId`, `quantity>0`
+     con CHECK, `status` ACTIVE/RELEASED/EXPIRED/CONSUMED,
+     `expiresAt`, `@@unique([orderId, variantId])`,
+     `@@index([status, expiresAt])`; FK Restrict a variante, Cascade a
+     pedido/tenant) es la única fuente de verdad de cada reserva; el
+     pedido no duplica su estado (la vista lo deriva por join).
+  3. Contabilidad D26 intacta: `RESERVE` (−qty) y `RELEASE` (+qty) con
+     anterior/posterior, referencia `order:{id}` y claves
+     `reserve:/release:{orderId}:{variantId}`; el consumo futuro será
+     `ACTIVE→CONSUMED` sin tocar stock ni movimientos de cantidad cero
+     (inválidos por validación). `stock = Σ movimientos`; las reservas no
+     se re-suman.
+  4. TTL por método real del checkout: 30 min en línea (`mercadopago`),
+     60 min manual (`cash`/`transfer`); `RESERVATION_TTL_MINUTES` y
+     `RESERVATION_TTL_MANUAL_MINUTES` validados en servidor (enteros
+     positivos acotados); `expiresAt` calculado por el servidor.
+  5. Expiración perezosa (sin scheduler): `now >= expiresAt` verificado al
+     leer/mutar pedidos; `ACTIVE→EXPIRED` + `RELEASE` + stock + pedido
+     `PENDING→CANCELLED` + evento, todo en una tx con guarda de estado
+     (reintentos = no-op). Cancelación del dueño (`POST
+/orders/:number/cancel`, solo PENDING, CSRF, idempotente) libera igual
+     con `RELEASED`. Sin re-reserva automática.
+  6. Orden de bloqueos en todas las operaciones: pedido → reservas (por
+     variante) → variantes (UPDATE condicional); reintentos solo de la tx
+     completa ante deadlocks transitorios, nunca de errores de negocio.
+- Consecuencia: el cobro (Fase 6) debe re-verificar reserva `ACTIVE` en su
+  tx y consumirla sin tocar stock; `paymentStatus` sigue intacto.

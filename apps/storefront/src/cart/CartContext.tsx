@@ -1,11 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { STORE_SLUG } from '../lib/config.js';
-import { validateCart } from '../lib/api.js';
-import type { CartValidation } from '../lib/api.js';
+import {
+  addServerItem,
+  clearServerCart,
+  getServerCart,
+  removeServerItem,
+  syncServerCart,
+  updateServerItem,
+} from '../lib/api.js';
+import type { CartValidation, ServerCartView } from '../lib/api.js';
 
-// El carrito guarda solo identificadores y cantidades (D29): nunca precios,
-// stock ni totales. Todo importe se revalida en el servidor.
+// El carrito persistido vive en el servidor (B5.0, D31): `localStorage` es
+// solo caché de interfaz. Toda mutación se confirma contra la API y la UI
+// adopta la vista canónica (precios, stock y subtotal del servidor).
 export interface CartLine {
   variantId: string;
   quantity: number;
@@ -17,12 +25,12 @@ interface CartContextValue {
   validating: boolean;
   error: string | null;
   count: number;
-  add: (variantId: string, quantity?: number) => void;
-  setQuantity: (variantId: string, quantity: number) => void;
-  remove: (variantId: string) => void;
-  removeUnavailable: () => void;
+  add: (variantId: string, quantity?: number) => Promise<void>;
+  setQuantity: (variantId: string, quantity: number) => Promise<void>;
+  remove: (variantId: string) => Promise<void>;
+  removeUnavailable: () => Promise<void>;
   revalidate: () => Promise<void>;
-  clear: () => void;
+  clear: () => Promise<void>;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
@@ -56,6 +64,20 @@ function loadLines(): CartLine[] {
   }
 }
 
+function toValidation(view: ServerCartView): CartValidation {
+  return {
+    items: view.items,
+    subtotal: view.subtotal,
+    currency: view.currency,
+    okCount: view.okCount,
+    totalCount: view.totalCount,
+  };
+}
+
+function toLines(view: ServerCartView): CartLine[] {
+  return view.items.map((item) => ({ variantId: item.variantId, quantity: item.quantity }));
+}
+
 export function CartProvider({ children }: { children: ReactNode }) {
   const [lines, setLines] = useState<CartLine[]>(() => loadLines());
   const [validation, setValidation] = useState<CartValidation | null>(null);
@@ -70,76 +92,97 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
   }, [lines]);
 
+  const applyView = useCallback((view: ServerCartView) => {
+    setLines(toLines(view));
+    setValidation(toValidation(view));
+    setError(null);
+  }, []);
+
+  // Carga inicial: adopta el servidor. Si el servidor está vacío pero hay
+  // líneas locales (caché previa), las sube una vez y adopta la respuesta
+  // canónica; nunca se pisa un carrito del servidor con datos locales.
   const revalidate = useCallback(async () => {
-    if (lines.length === 0) {
-      setValidation(null);
-      setError(null);
-      return;
-    }
     setValidating(true);
     setError(null);
     try {
-      const result = await validateCart(STORE_SLUG, lines);
-      setValidation(result);
+      const view = await getServerCart(STORE_SLUG);
+      if (view.totalCount === 0) {
+        const local = loadLines();
+        if (local.length > 0) {
+          const synced = await syncServerCart(STORE_SLUG, local);
+          applyView(synced);
+          return;
+        }
+      }
+      applyView(view);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo validar el carrito');
+      setError(err instanceof Error ? err.message : 'No se pudo cargar el carrito');
     } finally {
       setValidating(false);
     }
-  }, [lines]);
+  }, [applyView]);
 
   useEffect(() => {
     void revalidate();
   }, [revalidate]);
 
-  const add = useCallback((variantId: string, quantity = 1) => {
-    setLines((previous) => {
-      const existing = previous.find((line) => line.variantId === variantId);
-      if (existing) {
-        return previous.map((line) =>
-          line.variantId === variantId
-            ? { ...line, quantity: Math.min(99, line.quantity + quantity) }
-            : line,
-        );
+  // Ante un error de mutación se relee el servidor: la UI siempre refleja la
+  // respuesta canónica, nunca un estado local divergente.
+  const mutate = useCallback(
+    async (run: () => Promise<ServerCartView>) => {
+      setValidating(true);
+      try {
+        const view = await run();
+        applyView(view);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'No se pudo actualizar el carrito';
+        try {
+          const view = await getServerCart(STORE_SLUG);
+          setLines(toLines(view));
+          setValidation(toValidation(view));
+        } catch {
+          // Sin red se conserva la caché local hasta el próximo reintento.
+        }
+        setError(message);
+      } finally {
+        setValidating(false);
       }
-      return [...previous, { variantId, quantity: Math.min(99, Math.max(1, quantity)) }].slice(
-        0,
-        50,
-      );
-    });
-  }, []);
+    },
+    [applyView],
+  );
 
-  const setQuantity = useCallback((variantId: string, quantity: number) => {
-    setLines((previous) =>
+  const add = useCallback(
+    (variantId: string, quantity = 1) =>
+      mutate(() => addServerItem(STORE_SLUG, variantId, quantity)),
+    [mutate],
+  );
+
+  const setQuantity = useCallback(
+    (variantId: string, quantity: number) =>
       quantity <= 0
-        ? previous.filter((line) => line.variantId !== variantId)
-        : previous.map((line) =>
-            line.variantId === variantId ? { ...line, quantity: Math.min(99, quantity) } : line,
-          ),
-    );
-  }, []);
+        ? mutate(() => removeServerItem(STORE_SLUG, variantId))
+        : mutate(() => updateServerItem(STORE_SLUG, variantId, quantity)),
+    [mutate],
+  );
 
-  const remove = useCallback((variantId: string) => {
-    setLines((previous) => previous.filter((line) => line.variantId !== variantId));
-  }, []);
+  const remove = useCallback(
+    (variantId: string) => mutate(() => removeServerItem(STORE_SLUG, variantId)),
+    [mutate],
+  );
 
-  const removeUnavailable = useCallback(() => {
-    setLines((previous) => {
-      const okIds = new Set(
-        (validation?.items ?? []).filter((item) => item.ok).map((item) => item.variantId),
-      );
-      // Sin validación vigente se conservan todas (no se adivina).
-      if (!validation) {
-        return previous;
-      }
-      return previous.filter((line) => okIds.has(line.variantId));
-    });
-  }, [validation]);
+  // Quita del servidor las líneas inválidas según la última validación.
+  const removeUnavailable = useCallback(async () => {
+    if (!validation) {
+      return;
+    }
+    const okIds = new Set(validation.items.filter((item) => item.ok).map((item) => item.variantId));
+    const remaining = lines
+      .filter((line) => okIds.has(line.variantId))
+      .map((line) => ({ variantId: line.variantId, quantity: line.quantity }));
+    await mutate(() => syncServerCart(STORE_SLUG, remaining));
+  }, [validation, lines, mutate]);
 
-  const clear = useCallback(() => {
-    setLines([]);
-    setValidation(null);
-  }, []);
+  const clear = useCallback(() => mutate(() => clearServerCart(STORE_SLUG)), [mutate]);
 
   const value = useMemo<CartContextValue>(
     () => ({

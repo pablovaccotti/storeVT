@@ -1,5 +1,313 @@
 # Bitácora de progreso
 
+## 2026-10-16 (sesión 25) — Correcciones post-auditoría previas al commit
+
+### Implementado
+
+- `Cache-Control: no-store` en las tres rutas de pedidos
+  (`checkout/order`, `orders/:number`, `orders/:number/cancel`): middleware
+  `noStore` en `order-controller.ts` fijado antes del handler, por lo que la
+  cabecera también cubre los errores de la misma ruta. Las vistas exponen
+  contacto y dirección (PII). Sin cambio de contrato.
+- Prueba de cabeceras en `order.test.ts` (creación, consulta, 404 y
+  cancelación).
+- Prueba de expiración parcial multi-variante en `reservation.test.ts`:
+  pedido con 2 variantes, una reserva vencida y otra ACTIVA ⇒ solo la
+  vencida pasa a EXPIRED, el pedido sigue PENDING, stock = SUM(movimientos)
+  por variante, sin doble RELEASE y con cancelación idempotente posterior.
+- Aislamiento multi-tenant (repositorios sin `tenantId` en el `where`):
+  revisado, **sin vulnerabilidad** — ids globalmente únicos cuyo origen es
+  una consulta ya acotada por tienda/tenant, token de checkout de 256 bits y
+  revalidación de store/tenant/owner antes de efectos. Riesgo mitigado, sin
+  cambio de código (defensa en profundidad queda como mejora futura).
+
+### Comandos y resultados reales
+
+- Suite dirigida: order + reservation, 36/36 (incluye las 2 pruebas nuevas).
+- API completa: 14 archivos, **163/163** contra `ecommerce_saas_test`
+  (guard D30 intacta).
+- Storefront: 9 archivos, 54/54 (sin cambios de código en esta sesión).
+- `npm run typecheck`: sin errores. `npx prettier --check .`: conforme.
+- No se ejecutaron builds (generan `dist/`); evidencia de B5.4 permanece.
+
+### Pendiente
+
+- Commits B5.0–B5.4: pendientes de autorización explícita.
+- Defensa en profundidad (tenantId en repositorios) y sweeper de
+  expiración: mejoras futuras, no bloqueantes.
+
+### Próxima tarea concreta
+
+Autorizar y ejecutar el primer commit cohesivo B5.0–B5.4 (opción única de
+commit, según análisis de dependencias).
+
+## 2026-10-16 (sesión 24) — B5.4 Validación end-to-end (verificado)
+
+### Implementado
+
+- Corrección mínima: test flaky de precarga en `CheckoutPage.test.tsx`
+  (`findByDisplayValue` en vez de assert inmediato; carrera
+  presencia-vs-efecto). Sin cambios de código productivo.
+
+### Comandos y resultados reales
+
+- Línea base: `typecheck` limpio, `format:check` verde, `git diff --check`
+  sin novedades, `build` api + storefront OK.
+- Storefront: 9 archivos, 54/54 (estable 3/3 tras el fix; antes 53/54 por
+  el flaky).
+- API: 14 archivos, 161/161 contra `ecommerce_saas_test` (puerta D30
+  verificada: setup redirige `DATABASE_URL` antes de importar la app).
+- E2E real por HTTP (servidor en puerto 3101 con base de pruebas, script
+  temporal fuera del repo): 22/22 — registro, tienda, producto, carrito
+  invitado con cookie, subtotal server, checkout 5 pasos, pedido PENDING
+  con reserva ACTIVE, snapshot, reintento mismo id, cancelación, CSRF 403
+  sin token, aislamiento entre dueños (404).
+- Desarrollo intacto: 1/2/50/1, 8 migraciones, 0 tablas nuevas.
+
+### Pendiente
+
+- E2E con navegador real (render, responsive, lector de pantalla) y
+  comportamiento con cookies de terceros bloqueadas: no verificado.
+- Cobro real (Fase 6) sigue bloqueado.
+
+## 2026-10-16 (sesión 23) — B5.3 Integración checkout storefront (verificado)
+
+### Implementado
+
+- Cliente API de pedidos (`createOrder`/`getOrder`/`cancelOrder` + tipos
+  `OrderView`/`ReservationView`, vía `cartRequest` con credenciales y CSRF).
+- `CheckoutPage`: botón «Confirmar compra» solo en REVIEW (una petición en
+  vuelo, navega a `/pedido/:number`, reintento seguro por idempotencia);
+  errores mapeados (`CART_CHANGED`, `INSUFFICIENT_STOCK`,
+  `CHECKOUT_INCOMPLETE`, `ORDER_NOT_CANCELLABLE`); precarga de contacto y
+  dirección desde la sesión. Sin retroceso de pasos: el backend solo admite
+  paso actual o siguiente (`INVALID_STEP`).
+- `OrderPage` + ruta `/pedido/:number`: número, ítems, totales del
+  servidor, estado del pedido, pago («Pendiente, todavía no pagado»),
+  reserva (estado + vencimiento) y cancelación con confirmación;
+  CANCELLED/expirado sin acciones de pago. Tema oscuro con tokens `--sv-*`.
+- Carrito del servidor intacto tras crear el pedido (FK `Restrict`); sin
+  tokens en `localStorage`; sin pago simulado.
+
+### Comandos y resultados reales (solo storefront, con mocks)
+
+- Storefront: 9 archivos, 54/54 (12 nuevos: cliente pedidos, confirmar +
+  doble clic único + timeout/reintento, navegación, precarga,
+  `CART_CHANGED`, consulta 404/ajena, cancelar ok/no-permitida, reserva
+  activa/vencida/cancelada, sin indicadores de pago).
+- `typecheck` raíz limpio; Prettier conforme; `build` storefront OK;
+  `git diff --check` limpio. Sin migraciones ni seeds; backend sin cambios.
+
+## 2026-10-15 (sesión 22) — B5.2b Reservas de inventario (verificado)
+
+### Implementado
+
+- D36 registrada. `StockReservation` + `MovementType` RESERVE/RELEASE +
+  CHECKs (`quantity > 0`, `stock >= 0`); migración
+  `20261015250000_stock_reservation` aplicada solo en
+  `ecommerce_saas_test` (14 migraciones). TTL 30/60 por método
+  (`RESERVATION_TTL_MINUTES/_MANUAL_MINUTES` validados).
+- Reserva física en la tx de `POST /checkout/order` (descuento condicional
+  ordenado + RESERVE + fila ACTIVE); expiración perezosa explícita
+  (ACTIVE→EXPIRED + RELEASE + pedido→CANCELLED + evento, una sola vez);
+  `POST /orders/:number/cancel` (dueño, idempotente, sin tocar
+  `paymentStatus`); vista con `reservation {status, expiresAt, isActive}`.
+  Sin re-reserva, scheduler, pagos ni movimientos de cantidad cero.
+- Contabilidad: `stock = Σ movimientos` (RESERVE/RELEASE incluidos, sin
+  re-sumar holds); consumo futuro = `→CONSUMED` sin tocar stock.
+
+### Comandos y resultados reales (todo contra `ecommerce_saas_test`)
+
+- Puerta D30 verificada antes de migrar. API: 14 archivos, 161/161 (21
+  de reservas + 3 de config TTL: matriz 27 cubierta incl. última unidad
+  concurrente, orden inverso sin deadlock, doble liberación no-op,
+  expiración exacta/límite, cancelación concurrente con expiración,
+  TTL 30/60, config inválida, reconciliación SQL, reinicio de instancia,
+  cero pagos/ceros). Storefront: 42/42 (sin cambios). Regresión total.
+- `typecheck` raíz limpio; `format:check` verde; `build` api OK.
+- Desarrollo intacto: 1 tenant, 50 productos, 8 migraciones, 0 tablas
+  nuevas, 0 datos tocados.
+
+### Pendiente
+
+- Fase 6: cobro con re-verificación ACTIVE en-tx + `→CONSUMED`; job
+  periódico futuro (requisitos documentados). Cobro sigue bloqueado.
+
+## 2026-10-15 (sesión 21) — B5.2a Pedido PENDING (verificado)
+
+### Implementado
+
+- D35 registrada. Modelos `Order`/`OrderItem`/`OrderEvent` +
+  `Tenant.orderSequence`; migración `20261015230000_order_pending`
+  (+ `20261015240000_checkout_review_total` para el baseline del total
+  revisado), aplicadas solo en `ecommerce_saas_test` (13 migraciones).
+- `POST /checkout/order` (201 crea, 200 reintento; transacción: sesión
+  REVIEW + carrito válido + total = revisado + numeración atómica +
+  pedido/ítems/evento + sesión→COMPLETED) y `GET /orders/:number`
+  (dueño exacto o 404). Totales solo servidor; `CART_CHANGED` ante cambio
+  de precio; CSRF en mutaciones con sesión; sin reserva, pago ni cambios
+  de estado.
+- Defectos hallados por los tests y corregidos: reintento tardío daba 404
+  (fallback por token), carrera daba 404 al perdedor (COMPLETED dentro de
+  la tx), precio cambiado no se bloqueaba (baseline `reviewSubtotal`).
+
+### Comandos y resultados reales (todo contra `ecommerce_saas_test`)
+
+- Puerta D30 verificada antes de migrar. API: 12 archivos, 137/137 (13
+  nuevos: creación+snapshot, incompleto/vencido/cancelado, vacío/inválido,
+  precio cambiado, totales manipulados, numeración por tenant, snapshot
+  inmutable, aislamiento, concurrencia real [201+200, 1 pedido/ítem/
+  evento, sin huérfanos], reintento, sin parciales, CSRF).
+  Storefront: 42/42 (sin cambios). Regresión total verde.
+- `typecheck` raíz limpio; `format:check` verde; `build` api/storefront OK.
+- Desarrollo intacto: 1/2/50/1, 8 migraciones, sin tablas nuevas.
+
+### Pendiente
+
+- B5.2b: reserva/expiración/liberación de stock + resto de B5.2. Cobro
+  real bloqueado hasta reserva auditada (D35).
+
+## 2026-10-15 (sesión 20) — B5.1 CheckoutSession (verificado)
+
+### Implementado
+
+- D34 registrada. Modelo `CheckoutSession` + migración
+  `20261015220000_checkout_session` (índice único parcial una ACTIVE por
+  carrito; aplicada solo en `ecommerce_saas_test`, 11 migraciones).
+- Endpoints por slug: `POST/GET/PATCH/DELETE /checkout` (201 con cookie
+  `checkout` HttpOnly/Lax; pasos CONTACT→…→REVIEW sin saltos, contacto y
+  dirección como JSON validado con recorte de extras, envío/pago solo
+  selección, expiración perezosa 24 h `CHECKOUT_TTL_HOURS`, cancelación sin
+  tocar el carrito, `requireCsrfForSession` en mutaciones).
+- Sin snapshot de precios (recalculados del carrito), sin reserva de stock,
+  sin pedido, sin pago; `COMPLETED` reservado para B5.2. Customer/Address
+  quedan para B5.2. Fusión tras login invalida la sesión de invitado.
+- Storefront: ruta `/checkout` (resumen server-side, formularios por paso,
+  errores y cambios de precio/stock, sin confirmación ni pago) + botón
+  «Iniciar compra» en el carrito.
+- Corrección: en Zod v4 el `throw` dentro de `transform` escapa del
+  `safeParse` (daba 500); se valida con `superRefine` (400) y se recorta
+  en el servicio.
+
+### Comandos y resultados reales (todo contra `ecommerce_saas_test`)
+
+- Puerta D30 verificada antes de migrar. API: 11 archivos, 124/124 (18
+  nuevos de checkout: creación idempotente, consulta, aislamiento
+  tienda/tenant/usuario/invitado, pasos, validaciones, importes
+  manipulados, expiración, cancelación, concurrencia, CSRF).
+  Storefront: 42/42 (3 nuevos de checkout).
+- `typecheck` raíz limpio; `format:check` verde; `build` api/storefront OK.
+- Desarrollo intacto: 1/2/50/1, 8 migraciones, sin tablas de
+  carrito/checkout.
+
+### Pendiente
+
+- B5.2: pedido pendiente + `Customer`/`Address` + reserva de stock.
+- Siguiente recomendado: B5.2 consume sesión REVIEW válida.
+
+## 2026-10-15 (sesión 19) — Auditoría B5.0: 3 defectos confirmados y corregidos
+
+### Defectos y correcciones
+
+- A1 unicidad: `@@unique([storeId, ownerKey, status])` impedía el segundo
+  `EXPIRED` del mismo usuario (P2002→500) y un `ABANDONED` nunca revivía.
+  Corrección: migración `20261015210000_cart_single_active` con índice
+  único parcial `carts_one_active_per_owner ... WHERE status='ACTIVE'`
+  (aplicada solo en pruebas) + revival `ABANDONED→ACTIVE` ante actividad.
+- A3 CSRF: mutaciones con sesión no exigían CSRF (la convención sí).
+  Corrección: `requireCsrfForSession` en mutaciones del carrito; el
+  storefront envía `x-csrf-token` desde la cookie cuando hay sesión.
+- A4 concurrencia: el tope de 50 líneas podía superarse en carrera.
+  Corrección: touch de la fila al inicio de la transacción (serializa por
+  carrito).
+- A2 sincronización: sin defecto (reemplazo solo con servidor vacío o
+  mutaciones por línea; errores releen el servidor; precios siempre del
+  servidor). Se corrigieron 4 bugs de los tests nuevos, no del código.
+
+### Comandos y resultados reales (todo contra `ecommerce_saas_test`)
+
+- Puerta D30 re-verificada (nombres distintos, reservado) antes de migrar
+  y probar. Migración parcial aplicada solo en pruebas (índice verificado
+  con predicado `WHERE status='ACTIVE'`).
+- API: 10 archivos, 106/106 (6 regresiones nuevas: ciclo revive, doble
+  expiración, creación concurrente única, tope 50 concurrente, CSRF
+  403/200, aislamiento entre usuarios). Storefront: 39/39 (incluye CSRF).
+- `typecheck` raíz limpio; `format:check` verde; `build` api/storefront OK.
+- Desarrollo intacto: 1/2/50/1, 8 migraciones, sin tablas de carrito.
+
+## 2026-10-15 (sesión 18) — B5.0 Carrito persistido en servidor (verificado)
+
+### Implementado
+
+- D32 (fusión invitado→usuario misma tienda, idempotente) y D33 (ABANDONED
+  24 h, EXPIRED 30 días, transiciones perezosas) registradas; resuelven los
+  puntos abiertos de D31. B5.0 agregado como prerrequisito de B5.1.
+- Modelos `Cart`/`CartItem` + `CartStatus` (migración
+  `20261015190000_cart_persisted`, generada por diff sin tocar desarrollo;
+  aplicada solo en `ecommerce_saas_test`). `shadowDatabaseUrl` por entorno
+  para futuros diffs.
+- Endpoints públicos por slug: `GET /cart`, `POST /cart/items`,
+  `PUT/DELETE /cart/items/:variantId`, `DELETE /cart`, `POST /cart/sync`,
+  `POST /cart/merge` (sesión + CSRF). Cookie `cart` HttpOnly/Lax/30d, solo
+  hash SHA-256 persistido. Vista canónica reutiliza `validateCart`.
+- `validateCart` ahora devuelve precios con 2 decimales (antes `toString`
+  sin ceros; subtotal ya los tenía). Contrato compatible.
+- Storefront: `CartContext` sincroniza contra la API (credenciales
+  mismas-origen vía proxy), adopta la vista canónica, sube la caché local
+  una sola vez; `localStorage` queda como caché. `POST /cart/validate`
+  intacto. `CartPage` muestra errores también con carrito vacío.
+
+### Comandos y resultados reales
+
+- Puerta D30: efectiva=`ecommerce_saas_test` ≠ desarrollo; sin fallback;
+  helpers destructivos revalidan (incluye limpieza de carritos por FK).
+- Migración: test 8→9 migraciones con `carts`/`cart_items`; desarrollo
+  intacto (1/2/50 tenants-usuarios-productos-tiendas, 8 migraciones).
+- API: 10 archivos, 100/100 (20 nuevos de carrito). Storefront: 38/38.
+- `typecheck` raíz sin errores; `format:check` verde; `build` api y
+  storefront OK.
+
+### Pendientes / riesgos
+
+- Sin scheduler: transiciones D33 perezosas; futura tarea de mantenimiento
+  para limpieza (sin borrado automático).
+- `CART_ABANDONED_AFTER_MINUTES`/`CART_EXPIRED_AFTER_DAYS` y
+  `SHADOW_DATABASE_URL` documentadas en `.env.example`.
+- Siguiente: B5.1 `CheckoutSession` (consume `Cart` sin cambios de diseño).
+
+## 2026-10-15 (sesión 17) — Diseño del carrito server-side (D31, solo docs)
+
+### Documentado
+
+- D31 en `docs/DECISIONS.md`: `Cart`/`CartItem` (modelos nuevos, sin
+  equivalentes en el schema), aislamiento por tienda, identidad por sesión o
+  token anónimo (hash), `localStorage` solo como apoyo de UI, validación
+  server-side con semántica de `validateCart`, sin PII en el carrito;
+  `Customer`/`Address` pospuestos al checkout (Fase 5).
+- Verificado: 31 decisiones sin huecos; D30 (tests) y D31 (carrito) con
+  responsabilidades distintas; sin contradicciones con el roadmap (Fase 4a
+  base, Fase 5 consume `Cart`). Sin migraciones ni cambios funcionales.
+- Prettier conforme en `docs/DECISIONS.md`.
+
+## 2026-10-15 (sesión 16) — Base de pruebas dedicada para la suite API (D30)
+
+### Implementado
+
+- `TEST_DATABASE_URL` con nombre reservado `ecommerce_saas_test`, distinto
+  de desarrollo. `tests/setup.ts` (setupFiles) valida fail-closed y redirige
+  `DATABASE_URL`; helpers destructivos revalidan en cada llamada.
+- CI usa `POSTGRES_DB=ecommerce_saas_test`; `.env.example` y `.env` local
+  actualizados.
+
+### Comandos y resultados reales
+
+- Sin `TEST_DATABASE_URL`: suite aborta fail-closed, 0 tests, sin conexiones.
+- Base `ecommerce_saas_test` creada + `migrate deploy` OK.
+- Suite completa contra pruebas: 9 archivos, 80/80 en verde.
+- Desarrollo intacto antes/después: tenants=1 users=2 products=50 stores=1;
+  pruebas con products=0.
+- `typecheck` api limpio; Prettier conforme en lo modificado.
+
 ## 2026-10-15 (sesión 15) — Carrito con imagen y detalle explicado (verificado)
 
 ### Implementado

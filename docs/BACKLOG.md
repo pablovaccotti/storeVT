@@ -53,10 +53,18 @@
 
 ## Fase 5 — Checkout, pedidos y recupero
 
-- [ ] B5.1 `CheckoutSession` por etapas (contacto, dirección, envío, pago,
-      resumen) con validación server-side y expiración.
+- [x] B5.0 Carrito persistido en servidor (D31/D32/D33), prerrequisito de
+      B5.1: `Cart`/`CartItem` aislados por tienda, identidad por sesión o
+      token anónimo, fusión al login, abandono/vencimiento por inactividad
+      (verificado 2026-10-15: API 100/100, storefront 38/38).
+- [x] B5.1 `CheckoutSession` por etapas (contacto, dirección, envío, pago,
+      resumen) con validación server-side y expiración (verificado
+      2026-10-15: sin pedido ni pago; Customer/Address quedan para B5.2).
 - [ ] B5.2 Pedido pendiente al iniciar el pago; reserva/expiración/liberación
-      de stock; cancelación; `OrderEvent`.
+      de stock; cancelación; `OrderEvent`. (B5.2a verificado 2026-10-15:
+      creación PENDING idempotente desde REVIEW; B5.2b verificado
+      2026-10-15: reserva física atómica + expiración perezosa +
+      cancelación del dueño; falta resto: transiciones de pago/envío.)
 - [ ] B5.3 Carritos abandonados: detección por umbral, enlace seguro de
       recupero con revalidación, idempotencia de conversión.
 - [ ] B5.4 Panel de abandonados: métricas, listado, acciones de recuperación,

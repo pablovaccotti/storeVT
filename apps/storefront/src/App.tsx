@@ -3,7 +3,9 @@ import { CartProvider } from './cart/CartContext.js';
 import { Layout } from './components/Layout.js';
 import { CartPage } from './pages/CartPage.js';
 import { CatalogPage } from './pages/CatalogPage.js';
+import { CheckoutPage } from './pages/CheckoutPage.js';
 import { HomePage } from './pages/HomePage.js';
+import { OrderPage } from './pages/OrderPage.js';
 import { ProductDetailPage } from './pages/ProductDetailPage.js';
 import { EmptyState } from './components/ui.js';
 
@@ -17,6 +19,8 @@ export function App() {
             <Route path="catalogo" element={<CatalogPage />} />
             <Route path="producto/:productSlug" element={<ProductDetailPage />} />
             <Route path="carrito" element={<CartPage />} />
+            <Route path="checkout" element={<CheckoutPage />} />
+            <Route path="pedido/:number" element={<OrderPage />} />
             <Route
               path="*"
               element={<EmptyState title="Página no encontrada" hint="Volvé al inicio." />}

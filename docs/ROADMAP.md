@@ -88,6 +88,8 @@ Criterio: recorrido público con datos reales + E2E 1–4.
 
 ## Fase 5 — Checkout por etapas, pedidos y recupero — `pendiente`
 
+Prerrequisito B5.0: carrito persistido en servidor (D31/D32/D33).
+
 Checkout en 5 pasos con validación server-side y progreso persistente
 (`CheckoutSession` con token seguro asociado a carrito/comprador/pedido):
 

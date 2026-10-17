@@ -21,7 +21,7 @@ function requireStoreSlug(req: Request): string {
   return slug;
 }
 
-async function loadStore(req: Request): Promise<ResolvedStore> {
+export async function loadStore(req: Request): Promise<ResolvedStore> {
   return resolveStore(storefrontDeps(), requireStoreSlug(req));
 }
 

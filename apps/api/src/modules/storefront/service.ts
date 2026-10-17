@@ -194,8 +194,9 @@ export async function validateCart(
       };
     }
     const name = `${variant.product.name} · ${variant.name}`;
-    const price = variant.price.toString();
-    const compareAtPrice = variant.compareAtPrice ? variant.compareAtPrice.toString() : null;
+    // Importes con 2 decimales como el resto del contrato público (D29).
+    const price = variant.price.toFixed(2);
+    const compareAtPrice = variant.compareAtPrice ? variant.compareAtPrice.toFixed(2) : null;
     const image = cartImageOf(variant);
     if (variant.product.status !== 'PUBLISHED' || !variant.isActive) {
       return {
