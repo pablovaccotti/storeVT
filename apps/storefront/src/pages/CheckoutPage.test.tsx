@@ -30,15 +30,29 @@ const item = {
 };
 
 function checkoutView(step: string, contact: Record<string, unknown> | null = null) {
+  const reviewed = step === 'REVIEW';
   return {
     session: {
       status: 'ACTIVE',
       currentStep: step,
       contact,
       address: null,
-      shippingMethod: null,
-      paymentMethod: null,
+      shippingMethod: reviewed ? 'local_delivery' : null,
+      paymentMethod: reviewed ? 'cash' : null,
       expiresAt: new Date(Date.now() + 3600000).toISOString(),
+      review: reviewed
+        ? {
+            subtotal: '89000.00',
+            shippingTotal: '5000.00',
+            shippingMethod: 'local_delivery',
+            total: '94000.00',
+          }
+        : {
+            subtotal: null,
+            shippingTotal: null,
+            shippingMethod: null,
+            total: null,
+          },
     },
     cart: {
       cart: { status: 'ACTIVE', currency: 'ARS', lastActivityAt: new Date().toISOString() },
@@ -167,5 +181,80 @@ describe('CheckoutPage', () => {
     await user.click(await screen.findByRole('button', { name: 'Confirmar compra' }));
     expect(await screen.findByText(/precios cambiaron desde tu revisión/)).toBeInTheDocument();
     expect(screen.getByText('Tetera · Negra × 1')).toBeInTheDocument();
+  });
+
+  it('muestra los totales revisados y no confirma sin tarifa de envío', async () => {
+    vi.mocked(api.startCheckout).mockResolvedValue({
+      ...checkoutView('REVIEW'),
+      session: {
+        ...checkoutView('REVIEW').session,
+        review: {
+          subtotal: '89000.00',
+          shippingTotal: null,
+          shippingMethod: 'local_delivery',
+          total: null,
+        },
+      },
+    });
+    renderPage();
+    expect(await screen.findByLabelText('Totales revisados')).toBeInTheDocument();
+    expect(screen.getAllByText(/A confirmar/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('button', { name: 'Confirmar compra' })).toBeDisabled();
+  });
+
+  it('bloquea la confirmación ante SHIPPING_CHANGED hasta verificar el resumen', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('REVIEW'));
+    vi.mocked(api.advanceCheckout).mockResolvedValue(checkoutView('REVIEW'));
+    vi.mocked(api.createOrder)
+      .mockRejectedValueOnce(new ApiError(422, 'SHIPPING_CHANGED', 'Cambió el envío'))
+      .mockResolvedValueOnce({
+        order: { number: 9 },
+      } as unknown as Awaited<ReturnType<typeof api.createOrder>>);
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Confirmar compra' }));
+    expect(await screen.findByText(/tarifa o el método de envío cambió/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar compra' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Verificar resumen' }));
+    await vi.waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Confirmar compra' })).toBeEnabled();
+    });
+    await user.click(screen.getByRole('button', { name: 'Confirmar compra' }));
+    expect(api.createOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it('un fallo al reverificar no desbloquea la confirmación', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('REVIEW'));
+    vi.mocked(api.createOrder).mockRejectedValue(
+      new ApiError(422, 'SHIPPING_CHANGED', 'Cambió el envío'),
+    );
+    vi.mocked(api.advanceCheckout).mockRejectedValue(
+      new ApiError(422, 'CART_CHANGED', 'Cambió el carrito'),
+    );
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Confirmar compra' }));
+    expect(await screen.findByText(/tarifa o el método de envío cambió/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar compra' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Verificar resumen' }));
+    expect(await screen.findByText(/precios cambiaron desde tu revisión/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar compra' })).toBeDisabled();
+  });
+
+  it('no permite confirmar si el envío no está disponible', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('REVIEW'));
+    vi.mocked(api.createOrder).mockRejectedValue(
+      new ApiError(503, 'SHIPPING_UNAVAILABLE', 'Sin tarifa'),
+    );
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Confirmar compra' }));
+    expect(await screen.findByText(/No hay una tarifa de envío confirmada/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar compra' })).toBeDisabled();
   });
 });
