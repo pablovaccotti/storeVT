@@ -17,6 +17,8 @@ export type CheckoutRow = {
   shippingMethod: string | null;
   paymentMethod: string | null;
   reviewSubtotal: { toString(): string } | null;
+  reviewShippingTotal: { toString(): string } | null;
+  reviewShippingMethod: string | null;
   expiresAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -29,6 +31,12 @@ export interface CheckoutCreateInput {
   ownerKey: string;
   tokenHash: string;
   expiresAt: Date;
+}
+
+export interface CheckoutReviewInput {
+  subtotal: string;
+  shippingTotal: string;
+  shippingMethod: string;
 }
 
 const checkoutSelect = {
@@ -45,6 +53,8 @@ const checkoutSelect = {
   shippingMethod: true,
   paymentMethod: true,
   reviewSubtotal: true,
+  reviewShippingTotal: true,
+  reviewShippingMethod: true,
   expiresAt: true,
   createdAt: true,
   updatedAt: true,
@@ -86,10 +96,14 @@ export function createCheckoutRepository(db: PrismaClient) {
     setStatus(id: string, status: CheckoutStatus): Promise<CheckoutRow> {
       return db.checkoutSession.update({ where: { id }, data: { status }, select: checkoutSelect });
     },
-    setReviewSubtotal(id: string, subtotal: string): Promise<CheckoutRow> {
+    setReview(id: string, input: CheckoutReviewInput): Promise<CheckoutRow> {
       return db.checkoutSession.update({
         where: { id },
-        data: { reviewSubtotal: subtotal },
+        data: {
+          reviewSubtotal: input.subtotal,
+          reviewShippingTotal: input.shippingTotal,
+          reviewShippingMethod: input.shippingMethod,
+        },
         select: checkoutSelect,
       });
     },

@@ -7,6 +7,7 @@ import { createCheckoutRepository, type CheckoutRepository } from './checkout-re
 import { createOrderRepository, type OrderRepository, type OrderRow } from './order-repository.js';
 import { cartDeps, type CartDeps, type CartOwner } from './cart-service.js';
 import { storefrontDeps, type ResolvedStore, type StorefrontDeps } from './service.js';
+import { getShippingTotal } from './shipping-config.service.js';
 
 export interface OrderDeps extends StorefrontDeps, CartDeps {
   checkout: CheckoutRepository;
@@ -70,6 +71,46 @@ export interface ReservationView {
 }
 
 const moneyOf = (amount: { toFixed(digits: number): string }): string => amount.toFixed(2);
+
+function centsOf(amount: { toString(): string }): number {
+  return Math.round(Number(amount.toString()) * 100);
+}
+
+// La tarifa revisada es obligatoria: si falta (sesión anterior a B5.2c) o no
+// coincide con la vigente, el comprador debe volver a confirmar REVIEW. Los
+// importes se comparan en centavos para no depender de floats binarios.
+export function assertShippingReviewMatches(
+  session: {
+    reviewShippingMethod: string | null;
+    reviewShippingTotal: { toString(): string } | null;
+  },
+  currentMethod: string,
+  currentTotal: number,
+): void {
+  if (session.reviewShippingMethod === null || session.reviewShippingTotal === null) {
+    throw new AppError(
+      422,
+      'SHIPPING_CHANGED',
+      'Volvé a revisar la compra: falta la tarifa de envío confirmada',
+    );
+  }
+  if (session.reviewShippingMethod !== currentMethod) {
+    throw new AppError(
+      422,
+      'SHIPPING_CHANGED',
+      `El método de envío cambió de ${session.reviewShippingMethod} a ${currentMethod}: confirmá el nuevo importe en REVIEW`,
+    );
+  }
+  const reviewedCents = centsOf(session.reviewShippingTotal);
+  const currentCents = Math.round(currentTotal * 100);
+  if (reviewedCents !== currentCents) {
+    throw new AppError(
+      422,
+      'SHIPPING_CHANGED',
+      `La tarifa de envío cambió de $${(reviewedCents / 100).toFixed(2)} a $${(currentCents / 100).toFixed(2)}: confirmá el nuevo importe en REVIEW`,
+    );
+  }
+}
 
 export async function toOrderView(
   deps: OrderDeps,
@@ -287,13 +328,26 @@ export async function createOrder(
           `El total cambió de ${expected} a ${current}: revisá la compra`,
         );
       }
+      const shippingMethod = session.shippingMethod;
+      if (!shippingMethod) {
+        throw new AppError(
+          422,
+          'CHECKOUT_INCOMPLETE',
+          'El método de envío es obligatorio: confirmá la selección en REVIEW',
+        );
+      }
+      const shippingTotal = await getShippingTotal(store.id, shippingMethod);
+      assertShippingReviewMatches(session, shippingMethod, shippingTotal);
+      const shippingCents = Math.round(shippingTotal * 100);
+      const totalCents = subtotalCents + shippingCents;
+
       // Numeración secuencial por tenant, atómica en la transacción.
       const tenant = await tx.tenant.update({
         where: { id: store.tenantId },
         data: { orderSequence: { increment: 1 } },
         select: { orderSequence: true },
       });
-      const subtotal = subtotalCents / 100;
+
       const created = await tx.order.create({
         data: {
           tenantId: store.tenantId,
@@ -304,9 +358,9 @@ export async function createOrder(
           ownerUserId: owner.kind === 'user' ? owner.userId : null,
           number: tenant.orderSequence,
           currency: cartRow.currency,
-          subtotal,
-          shippingTotal: 0,
-          total: subtotal,
+          subtotal: (subtotalCents / 100).toFixed(2),
+          shippingTotal: (shippingCents / 100).toFixed(2),
+          total: (totalCents / 100).toFixed(2),
           contactJson: (session.contactJson ?? undefined) as Prisma.InputJsonValue | undefined,
           addressJson: (session.addressJson ?? undefined) as Prisma.InputJsonValue | undefined,
           shippingMethod: session.shippingMethod,

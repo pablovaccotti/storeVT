@@ -22,6 +22,7 @@ import {
   type CartView,
 } from './cart-service.js';
 import { storefrontDeps, type ResolvedStore, type StorefrontDeps } from './service.js';
+import { getShippingTotal } from './shipping-config.service.js';
 
 export const CHECKOUT_STEPS: CheckoutStep[] = [
   'CONTACT',
@@ -61,11 +62,33 @@ export interface CheckoutView {
     shippingMethod: string | null;
     paymentMethod: string | null;
     expiresAt: string;
+    // Importes confirmados en REVIEW. Nullable: antes de REVIEW no hay
+    // cotización confirmada y las sesiones antiguas no tienen baseline.
+    review: {
+      subtotal: string | null;
+      shippingTotal: string | null;
+      shippingMethod: string | null;
+      total: string | null;
+    };
   };
   cart: CartView;
 }
 
-function toCheckoutView(session: CheckoutRow, cart: CartView): CheckoutView {
+function centsOf(amount: { toString(): string }): number {
+  return Math.round(Number(amount.toString()) * 100);
+}
+
+export function toCheckoutView(session: CheckoutRow, cart: CartView): CheckoutView {
+  const subtotalCents = session.reviewSubtotal === null ? null : centsOf(session.reviewSubtotal);
+  const shippingCents =
+    session.reviewShippingTotal === null ? null : centsOf(session.reviewShippingTotal);
+  const reviewSubtotal = subtotalCents === null ? null : (subtotalCents / 100).toFixed(2);
+  const reviewShippingTotal = shippingCents === null ? null : (shippingCents / 100).toFixed(2);
+  const reviewTotal =
+    subtotalCents !== null && shippingCents !== null
+      ? ((subtotalCents + shippingCents) / 100).toFixed(2)
+      : null;
+
   return {
     session: {
       status: session.status,
@@ -75,6 +98,12 @@ function toCheckoutView(session: CheckoutRow, cart: CartView): CheckoutView {
       shippingMethod: session.shippingMethod,
       paymentMethod: session.paymentMethod,
       expiresAt: session.expiresAt.toISOString(),
+      review: {
+        subtotal: reviewSubtotal,
+        shippingTotal: reviewShippingTotal,
+        shippingMethod: session.reviewShippingMethod,
+        total: reviewTotal,
+      },
     },
     cart,
   };
@@ -274,9 +303,21 @@ export async function advanceCheckout(
   const cart = await toCartView(deps, store, cartRow);
   requireUsableCartView(cart);
   if (input.step === 'REVIEW') {
-    // Baseline del total revisado (B5.2a): si los precios cambian después,
-    // la creación del pedido se bloquea hasta una nueva revisión.
-    const reviewed = await deps.checkout.setReviewSubtotal(full.id, cart.subtotal);
+    const shippingMethod = full.shippingMethod;
+    if (!shippingMethod) {
+      // REVIEW no puede alcanzarse sin SHIPPING, pero no se persiste una
+      // tarifa cero inventada si el estado persistido está incompleto.
+      throw new AppError(422, 'INCOMPLETE_STEP', 'Falta el método de envío');
+    }
+    // Baseline del total revisado (B5.2a/B5.2c): si los precios o la tarifa
+    // de envío cambian después, la creación del pedido se bloquea hasta una
+    // nueva revisión. La tarifa se calcula siempre en el servidor.
+    const shippingTotal = await getShippingTotal(store.id, shippingMethod);
+    const reviewed = await deps.checkout.setReview(full.id, {
+      subtotal: cart.subtotal,
+      shippingTotal: shippingTotal.toFixed(2),
+      shippingMethod,
+    });
     return toCheckoutView(reviewed, cart);
   }
   return toCheckoutView(full, cart);

@@ -4,8 +4,18 @@ import type { CartAddInput, CartSyncInput, CartUpdateInput } from '@tienda-saas/
 import { getEnv } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
 import { requireDb } from '../../lib/prisma.js';
-import { hashToken, newSessionToken } from '../identity/tokens.js';
-import { createCartRepository, type CartRepository, type CartRow } from './cart-repository.js';
+import {
+  hashToken,
+  newSessionToken,
+  newAbandonToken,
+  hashAbandonToken,
+} from '../identity/tokens.js';
+import {
+  cartSelect,
+  createCartRepository,
+  type CartRepository,
+  type CartRow,
+} from './cart-repository.js';
 import {
   storefrontDeps,
   validateCart,
@@ -64,8 +74,164 @@ export function effectiveStatus(
   return cart.status;
 }
 
+// Asegura que el estado efectivo del carrito esté persistido en la base de
+// datos: ABANDONED tras el umbral de abandono y EXPIRED tras el de vencimiento.
+// Solo escribe si el estado cambió. Está pensada para ser llamada por una tarea
+// programada o en puntos de entrada de la API, no como efecto secundario.
+export async function ensureAbandonedStatus(
+  deps: CartDeps,
+  cartId: string,
+  now: Date = new Date(),
+): Promise<CartStatus | 'NONE'> {
+  const cartRow = await deps.cart.findById(cartId);
+  if (!cartRow) {
+    return 'NONE';
+  }
+  const effective = effectiveStatus(
+    { status: cartRow.status, lastActivityAt: cartRow.lastActivityAt },
+    now,
+  );
+  if (effective !== cartRow.status) {
+    // Persiste también el vencimiento (EXPIRED), no solo ABANDONED.
+    await deps.cart.setStatus(cartId, effective, now);
+  }
+  return effective;
+}
+
 function isUniqueConflict(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
+}
+
+function isForeignKeyViolation(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003';
+}
+
+const ABANDON_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+// Estado del carrito después de intentar la recuperación.
+// 'SUCCESS' -> recuperación exitosa, carrito reactivado a ACTIVE.
+// 'EXPIRED' -> token vencido, no se consume ni se reactiva.
+// 'USED' -> token ya consumido anteriormente.
+// 'INVALID' -> token inválido, ajeno o carrito no recuperable.
+export type AbandonRecoveryResult =
+  | { result: 'SUCCESS'; cart: CartRow }
+  | { result: 'EXPIRED'; reason: string }
+  | { result: 'USED'; reason: string }
+  | { result: 'INVALID'; reason: string };
+
+// Genera un token de recuperación y persiste solo su hash. Valida primero que
+// el carrito exista en el tenant indicado: la FK no garantiza esa coherencia
+// porque cartId y tenantId son referencias independientes.
+export async function generateAbandonToken(
+  deps: CartDeps,
+  cartId: string,
+  tenantId: string,
+): Promise<string> {
+  const cart = await deps.cart.findByIdForTenant(tenantId, cartId);
+  if (!cart) {
+    throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
+  }
+
+  const db = requireDb();
+  const token = newAbandonToken();
+  const tokenHash = hashAbandonToken(token);
+  try {
+    await db.abandonToken.create({
+      data: {
+        tokenHash,
+        cartId,
+        tenantId,
+        expiresAt: new Date(Date.now() + ABANDON_TOKEN_TTL_MS),
+        used: false,
+      },
+    });
+  } catch (err) {
+    // El carrito o el tenant puedieron eliminarse entre la lectura y el
+    // INSERT. La FK lo detecta; se traduce a 404 en vez de exponer un 500.
+    if (isForeignKeyViolation(err)) {
+      throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
+    }
+    throw err;
+  }
+  return token;
+}
+
+// Valida y consume un token de recuperación. El consumo y la reactivación son
+// atómicos; toda actualización del carrito queda acotada por tenantId y solo
+// se permite revivir un carrito ACTIVE/ABANDONED (EXPIRED y CONVERTED no se
+// reactivan). El token se marca usado con una guarda para tolerar carreras.
+export async function validateAndConsumeAbandonToken(
+  deps: CartDeps,
+  tokenHash: string,
+  cartId: string,
+  tenantId: string,
+): Promise<AbandonRecoveryResult> {
+  const existingCart = await deps.cart.findByIdForTenant(tenantId, cartId);
+  if (!existingCart) {
+    return { result: 'INVALID', reason: 'Carrito no encontrado' };
+  }
+
+  const db = requireDb();
+  const now = new Date();
+  let abandonResult: AbandonRecoveryResult | null = null;
+
+  await db.$transaction(async (tx) => {
+    const token = await tx.abandonToken.findUnique({
+      where: { tokenHash },
+      select: { id: true, cartId: true, tenantId: true, used: true, expiresAt: true },
+    });
+    if (!token || token.cartId !== cartId || token.tenantId !== tenantId) {
+      abandonResult = { result: 'INVALID', reason: 'Token inválido' };
+      return;
+    }
+    if (token.used) {
+      abandonResult = { result: 'USED', reason: 'Token ya consumido' };
+      return;
+    }
+    if (token.expiresAt.getTime() <= now.getTime()) {
+      abandonResult = { result: 'EXPIRED', reason: 'Token vencido' };
+      return;
+    }
+
+    const claimed = await tx.abandonToken.updateMany({
+      where: { id: token.id, used: false, expiresAt: { gt: now } },
+      data: { used: true },
+    });
+    if (claimed.count === 0) {
+      abandonResult = { result: 'INVALID', reason: 'Token inválido, vencido o ya consumido' };
+      return;
+    }
+
+    const updated = await tx.cart.updateMany({
+      where: {
+        id: cartId,
+        tenantId,
+        status: { in: ['ACTIVE', 'ABANDONED'] },
+      },
+      data: { status: 'ACTIVE', lastActivityAt: now },
+    });
+    if (updated.count === 0) {
+      await tx.abandonToken.updateMany({ where: { id: token.id }, data: { used: false } });
+      abandonResult = { result: 'INVALID', reason: 'El carrito no se puede recuperar' };
+      return;
+    }
+
+    const cartRow = await tx.cart.findFirst({
+      where: { id: cartId, tenantId },
+      select: cartSelect,
+    });
+    if (!cartRow) {
+      await tx.abandonToken.updateMany({ where: { id: token.id }, data: { used: false } });
+      abandonResult = { result: 'INVALID', reason: 'Carrito no encontrado' };
+      return;
+    }
+    abandonResult = { result: 'SUCCESS', cart: cartRow };
+  });
+
+  if (!abandonResult) {
+    throw new AppError(500, 'ABANDON_TOKEN_ERROR', 'No se pudo validar el token');
+  }
+  return abandonResult;
 }
 
 export interface CartViewItem {

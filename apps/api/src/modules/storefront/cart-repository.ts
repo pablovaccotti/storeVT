@@ -26,7 +26,7 @@ export interface CartCreateInput {
   currency: string;
 }
 
-const cartSelect = {
+export const cartSelect = {
   id: true,
   tenantId: true,
   storeId: true,
@@ -53,6 +53,9 @@ export function createCartRepository(db: PrismaClient) {
     },
     findById(id: string): Promise<CartRow | null> {
       return db.cart.findUnique({ where: { id }, select: cartSelect });
+    },
+    findByIdForTenant(tenantId: string, id: string): Promise<CartRow | null> {
+      return db.cart.findFirst({ where: { id, tenantId }, select: cartSelect });
     },
     create(input: CartCreateInput): Promise<CartRow> {
       return db.cart.create({
