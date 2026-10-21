@@ -28,6 +28,17 @@ const PAYMENT_OPTIONS = [
   { value: 'transfer', label: 'Transferencia' },
 ];
 
+function shippingLabel(method: string | null): string {
+  return SHIPPING_OPTIONS.find((option) => option.value === method)?.label ?? 'Sin método';
+}
+
+function blocksShippingConfirmation(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.code === 'SHIPPING_CHANGED' || err.code === 'SHIPPING_UNAVAILABLE')
+  );
+}
+
 function errorMessage(err: unknown): string {
   if (err instanceof ApiError && err.code === 'CART_EMPTY') {
     return 'Tu carrito está vacío: agregá productos antes de comprar.';
@@ -47,6 +58,15 @@ function errorMessage(err: unknown): string {
   if (err instanceof ApiError && err.code === 'CHECKOUT_EXPIRED') {
     return 'La compra expiró: volvé a empezarla.';
   }
+  if (err instanceof ApiError && err.code === 'SHIPPING_CHANGED') {
+    return 'La tarifa o el método de envío cambió: verificá el resumen antes de confirmar.';
+  }
+  if (err instanceof ApiError && err.code === 'SHIPPING_UNAVAILABLE') {
+    return 'No hay una tarifa de envío confirmada para esta tienda: no se puede confirmar la compra.';
+  }
+  if (err instanceof ApiError && err.code === 'SHIPPING_METHOD_INVALID') {
+    return 'El método de envío no es válido: elegí uno disponible.';
+  }
   if (err instanceof ApiError && err.code === 'ORDER_NOT_CANCELLABLE') {
     return 'Este pedido ya no se puede cancelar.';
   }
@@ -59,6 +79,7 @@ export function CheckoutPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [shippingNeedsReview, setShippingNeedsReview] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
 
@@ -119,8 +140,16 @@ export function CheckoutPage() {
       const updated = await advanceCheckout(STORE_SLUG, step, data);
       setView(updated);
       setError(null);
+      if (step === 'REVIEW') {
+        setShippingNeedsReview(false);
+      }
     } catch (err) {
       setError(errorMessage(err));
+      // Solo un REVIEW exitoso renueva el baseline; un fallo no debe
+      // desbloquear la confirmación si el envío seguía pendiente.
+      if (step === 'REVIEW' && blocksShippingConfirmation(err)) {
+        setShippingNeedsReview(true);
+      }
       // Relee la sesión para reflejar el estado canónico del servidor.
       try {
         setView(await getCheckout(STORE_SLUG));
@@ -136,7 +165,7 @@ export function CheckoutPage() {
   // (reintento seguro ante timeout: devuelve el pedido existente). No se
   // crea otra sesión ni se limpia el carrito antes de la confirmación.
   const confirmOrder = async () => {
-    if (confirming) {
+    if (confirming || shippingNeedsReview || view?.session.review.total == null) {
       return;
     }
     setConfirming(true);
@@ -146,6 +175,9 @@ export function CheckoutPage() {
       navigate(`/pedido/${created.order.number}`);
     } catch (err) {
       setError(errorMessage(err));
+      if (blocksShippingConfirmation(err)) {
+        setShippingNeedsReview(true);
+      }
       try {
         setView(await getCheckout(STORE_SLUG));
       } catch {
@@ -234,20 +266,60 @@ export function CheckoutPage() {
                   <span className="ml-2 text-amber-300">({item.reason})</span>
                 )}
               </span>
-              <span>
-                {item.price
-                  ? formatARS(String(Number(item.price) * item.quantity), cart.currency)
-                  : '—'}
+              <span className="text-right">
+                {item.price ? formatARS(item.price, cart.currency) : '—'}
+                <span className="block text-xs text-slate-400">c/u</span>
               </span>
             </li>
           ))}
         </ul>
-        <p className="mt-3 text-right text-2xl font-extrabold text-[var(--sv-cyan)]">
+        <p className="mt-3 text-right text-xs uppercase tracking-wide text-slate-400">
+          Subtotal de productos
+        </p>
+        <p className="mt-1 text-right text-2xl font-extrabold text-[var(--sv-cyan)]">
           {formatARS(cart.subtotal, cart.currency)}
         </p>
         <p className="mt-1 text-right text-xs text-[var(--sv-fog)]">
           Calculado en el servidor con precios vigentes.
         </p>
+        {session.currentStep === 'REVIEW' && (
+          <dl
+            aria-label="Totales revisados"
+            className="mt-4 space-y-2 border-t border-white/10 pt-3 text-sm"
+          >
+            <div className="flex justify-between gap-3">
+              <dt className="text-slate-300">Subtotal revisado</dt>
+              <dd>
+                {session.review.subtotal === null
+                  ? '—'
+                  : formatARS(session.review.subtotal, cart.currency)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-slate-300">
+                Envío ({shippingLabel(session.review.shippingMethod)})
+              </dt>
+              <dd>
+                {session.review.shippingTotal === null
+                  ? 'A confirmar'
+                  : formatARS(session.review.shippingTotal, cart.currency)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-3 text-base font-bold">
+              <dt>Total</dt>
+              <dd>
+                {session.review.total === null
+                  ? 'A confirmar'
+                  : formatARS(session.review.total, cart.currency)}
+              </dd>
+            </div>
+          </dl>
+        )}
+        {session.currentStep === 'REVIEW' && session.review.total === null && (
+          <p role="status" className="mt-3 text-xs text-amber-300">
+            La tarifa de envío todavía no está confirmada. Verificá el resumen para obtenerla.
+          </p>
+        )}
       </section>
 
       {session.currentStep === 'CONTACT' && (
@@ -397,6 +469,11 @@ export function CheckoutPage() {
             Revisá tu compra: al confirmar se crea el pedido pendiente de pago. Todavía no se
             confirmó ninguna compra ni se realizó ningún pago.
           </p>
+          {shippingNeedsReview && (
+            <p role="status" className="text-sm text-amber-300">
+              La tarifa de envío cambió. Verificá el resumen nuevamente para poder confirmar.
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
@@ -405,7 +482,12 @@ export function CheckoutPage() {
             >
               {saving ? 'Verificando…' : 'Verificar resumen'}
             </Button>
-            <Button disabled={saving || confirming} onClick={() => void confirmOrder()}>
+            <Button
+              disabled={
+                saving || confirming || shippingNeedsReview || session.review.total === null
+              }
+              onClick={() => void confirmOrder()}
+            >
               {confirming ? 'Confirmando…' : 'Confirmar compra'}
             </Button>
           </div>

@@ -128,8 +128,7 @@ export function CartPage() {
                         )}
                         {info?.ok && (
                           <p className="text-sm text-[var(--sv-ink-inverse)]">
-                            {formatARS(info.price ?? '0')} c/u · Subtotal{' '}
-                            {formatARS(String(Number(info.price ?? '0') * line.quantity))}
+                            {formatARS(info.price ?? '0')} c/u · Subtotal calculado en el servidor
                           </p>
                         )}
                       </div>

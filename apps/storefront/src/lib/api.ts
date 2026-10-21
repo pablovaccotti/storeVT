@@ -270,6 +270,13 @@ export const syncServerCart = (
   });
 
 // Checkout (B5.1): prepara la compra desde el carrito. Sin pedido ni pago.
+export interface CheckoutReviewInfo {
+  subtotal: string | null;
+  shippingTotal: string | null;
+  shippingMethod: string | null;
+  total: string | null;
+}
+
 export interface CheckoutSessionInfo {
   status: string;
   currentStep: string;
@@ -278,6 +285,7 @@ export interface CheckoutSessionInfo {
   shippingMethod: string | null;
   paymentMethod: string | null;
   expiresAt: string;
+  review: CheckoutReviewInfo;
 }
 
 export interface CheckoutView {
