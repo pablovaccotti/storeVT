@@ -1,5 +1,428 @@
 # Bitácora de progreso
 
+## 2026-10-21 (sesión 32) — Actualización integral de documentación
+
+### Ejecutado
+
+- Reescrito `README.md` como puerta de entrada: estado 2026-10-21, alcance,
+  arquitectura, instalación, variables, base/migraciones (8 aplicadas/7
+  pendientes), pruebas, limitaciones, próximos pasos e índice documental.
+- Sincronizados `docs/ROADMAP.md` (Fase 3 verificada, Fase 4 duplicada
+  eliminada, estados B5.2c/B5.3/B5.4), `docs/BACKLOG.md` (B5.2/B5.3/B5.4,
+  B7.2, deuda de dependencias) y `docs/DECISIONS.md` (notas de estado en
+  D15/D16/D19/D20/D21/D29/D31/D34/D35; se conservaron las decisiones
+  históricas).
+- Reescrito `docs/ARCHITECTURE.md` con la implementación real (módulos,
+  aplicaciones, modelo con 14 tablas actuales y 9 pendientes, flujos de
+  carrito/checkout/pedido/reserva, límites y desviaciones del diseño original).
+- Actualizado `docs/SECURITY.md` con carrito, checkout, pedidos, reservas,
+  abandono y pendientes de pago/RLS/backups; ajustados los README de
+  `apps/storefront`, `apps/admin` y `apps/platform-admin`.
+- Anotada la sesión 29 para indicar que la restauración del backup sí se
+  verificó en la sesión 30; actualizado el estado de Git del runbook para que
+  no dependa de un conteo fijo de archivos.
+- No se modificó código funcional, schema, `.env`, backups ni datos. No se
+  ejecutaron migraciones, seeds, restauraciones ni SQL de escritura. No se
+  hizo `git add`, commit ni push.
+
+### Validaciones ejecutadas
+
+- `npm run typecheck`: OK en los 5 workspaces.
+- `npx prisma validate`: schema válido.
+- Tests API focalizados (`abandon-token`, `checkout-view`, `shipping-changed`,
+  `shipping-config`): 4 archivos, **30/30** pruebas con mocks.
+- `npm run test -w apps/storefront`: 9 archivos, **58/58** pruebas; se
+  mantienen advertencias `act(...)` en `HeroCarousel`.
+- `npx prettier --check` sobre los 11 documentos modificados: OK.
+- Verificación propia de enlaces relativos en los documentos modificados: OK.
+- No se ejecutó la suite de integración de API ni E2E de navegador; no se
+  migró `ecommerce_saas_test`.
+
+### Bloqueantes y pendientes
+
+- El código, los tests y la migración nueva siguen sin versionar/commitear.
+- `ecommerce_saas_dev` sigue con 8 migraciones aplicadas y 7 pendientes; la
+  migración `20261021120000_shipping_abandon_review` continúa sin seguimiento.
+- Sin tarifas reales en `store_shipping_configs`, el checkout de producción no
+  puede confirmarse.
+- No hay pagos reales, endpoints/scheduler de recupero, panel de abandonados,
+  E2E de navegador ni copia externa de backups.
+
+### Próxima tarea concreta
+
+Revisar esta documentación y decidir el versionado del código y la migración;
+autorizar la ventana de migración con el runbook y, después, migrar
+`ecommerce_saas_test` para volver a ejecutar la suite de integración.
+
+## 2026-10-21 (sesión 31) — Cierre de preparación previo a migrar
+
+### Ejecutado
+
+- Auditoría de solo lectura del estado previo: 14 tablas, 8 migraciones
+  aplicadas y 7 pendientes, 0 fallidas. Se confirmaron los hashes de las 8
+  aplicadas y de las 7 pendientes contra el runbook.
+- Se corrigieron las referencias que afirmaban 0 movimientos de inventario:
+  la base actual y el informe de restauración registran **50** movimientos
+  `INBOUND` (sesión 28 en esta bitácora y secciones 1, 4 y 7 del runbook).
+- Backup: hash, 14 conteos y 8 migraciones coinciden con el informe de
+  restauración. Las marcas de tiempo máximas de las tablas mutables son del
+  `2026-10-17 22:21:13.293` o anteriores, previas al backup
+  (`2026-10-21 13:19:34 UTC`). No se detectaron escrituras posteriores; no se
+  generó un backup nuevo ni se restauró.
+- Se documentó la vigencia del backup y las verificaciones posteriores en el
+  runbook: 23 tablas, 15/15 migraciones y 0 pendientes, 9 tablas nuevas,
+  enums/índices/FKs/checks, stock, tienda/productos, ausencia de filas de
+  configuración de envío y estado de `ecommerce_saas_test` sin conectarse.
+- Código dependiente de la migración nueva: `storeShippingConfig`,
+  `reviewShipping*`, `abandonToken` y los tipos de reserva coinciden con el
+  schema y el SQL. No se modificó código. Se detectaron comentarios residuales
+  que aún dicen “sin reserva de stock” en `order-service.ts`, `order-controller.ts`,
+  `routes.ts` y `schema.prisma`; son documentación obsoleta, no un fallo de
+  ejecución, y no se tocaron por la restricción de esta tarea.
+- Clasificación de archivos: A (código/migración: módulos storefront,
+  `prisma/schema.prisma`, `prisma.config.ts`, migración nueva), B (tests y docs
+  funcionales), C (backup e informes operativos), D (artefactos previos:
+  `.bak`, `test-vitest-import.ts`, scripts sueltos y `{`). No se agregó nada a
+  Git, no se hizo commit ni push.
+- No se ejecutaron migraciones, `db push`, seeds, backfills, restauraciones ni
+  SQL de escritura. `ecommerce_saas_dev` y `ecommerce_saas_test` quedaron
+  intactas.
+
+### Validaciones ejecutadas
+
+- `npm run typecheck`: OK en los 5 workspaces.
+- Tests API targeted (`abandon-token`, `checkout-view`, `shipping-changed`,
+  `shipping-config`): 4 archivos, **30/30** pruebas; usan mocks y no abren
+  conexiones de escritura.
+- `npm run test -w apps/storefront`: 9 archivos, **58/58** pruebas; solo
+  advertencias de `act(...)` en `HeroCarousel`, sin fallos.
+- `npx prisma validate`: schema válido.
+- Queries 5.0/5.12/5.13 del runbook probadas en solo lectura: 23 esperadas/14
+  presentes/9 faltantes; `1 | 50 | 58 | 0`; ambas bases existentes.
+- `npx prettier --check docs/PROGRESS.md docs/DB_MIGRATIONS_RUNBOOK.md`: OK.
+- No se ejecutó la suite de integración de API ni E2E; no se migró ni modificó
+  `ecommerce_saas_test`.
+
+### Bloqueantes y pendientes
+
+- Migración nueva y código dependiente siguen sin versionar/commitear; requiere
+  decisión y autorización antes de la ventana.
+- Backup local sin copia externa; si se detectan cambios antes de migrar,
+  repetirlo con autorización.
+- Sin `SHADOW_DATABASE_URL`: no se ejecutó `migrate diff`.
+- Sin filas en `store_shipping_configs`; el checkout de producción responde
+  `503` hasta configurar tarifas reales.
+- La suite de integración sigue pendiente y `ecommerce_saas_test` no fue
+  migrada.
+
+### Próxima tarea concreta
+
+Revisar y aprobar el estado de Git de la migración y del código; autorizar la
+ventana, repetir el preflight, aplicar las 7 migraciones con
+`npx prisma migrate deploy` y ejecutar las consultas de la sección 5 del
+runbook. No combinar con seeds, tarifas ni cambios de código.
+
+## 2026-10-21 (sesión 30) — Restauración aislada del backup verificada
+
+### Ejecutado
+
+- Prechecks: archivo exacto, `52628` bytes, SHA-256
+  `7db434fc67555522ce43d873ba2e96741fd35aa9c787ea3e358565d92941839d`
+  coincidente, `pg_restore -l` legible, contenedor healthy y PostgreSQL
+  16.15.
+- Base temporal única `storevt_restore_verify_20261021_102719`, creada desde
+  `template0` en UTF8. Se confirmó que no existía y que no era
+  `ecommerce_saas_dev` ni `ecommerce_saas_test`.
+- Restauración con `pg_restore --exit-on-error --single-transaction
+--no-owner --no-privileges`: código de salida **0**, sin errores.
+- Verificación: 14/14 tablas, `_prisma_migrations` 8/8 exitosas, 1 tenant,
+  1 store, 2 usuarios, 50 productos, 58 variantes y 0 stock negativo. Los
+  conteos de las 14 tablas coinciden con `ecommerce_saas_dev`.
+- Limpieza: `dropdb` sobre el nombre exacto
+  `storevt_restore_verify_20261021_102719`; la base temporal ya no existe.
+- `ecommerce_saas_dev` conserva 14 tablas, 8 migraciones y los mismos
+  conteos; `ecommerce_saas_test` sigue existiendo. El hash del backup no
+  cambió.
+- Informe completo: `docs/DB_RESTORE_TEST_20261021_102719.md`.
+
+### Estado posterior
+
+- Restauración del backup **probada**; no se aplicaron migraciones.
+- No se escribió en `ecommerce_saas_dev` ni en `ecommerce_saas_test`; solo se
+  creó y eliminó la base temporal autorizada.
+- No se hicieron commits, push ni deploy.
+
+### Limitaciones
+
+- No se ejecutaron tests de integración ni E2E.
+- `ecommerce_saas_test` no fue migrada ni inspeccionada.
+- El backup sigue en el mismo host y sin copia externa verificada.
+- Un primer bucle de conteo por tabla falló por comillas de PowerShell; fue
+  solo lectura y se repitió correctamente sin impacto en las bases.
+
+### Próxima tarea concreta
+
+Aprobar el estado de Git del código y de `20261021120000_shipping_abandon_review`;
+después autorizar la ventana de mantenimiento y aplicar las siete migraciones
+con `npx prisma migrate deploy`, sin seeds ni tarifas en la misma ventana.
+
+## 2026-10-21 (sesión 29) — Backup verificado previo a migraciones
+
+### Ejecutado
+
+- Hash SHA-256 de `20261021120000_shipping_abandon_review/migration.sql`
+  confirmado sin cambios:
+  `20db1ab3f7e7eb9bd4845351a45aff96cb423f29fe3337cd5049fa1dfb25cd88`.
+  La migración sigue sin seguimiento en Git y no fue modificada.
+- Preflight: contenedor `tienda-saas-db-1` healthy, PostgreSQL y `pg_dump`
+  16.15, destino `ecommerce_saas_dev`, 8 migraciones aplicadas/7 pendientes,
+  0 conexiones ajenas, 0 stock negativo.
+- Backup lógico custom con `pg_dump` dentro del contenedor y copia con
+  `docker cp`:
+  `backups/ecommerce_saas_dev_20261021_101934_948.dump`.
+- Tamaño: `52628` bytes. SHA-256:
+  `7db434fc67555522ce43d873ba2e96741fd35aa9c787ea3e358565d92941839d`;
+  el hash del archivo dentro del contenedor coincide.
+- `pg_restore -l` leyó el archivo sin errores: formato CUSTOM, gzip, 100
+  entradas de TOC, 14/14 tablas y 14/14 entradas `TABLE DATA`, incluida
+  `_prisma_migrations`.
+- Informe completo: `docs/DB_BACKUP_20261021_101934.md`.
+
+### Estado posterior
+
+- `prisma migrate status` sigue en 15/8/7; `_prisma_migrations` conserva 8
+  filas. El backup no alteró el esquema.
+- Git conserva los cambios previos; `backups/` y el informe nuevo quedan sin
+  seguimiento. No se hicieron commits.
+
+### No ejecutado / limitaciones
+
+- No se restauró el backup en ninguna base, ni siquiera descartable; la
+  restauración no está probada.
+  > Actualización (sesión 30, 2026-10-21): la restauración sí se completó en
+  > una base temporal y quedó verificada en
+  > `docs/DB_RESTORE_TEST_20261021_102719.md`. Esta limitación ya no aplica.
+- No se aplicaron migraciones ni se ejecutó SQL de escritura.
+- `pg_restore -l` valida el índice del archivo, no los conteos ni la integridad
+  lógica de las filas.
+- El backup está en el mismo host que el contenedor; no hay copia externa ni
+  política de retención verificada.
+
+### Próxima tarea concreta
+
+Solicitar autorización para restaurar este backup en una base descartable
+separada y verificar conteos. No tocar `ecommerce_saas_dev` ni aplicar
+migraciones hasta completar esa prueba.
+
+## 2026-10-21 (sesión 28) — Preparación de migraciones pendientes (solo lectura)
+
+### Verificado
+
+- `npx prisma migrate status`: 15 migraciones, 8 aplicadas y 7 pendientes.
+  `_prisma_migrations` confirma las 8 aplicadas con `finished_at`, sin rollback
+  ni logs; los checksums SHA-256 locales de esas 8 coinciden con la base.
+- Base `ecommerce_saas_dev` en PostgreSQL `16.15`; 14 tablas públicas, 1 tenant,
+  1 tienda, 2 usuarios, 50 productos y 58 variantes; 0 variantes con stock
+  negativo y 50 movimientos de inventario (`INBOUND`). Corrección 2026-10-21:
+  el valor 0 era un error de conteo; el informe de restauración y la base actual
+  registran 50.
+- Las 9 tablas nuevas, los 6 enums nuevos, `tenants.orderSequence`, las columnas
+  `reviewShipping*` y los índices/checks pendientes no existen todavía.
+- Contenedor `tienda-saas-db-1` (`postgres:16-alpine`) `running/healthy`;
+  `pg_dump`, `pg_restore` y `psql` 16.15 disponibles dentro del contenedor; no
+  hay cliente PostgreSQL en el PATH del host.
+- `SHADOW_DATABASE_URL` no está configurada; por eso no se ejecutó
+  `prisma migrate diff`. El datasource apunta a `ecommerce_saas_dev`; la base
+  de pruebas es `ecommerce_saas_test`.
+
+### Documentación preparada
+
+- Nuevo `docs/DB_MIGRATIONS_RUNBOOK.md`: auditoría de las 7 migraciones, orden
+  y dependencias, riesgos, backup con `pg_dump` custom dentro del contenedor,
+  validación de restauración en base descartable, plan con
+  `prisma migrate deploy`, condiciones de aborto, recuperación y consultas SQL
+  de verificación de solo lectura.
+- No se ejecutó el backup, no se aplicó ninguna migración y no se escribió en
+  ninguna base.
+- La migración `20261021120000_shipping_abandon_review` está sin seguimiento en
+  Git; el código actual ya depende del esquema nuevo y no debe iniciarse contra
+  desarrollo antes de migrar.
+
+### Comandos y resultados reales
+
+- `npx prisma migrate status`: 15/8/7 y destino `ecommerce_saas_dev`.
+- Consultas de solo lectura a `_prisma_migrations`, `pg_class`,
+  `information_schema`, `pg_constraint`, `pg_indexes`, `pg_type` y conteos de
+  datos: sin objetos pendientes ni stock negativo.
+- `docker exec ... psql`: servidor `16.15`; `pg_dump`/`pg_restore` `16.15`.
+- No se ejecutaron `migrate deploy/dev/reset`, `db push`, seeds, backfills ni
+  SQL de escritura.
+
+### Bloqueantes y pendientes
+
+- Aprobar/versionar la migración nueva y el estado del árbol de trabajo.
+- Autorizar y ejecutar el backup; probar la restauración en una base separada.
+- No hay configuración de envío para la tienda: en producción el checkout
+  responde `503 SHIPPING_UNAVAILABLE` hasta cargar tarifas reales (B7.2).
+- La suite de integración de API sigue sin ejecutarse; `ecommerce_saas_test` no
+  fue migrada ni inspeccionada en esta sesión.
+
+### Próxima tarea concreta
+
+Revisar y aprobar la migración nueva y la ventana de mantenimiento; ejecutar el
+backup verificado; aplicar las 7 migraciones con `npx prisma migrate deploy` y
+correr la verificación de la sección 5 del runbook. No combinar con seeds,
+tarifas ni cambios de código.
+
+## 2026-10-21 (sesión 27) — Cierre integral del checkout: revisión de envío y UI
+
+### Implementado
+
+- `CheckoutView` expone `session.review` nullable con `subtotal`,
+  `shippingTotal`, `shippingMethod` y `total`. El total se calcula en el
+  servidor a partir de los centavos persistidos; las sesiones sin baseline
+  devuelven `null` y no se inventa un importe.
+- Storefront: `CheckoutPage` muestra subtotal revisado, método/costo de envío
+  y total; antes de REVIEW conserva el subtotal server-side del carrito.
+  Mapea `SHIPPING_CHANGED`, `SHIPPING_UNAVAILABLE` y
+  `SHIPPING_METHOD_INVALID`. Ante cambio o falta de tarifa bloquea
+  “Confirmar compra” hasta que “Verificar resumen” renueve el baseline; un
+  fallo al reverificar no libera el bloqueo y solo un REVIEW exitoso lo
+  renueva. Sin total revisado la confirmación también queda deshabilitada. Los precios de
+  línea se muestran unitarios (`c/u`), sin multiplicar dinero en el frontend.
+  `CartPage` también dejó de calcular el subtotal de línea: muestra el precio
+  unitario y el subtotal canónico del servidor.
+- `generateAbandonToken` traduce la violación de FK `P2003` (carrito/tenant
+  borrado entre lectura e INSERT) a `404 CART_NOT_FOUND`; cualquier otro error
+  se propaga. Se agregaron pruebas para `P2003` y para no ocultar fallos.
+- `shipping-config.service`: los valores provisionales (0/5000/10000) se
+  permiten en `development` y `test`; producción sin fila sigue respondiendo
+  `503 SHIPPING_UNAVAILABLE`. Se actualizó la documentación del servicio y de
+  la migración.
+- Tests nuevos: `checkout-view.test.ts` (3) y `shipping-config.test.ts` (6);
+  `abandon-token.test.ts` pasó de 14 a 16 casos; `CheckoutPage.test.tsx` pasó
+  de 7 a 11 casos (incluye que un fallo al reverificar no desbloquee la
+  confirmación).
+
+### Auditoría de migraciones
+
+- Revisión estática de las 7 migraciones pendientes: `cart_persisted`,
+  `cart_single_active`, `checkout_session`, `order_pending`,
+  `checkout_review_total`, `stock_reservation` y
+  `shipping_abandon_review`. No se detectaron tablas, columnas, enums ni
+  índices duplicados; el orden respeta dependencias (carts → checkout →
+  orders → reservations → shipping/abandon).
+- La migración nueva agrega tablas/columnas aditivas, FKs cascade coherentes,
+  unique de `storeId` y `tokenHash`, CHECKs de tarifas no negativas y ningún
+  backfill.
+- Consulta de solo lectura a `ecommerce_saas_dev`: 0 variantes con
+  `stock < 0` (el CHECK de la migración de reservas no debería fallar por
+  datos existentes); `store_shipping_configs` y `abandon_tokens` no existen y
+  las columnas `reviewShipping*` aún no están en `checkout_sessions`. No se
+  escribió ni migró nada.
+
+### Comandos y resultados reales
+
+- `npm run typecheck` (raíz, 5 workspaces): OK.
+- `npx vitest run tests/abandon-token.test.ts tests/shipping-config.test.ts
+tests/shipping-changed.test.ts tests/checkout-view.test.ts`: 4 archivos,
+  **30/30** (16 + 6 + 5 + 3).
+- `npm run test -w apps/storefront`: 9 archivos, **58/58**.
+- `npm run build -w apps/api -w apps/storefront`: OK; Vite transformó 56
+  módulos y generó el bundle de producción.
+- `npx prisma validate`: schema válido. `npx prisma migrate status`: 15
+  migraciones, 7 pendientes; ninguna aplicada.
+- `npx prettier --write` sobre los archivos modificados: conforme (el SQL no
+  tiene parser de Prettier). `git diff --check`: sin errores de whitespace.
+- No hubo escrituras en base, migraciones, commits, push ni deploy.
+
+### Limitaciones y pendientes
+
+- Suite de integración de API **no ejecutada**: escribe en
+  `ecommerce_saas_test` y requiere la migración aplicada. No se tocó esa base.
+- Migración nueva no aplicada; desarrollo sigue sin las tablas nuevas. Antes
+  de desplegar hay que aplicarla y configurar tarifas reales por tienda.
+- No hay endpoint administrativo de tarifas ni UI de configuración (B7.2).
+  Sin fila, producción responde `SHIPPING_UNAVAILABLE`.
+- El cobro real (Mercado Pago) sigue en Fase 6: la opción se muestra como
+  “próximamente” y el pedido queda PENDING; no se simula un pago aprobado.
+- Persisten artefactos sin seguimiento previos (`.bak`, `.bat`, `check_db.js`,
+  `estructura.txt`, etc.); no se modificaron ni eliminaron.
+- No se ejecutó E2E con navegador real ni suite API completa.
+
+### Próxima tarea concreta
+
+Aplicar la migración con autorización, configurar tarifas reales y ejecutar la
+suite de integración completa; después implementar el endpoint/UI
+administrativo de envíos (B7.2) y el cobro real (Fase 6).
+
+## 2026-10-21 (sesión 26) — Auditoría pre-commit: envío en REVIEW y tokens de abandono
+
+### Implementado
+
+- `StoreShippingConfig` + servicio de lectura (`getStoreShippingConfig`,
+  `getShippingTotal`, `getShippingRates`) con `AppError`: `503
+SHIPPING_UNAVAILABLE` sin configuración fuera de desarrollo y `422
+SHIPPING_METHOD_INVALID` para métodos desconocidos. Tarifas provisionales
+  solo para desarrollo (0/5000/10000), sin filas ni backfill.
+- `CheckoutSession.reviewShippingTotal`/`reviewShippingMethod` y
+  `CheckoutRepository.setReview` atómico. REVIEW exige método de envío y
+  persiste subtotal + tarifa + método calculados en servidor; se eliminó el
+  fallback a envío cero y la escritura directa desde el servicio.
+- `assertShippingReviewMatches` en `order-service`: exige baseline de envío,
+  compara método e importe en centavos y responde `422 SHIPPING_CHANGED` si
+  cambió. La creación del pedido valida envío antes de incrementar
+  `Tenant.orderSequence`; subtotal, envío y total se persisten con dos
+  decimales.
+- `AbandonToken` (hash único, TTL 24 h, FKs cascade) y servicios de
+  generación/consumo: generación acotada por tenant, consumo transaccional con
+  reclamo del token y reactivación del carrito acotada por `tenantId` y estados
+  `ACTIVE|ABANDONED`; resultados `SUCCESS|EXPIRED|USED|INVALID`.
+  `ensureAbandonedStatus` ya no inventa `'NONE' as CartStatus`, persiste
+  `ABANDONED` y `EXPIRED`, y no usa una conexión sin uso.
+- `prisma.config.ts`: `shadowDatabaseUrl` se omite si está vacío (fix P1013);
+  `AbandonToken` sin índice redundante sobre `tokenHash`; schema formateado.
+- Migración nueva `20261021120000_shipping_abandon_review` **preparada, no
+  aplicada**: crea `store_shipping_configs` y `abandon_tokens`, agrega las dos
+  columnas de revisión de envío y CHECKs de tarifas no negativas.
+- Tests unitarios reescritos: `abandon-token.test.ts` (14) y
+  `shipping-changed.test.ts` (5), sin acceso a base real.
+
+### Comandos y resultados reales
+
+- `npm run typecheck` (raíz, 5 workspaces) y `npm run typecheck -w apps/api`:
+  OK, sin errores (antes y después del formateo final).
+- `npx prisma format`: schema formateado; `npx prisma validate`: “The schema
+  at prisma\schema.prisma is valid”.
+- `npx prisma migrate status`: 15 migraciones, 7 pendientes (las 6 previas +
+  `20261021120000_shipping_abandon_review`); no se aplicó ninguna.
+- `npx vitest run tests/abandon-token.test.ts tests/shipping-changed.test.ts`:
+  2 archivos, **19/19** en verde.
+- `npx prettier --check` sobre los archivos modificados: conforme.
+- `git diff --check`: sin errores de whitespace (solo avisos LF→CRLF de Git).
+
+### Limitaciones y pendientes
+
+- Suite de integración de API y storefront **no ejecutada** en esta sesión:
+  escribe en `ecommerce_saas_test`; no se tocó ninguna base.
+- Migración no aplicada; el desarrollo sigue con 8 migraciones y sin las
+  tablas nuevas. Antes de desplegar hay que aplicarla y configurar una fila de
+  envíos por tienda.
+- No hay endpoint administrativo de tarifas ni backfill; sin fila, producción
+  responde `SHIPPING_UNAVAILABLE`.
+- El storefront aún no muestra la tarifa revisada (`CheckoutView` no expone
+  `reviewShippingTotal`) y no mapea `SHIPPING_CHANGED`.
+- `generateAbandonToken` valida tenant pero no usa transacción; queda una
+  carrera menor ante borrado concurrente del carrito.
+- Artefactos sin seguimiento previos (`.bak`, scripts `.bat`, `check_db.js`,
+  etc.) no fueron modificados ni eliminados.
+
+### Próxima tarea concreta
+
+Aplicar la migración en el entorno correspondiente (con autorización),
+configurar tarifas reales y ejecutar la suite de integración completa; luego
+exponer la tarifa de envío y `SHIPPING_CHANGED` en el storefront.
+
 ## 2026-10-16 (sesión 25) — Correcciones post-auditoría previas al commit
 
 ### Implementado

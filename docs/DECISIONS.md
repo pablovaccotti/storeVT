@@ -130,6 +130,9 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
   verificado o conciliación oficial. Detalle y máquinas de estado en
   `ARCHITECTURE.md` §9.
 - Consecuencia: el carrito nunca mezcla tenants; el recupero revalida todo.
+- Nota 2026-10-21: la referencia `ARCHITECTURE.md §9` corresponde al diseño
+  original. La implementación actual está en `ARCHITECTURE.md` §5.2/§6/§11;
+  no existen `Payment` ni `Customer`/`Address`.
 
 ## D16 — Política de abandono con exclusiones
 
@@ -139,6 +142,8 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
   solo recupero activo por carrito; notificaciones solo con contacto provisto
   y consentimiento, todo auditado (`RecoveryAttempt`, `NotificationLog`).
 - Consecuencia: ningún recordatorio mientras haya una operación por conciliar.
+- Nota 2026-10-21: `RecoveryAttempt` y `NotificationLog` todavía no existen;
+  B5.3 solo preparó `AbandonToken` y servicios sin endpoints ni scheduler.
 
 ## D17 — Tests de API con Postgres real desde Fase 2
 
@@ -170,6 +175,8 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
   por variables de entorno; diseño multi-vendedor explícitamente diferido.
 - Consecuencia: `PaymentProvider` nace con un único `MerchantAccount`
   configurado; el futuro multi-vendedor requerirá diseño separado.
+- Nota 2026-10-21: decisión de diseño; no hay `PaymentProvider`, credenciales
+  ni cobro implementados. La Fase 6 sigue pendiente.
 
 ## D20 — Compra sin registro obligatorio
 
@@ -180,6 +187,8 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
   y revalidación server-side en cada paso.
 - Consecuencia: identidad (Fase 2) cubre equipo/admin; el comprador invitado
   es un caso del dominio comercial, no una cuenta.
+- Nota 2026-10-21: el checkout implementado usa `ownerKey` y JSON de
+  contacto/dirección; `Customer`/`Address` no existen en el schema.
 
 ## D21 — Abstracción de notificaciones sin bloquear (proveedor pendiente)
 
@@ -190,6 +199,8 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
   registrados por intento (D16).
 - Consecuencia: el recupero mide conversiones desde el día uno aunque el
   email salga por log.
+- Nota 2026-10-21: `NotificationPort`/`NotificationLog` no están implementados;
+  el recupero (B5.3) tampoco tiene endpoints ni envío de emails.
 
 ## D22 — Operar un solo tenant con aislamiento verificado
 
@@ -303,6 +314,8 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
      (`Cart`/`CheckoutSession` de ARCHITECTURE §9).
   3. Tienda configurada por `VITE_STORE_SLUG` (defecto `tienda` del seed).
 - Consecuencia: ROADMAP Fase 4 dividida en 4a (verificado) y 4b (theming).
+- Nota 2026-10-21: el carrito persistente llegó en B5.0 y el checkout en B5.1;
+  el storefront usa el carrito de servidor, no solo `localStorage`.
 
 ## D30 — Base de datos dedicada para tests (aislamiento de la suite)
 
@@ -323,10 +336,14 @@ platform-admin` como placeholders documentados, fuera de workspaces hasta
 - Consecuencia: los `deleteMany` de tests nunca pueden alcanzar la base de
   desarrollo; sin `TEST_DATABASE_URL` la suite falla con mensaje claro.
 
-## D31 — Carrito persistido en el servidor (diseño; implementación posterior)
+## D31 — Carrito persistido en el servidor (implementado en B5.0)
 
-- Fecha: 2026-10-15. Estado: aceptada (diseño; sin migraciones ni endpoints
-  todavía). No toca D30 (infra de tests) ni decisiones previas.
+- Fecha: 2026-10-15. Estado: aceptada (diseño; implementado y verificado en
+  B5.0). No toca D30 (infra de tests) ni decisiones previas.
+- Nota 2026-10-21: las referencias a `ARCHITECTURE.md §9` corresponden al
+  diseño original; el modelo actual está en `ARCHITECTURE.md` §5.2 y la
+  implementación en §6. Se agregaron `Cart`/`CartItem`, endpoints y fusión al
+  login.
 - Contexto: hoy el carrito vive en `localStorage` y solo se revalida contra
   `POST /public/stores/:storeSlug/cart/validate` (D29). Para el checkout en
   5 pasos, el recupero de abandonados y la conciliación (Fase 5, ARCH §9) el
@@ -455,6 +472,8 @@ variantId])` (agregar dos veces la misma variante suma cantidad, nunca
      404 genérico; mutaciones con sesión exigen CSRF (`requireCsrfForSession`).
 - Consecuencia: B5.2 crea el pedido desde una sesión REVIEW válida; el
   recupero y el panel (B5.3/B5.4) consumen estos estados sin cambios.
+- Nota 2026-10-21: B5.2 no definió `Customer`/`Address`; siguen fuera del
+  schema y el checkout usa JSON de contacto/dirección.
 
 ## D35 — Pedido PENDING sin reserva ni pago (diseño e implementación B5.2a)
 
@@ -483,6 +502,8 @@ variantId])` (agregar dos veces la misma variante suma cantidad, nunca
      implementar y auditar reserva + transiciones (B5.2b/Fase 6).
 - Consecuencia: B5.2b (reserva) y Fase 6 (pagos) consumen este pedido sin
   cambios de modelo.
+- Nota 2026-10-21: superado por D36 en lo referido a reserva de stock. El
+  flujo actual sí reserva; el pago sigue sin implementarse.
 
 ## D36 — Reserva física de stock al crear el pedido (diseño e implementación B5.2b)
 
@@ -521,3 +542,50 @@ variantId])` (agregar dos veces la misma variante suma cantidad, nunca
      completa ante deadlocks transitorios, nunca de errores de negocio.
 - Consecuencia: el cobro (Fase 6) debe re-verificar reserva `ACTIVE` en su
   tx y consumirla sin tocar stock; `paymentStatus` sigue intacto.
+
+## D37 — Tarifa de envío revisada y tokens de abandono (auditoría pre-commit)
+
+- Fecha: 2026-10-21. Estado: aceptada (implementación en código; migración
+  preparada y no aplicada).
+- Contexto: REVIEW solo persistía `reviewSubtotal` y la creación del pedido
+  usaba `shippingTotal = 0`; el servicio de envíos dependía de configuración
+  inexistente y errores genéricos. El código de recupero de abandonados tenía
+  un estado ficticio (`'NONE' as CartStatus`), consumo no acotado por tenant y
+  un test simulado que no probaba el comportamiento real.
+- Decisión:
+  1. `StoreShippingConfig` es la fuente de tarifas por tienda, de solo
+     lectura en esta fase. Sin fila, desarrollo y pruebas usan valores
+     provisionales (0/5000/10000) y producción responde
+     `SHIPPING_UNAVAILABLE` (503); no se crean filas ni backfill. El endpoint
+     administrativo queda para B7.2.
+  2. REVIEW calcula y persiste en un solo update `reviewSubtotal`,
+     `reviewShippingTotal` y `reviewShippingMethod`. La creación del pedido
+     exige baseline de envío, recalcula la tarifa vigente, compara método e
+     importe en centavos y exige volver a REVIEW con `SHIPPING_CHANGED` (422)
+     si falta o cambió. Sin fallback a cero; los importes del pedido se
+     persisten como strings de dos decimales.
+  3. `AbandonToken` persiste solo el hash SHA-256, vence a las 24 h y tiene
+     FKs independientes a carrito y tenant. La coherencia se valida en la
+     aplicación: generación acotada por tenant; consumo en transacción con
+     reclamo condicional del token y actualización del carrito por
+     `id + tenantId`, solo desde `ACTIVE|ABANDONED`. Resultados explícitos
+     `SUCCESS/EXPIRED/USED/INVALID`; sin `PENDING` ficticio.
+  4. La migración `20261021120000_shipping_abandon_review` queda preparada
+     como archivo, sin aplicar. El índice redundante de `tokenHash` se elimina
+     porque el `@unique` ya cubre las búsquedas.
+  5. `CheckoutView` expone un objeto nullable `review` con subtotal, envío,
+     método y total. El total se calcula en el servidor a partir de los
+     centavos persistidos; el frontend solo formatea y muestra `A confirmar`
+     cuando falta la tarifa. `SHIPPING_CHANGED` y `SHIPPING_UNAVAILABLE`
+     bloquean la confirmación hasta que el comprador vuelva a verificar el
+     resumen. La confirmación se deshabilita si no hay total revisado y el
+     bloqueo solo se libera con un REVIEW exitoso, no con un reintento
+     fallido.
+  6. Si el carrito o el tenant desaparecen entre la lectura y el INSERT del
+     token de abandono, la FK `P2003` se traduce a `404 CART_NOT_FOUND`; no se
+     oculta ningún otro error.
+- Consecuencia: antes de desplegar hay que aplicar la migración y configurar
+  tarifas reales. Las sesiones REVIEW anteriores carecen de baseline de envío
+  y deben volver a REVIEW. Los tests de integración que escriben en la base de
+  pruebas quedan pendientes de una ejecución autorizada. El frontend ya muestra
+  subtotal, envío y total revisados sin realizar cálculos monetarios propios.

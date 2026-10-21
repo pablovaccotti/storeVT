@@ -9,6 +9,13 @@ ejecutadas y criterio de salida cumplido).
 > por tenant, pero **no** se desarrollan para el lanzamiento facturación SaaS,
 > onboarding masivo, OAuth multi-vendedor ni panel global complejo.
 
+> **Estado real 2026-10-21**: Fases 0 y 1 verificadas. Fase 2 en curso (2d
+> pendiente). Fase 3 verificada en sus incrementos 3a–3e. Fase 4 en curso: 4a
+> verificada y 4b pendiente. Fase 5 en curso: B5.0/B5.1/B5.2a/B5.2b verificados;
+> B5.2c/B5.3 implementados en código con migración pendiente; B5.4 no iniciado.
+> Fases 6–9 pendientes. Base de desarrollo: **8 migraciones aplicadas, 7
+> pendientes, 0 fallidas**; no se aplicaron en esta revisión.
+
 ## Fase 0 — Auditoría y planificación — `verificada` (2026-10-14)
 
 - [x] Inspección del directorio (vacío, documentado en `PROJECT_AUDIT.md`).
@@ -27,7 +34,7 @@ ejecutadas y criterio de salida cumplido).
   health responde, typecheck + tests en verde. **Cumplido y verificado**
   (ver `docs/PROGRESS.md` 2026-10-14).
 
-## Fase 2 — Identidad y aislamiento multi-tenant — `en curso`
+## Fase 2 — Identidad y aislamiento multi-tenant — `en curso` (2a–2c verificadas)
 
 Incrementos:
 
@@ -46,7 +53,7 @@ Incrementos:
       documentado como pendiente (requiere decisión del proveedor).
 - Criterio de salida: tests de aislamiento + `docs/SECURITY.md` completo.
 
-## Fase 3 — Catálogo e inventario (tienda propia) — `en curso`
+## Fase 3 — Catálogo e inventario (tienda propia) — `verificada` (2026-10-15)
 
 - [x] **3a. Categorías**: CRUD con alcance por tenant, subcategorías
       (`parentId`), slug único por tenant, anti-ciclos, borrado bloqueado con
@@ -67,28 +74,35 @@ Incrementos:
       productos, categorías, inventario e importación consumiendo la API real,
       tests de componentes y flujos. (Verificado 2026-10-15.)
 - Criterio: catálogo persistido y probado vía API, sin datos inventados.
+  **Cumplido** con las suites de catálogo/stock/importación y el panel admin
+  (ver `docs/PROGRESS.md`, sesiones 12–20).
 
-## Fase 4 — Web pública: tienda — `en curso`
+## Fase 4 — Web pública: tienda — `en curso` (4a verificada; 4b pendiente)
 
-- [x] **4a. Catálogo público y carrito**: endpoints públicos por slug
+`apps/storefront` como web de marca única (área Tienda; el área Servicios
+llega en fase posterior): home, catálogo, búsqueda, filtros, ficha, theming.
+El carrito persistente en servidor y el checkout se desarrollaron en la Fase 5.
+
+- [x] **4a. Catálogo público y carrito local**: endpoints públicos por slug
       (`store`, `categories`, `products`, `cart/validate`, sin auth, solo
       publicados), `apps/storefront` (inicio, catálogo con búsqueda/filtros/
       orden/paginación, ficha con variantes, carrito en `localStorage` solo
-      con ids+cantidades y revalidación server-side). Sin checkout ni pedidos.
+      con ids+cantidades y revalidación server-side). El checkout posterior se
+      implementó en B5.1.
       (Verificado 2026-10-15.)
 - [ ] **4b. Theming** por tienda (lista controlada).
+- Criterio: recorrido público con datos reales + E2E 1–4. **No cumplido
+  todavía**: no hay E2E de navegador.
 
-## Fase 4 — Web pública: tienda — `pendiente`
-
-`apps/storefront` como web de marca única (área Tienda; el área Servicios
-llega en fase posterior): home, catálogo, búsqueda, filtros, ficha,
-theming. **Carrito persistente en servidor** con recálculo server-side.
-Compra con o sin registro (D20: datos mínimos del comprador).
-Criterio: recorrido público con datos reales + E2E 1–4.
-
-## Fase 5 — Checkout por etapas, pedidos y recupero — `pendiente`
+## Fase 5 — Checkout por etapas, pedidos y recupero — `en curso`
 
 Prerrequisito B5.0: carrito persistido en servidor (D31/D32/D33).
+Estado 2026-10-21: B5.0/B5.1/B5.2a/B5.2b verificados. B5.2c (revisión del
+importe de envío y UI de totales) tiene implementación y tests con mocks; B5.3
+(tokens de abandono) tiene modelo y servicios pero no endpoints, scheduler ni
+notificaciones. La migración que contiene ambas tablas está preparada y **no
+aplicada**; no hay pruebas de integración posteriores. B5.4 (panel de
+abandonados) no está iniciado.
 
 Checkout en 5 pasos con validación server-side y progreso persistente
 (`CheckoutSession` con token seguro asociado a carrito/comprador/pedido):
@@ -119,13 +133,17 @@ consulta oficial; reembolsos según capacidades reales; preparación y despacho
 de pagados. `MERCADO_PAGO.md`. E2E 7. Ningún pago real sin
 confirmación verificable; sin datos de tarjetas en la base.
 
-## Fase 7 — Envíos, promociones y panel comercial — `pendiente`
+## Fase 7 — Envíos, promociones y panel comercial — `pendiente` (B7.2 parcial)
 
 Zonas/tarifas manuales, retiro local, cupones y descuentos con reglas,
 seguimiento (`SHIPPING.md`); configuración de pagos y envíos por comercio;
 plantillas y configuración visual. **Panel comercial**: dashboard (ventas,
 pedidos, conversión, carritos abandonados), gestión de pedidos/clientes,
 inventario y alertas, reportes por períodos. Cálculos validados en servidor.
+
+> Parcial: `StoreShippingConfig` y `ShippingConfigService` existen como lectura
+> para el checkout, pero no hay endpoint/UI de administración ni tarifas
+> cargadas. El resto de la fase sigue pendiente.
 
 ## Fase 8 — Administración (alcance reducido) — `pendiente`
 

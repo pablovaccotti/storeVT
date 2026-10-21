@@ -32,14 +32,52 @@ como tal (sin afirmaciones de certificación legal).
   suspensión). Roles: OWNER gestiona miembros; ADMIN opera tiendas;
   STAFF solo lectura en estos endpoints.
 
-## 4. Pendiente (no implementado, no declarar terminado)
+## 4. Carrito y checkout (B5.0/B5.1/B5.2c, implementado en código)
+
+- **Carrito:** identidad por `ownerKey` (usuario o invitado). El invitado usa
+  un token aleatorio de 256 bits; el servidor guarda solo su SHA-256 y lo
+  entrega en cookie `HttpOnly`/`SameSite=Lax`/`Secure` en producción. No se
+  guarda PII en el carrito. Un solo carrito `ACTIVE` por tienda/dueño y fusión
+  transaccional e idempotente al iniciar sesión.
+- **Checkout:** `CheckoutSession` con token propio, también hasheado, cookie
+  `checkout` y expiración perezosa. Cada paso se revalida contra lo persistido;
+  `currentStep` del cliente no se acepta como autoridad. Las mutaciones con
+  sesión exigen CSRF; el acceso es por dueño exacto con 404 genérico.
+- **Importes:** subtotal, envío y total se calculan en el servidor a partir de
+  precios de variante y de la baseline persistida; el navegador solo envía
+  selecciones. Cambios de precio/stock o de tarifa bloquean el avance
+  (`SHIPPING_CHANGED`, `CART_CHANGED`).
+- **Envío:** `StoreShippingConfig` no tiene endpoint de escritura en esta
+  etapa. Sin configuración real, producción responde `SHIPPING_UNAVAILABLE`
+  (503); no hay tarifas ni claves de proveedor.
+
+## 5. Pedidos, reservas y abandono (B5.2a/B5.2b/B5.3, parcial)
+
+- **Pedido:** creación desde REVIEW en transacción, idempotente por
+  `checkoutId`; numeración secuencial atómica por tenant; snapshot inmutable de
+  ítems; `paymentStatus` permanece `PENDING` y no implica cobro.
+- **Reserva:** descuento condicional atómico (`WHERE stock >= qty`) con
+  rollback total ante faltante; `StockReservation` como fuente de verdad;
+  expiración/cancelación liberan stock y cancelan el pedido. Sin stock
+  negativo y sin job periódico.
+- **Acceso:** consulta y cancelación solo por el dueño (`ownerKey`), con
+  CSRF cuando hay sesión y sin exponer pedidos ajenos.
+- **Abandono:** `AbandonToken` con hash, vencimiento 24 h y consumo
+  transaccional de un solo uso. No hay endpoints, scheduler ni notificaciones,
+  por lo que no existe superficie pública nueva todavía.
+
+## 6. Pendiente (no implementado, no declarar terminado)
 
 - Recuperación de contraseña y verificación de email (requiere proveedor).
+- Pagos reales: Mercado Pago, verificación de firma de webhooks, idempotencia,
+  conciliación y reembolsos. No debe almacenarse ningún dato de tarjeta.
+- Suite de integración posterior a B5.2c/B5.3 y E2E de navegador.
+- Checkout de producción: tarifas reales cargadas y probadas.
 - Endurecimiento Fase 9: RLS como defensa en profundidad, rotación de
-  secretos, backups probados, revisión de dependencias (`npm audit` con 7
-  avisos heredados registrados en PROGRESS).
+  secretos, backups externos y probados ante fallo, monitoreo, revisión de
+  dependencias (`npm audit` con 7 avisos heredados registrados en PROGRESS).
 
-## 5. Higiene permanente
+## 7. Higiene permanente
 
 - Secretos solo en `.env` (nunca versionado); logs sin contraseñas, tokens ni
   PII innecesaria; `AuditLog` en registro/login/logout (y fallos); CORS
@@ -62,3 +100,7 @@ como tal (sin afirmaciones de certificación legal).
   tenant resuelto en servidor desde el slug; DTO mínimo sin datos
   administrativos; carrito local solo con ids+cantidades (precios/stock
   siempre del servidor, tope 50 líneas).
+- Compra pública (B5.0–B5.3): cookies de invitado/checkout `HttpOnly` y
+  hasheadas en base; sin PII en carrito; respuestas 404 genéricas para no
+  enumerar tokens/pedidos; recálculo server-side de todos los importes; sin
+  logs de tokens ni datos de contacto.

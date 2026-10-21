@@ -32,3 +32,12 @@ del seed (`SEED_OWNER_EMAIL`).
 Resumen, Productos (lista + crear/editar), Categorías, Inventario
 (movimientos, alertas, ajustes), Importación CSV (preview, errores, confirm).
 Acciones de gestión ocultas para STAFF (el backend autoriza igual).
+
+## Alcance actual y pendientes
+
+El panel cubre catálogo, inventario e importación (Fase 3e). **No** gestiona
+pedidos, clientes, tarifas de envío, pagos ni carritos abandonados: esas
+pantallas pertenecen a las Fases 5–7 y no están implementadas.
+
+Última ejecución registrada de tests: 24/24 (2026-10-15; sin cambios
+posteriores en esta app).
