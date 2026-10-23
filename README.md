@@ -227,6 +227,42 @@ npm run dev:store     # http://localhost:5173
 - El admin usa el login del usuario OWNER del seed. La tienda usa
   `VITE_STORE_SLUG` (por defecto `tienda`).
 
+### Docker Compose (desarrollo)
+
+Con Docker Desktop iniciado, el entorno completo se levanta con un solo comando:
+
+```powershell
+docker compose up -d --build
+```
+
+| Servicio   | URL                   |
+| ---------- | --------------------- |
+| Storefront | http://localhost:5173 |
+| Admin      | http://localhost:5174 |
+| API        | http://localhost:3001 |
+| PostgreSQL | localhost:5432        |
+
+- El servicio `db` usa el volumen nombrado `tienda-saas_pgdata`. **No**
+  ejecutar `docker compose down -v`: elimina el volumen de datos.
+- `api`, `admin` y `storefront` tienen hot reload. El código se monta desde
+  `apps/` y `packages/`; el `.env` no se monta ni se copia a las imágenes. La
+  API recibe `DATABASE_URL` interna por Compose y `VITE_STORE_SLUG` se toma del
+  entorno/`.env` para interpolar (defecto `tienda`).
+- El admin y el storefront usan el proxy de Vite hacia `api:3001`; no requieren
+  ajustar CORS para el flujo normal.
+- `apps/api/uploads` se conserva mediante el montaje de `apps/`.
+- Logs: `docker compose logs -f api` (o `admin`, `storefront`, `db`).
+- Detener sin borrar datos: `docker compose down`.
+- Si cambia `package-lock.json`, reconstruir y renovar solo los volúmenes
+  anónimos de las aplicaciones:
+  `docker compose up -d --build --renew-anon-volumes api admin storefront`.
+  No incluir `db` en ese comando: recrearía el contenedor de PostgreSQL aunque
+  conserve su volumen.
+- Docker **no** ejecuta migraciones ni seeds. Siguen siendo manuales y
+  requieren autorización según `docs/DB_MIGRATIONS_RUNBOOK.md`.
+- Si cambia `prisma/schema.prisma` o el `Dockerfile`, reconstruir con
+  `docker compose build` antes de levantar.
+
 ### Build y ejecución compilada
 
 ```powershell
