@@ -1,7 +1,16 @@
+import { Client } from 'pg';
+import type { Response } from 'superagent';
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
+import { getEnv } from '../src/config/env.js';
 import { getPrisma } from '../src/lib/prisma.js';
+import {
+  cancelCheckout,
+  checkoutDeps,
+  ownerForGuestToken,
+} from '../src/modules/storefront/checkout-service.js';
+import { reservationTtlMs } from '../src/modules/storefront/order-service.js';
 import {
   authedHeaders,
   cleanCatalogTables,
@@ -94,13 +103,6 @@ function bothHeader(cookies: Record<string, string>): Record<string, string> {
 }
 
 const CONTACT = { name: 'Luis Díaz', email: 'luis@mail.com', phone: '+5491100000022' };
-const ADDRESS = {
-  street: 'Mitre',
-  number: '500',
-  city: 'Córdoba',
-  province: 'Córdoba',
-  postalCode: 'X5000',
-};
 
 async function addLine(
   storeSlug: string,
@@ -119,7 +121,7 @@ async function addLine(
 async function startReviewSession(
   storeSlug: string,
   lines: Array<{ variantId: string; quantity: number }>,
-  paymentMethod = 'mercadopago',
+  paymentMethod = 'cash',
 ): Promise<Record<string, string>> {
   let cookies: Record<string, string> = {};
   for (const line of lines) {
@@ -132,7 +134,7 @@ async function startReviewSession(
   cookies = { ...cookies, ...parseCookies(coRes) };
   const steps: Array<[string, unknown]> = [
     ['CONTACT', CONTACT],
-    ['ADDRESS', ADDRESS],
+    ['ADDRESS', { fulfillment: 'pickup' }],
     ['SHIPPING', { method: 'pickup' }],
     ['PAYMENT', { method: paymentMethod }],
     ['REVIEW', {}],
@@ -174,6 +176,84 @@ async function expireReservations(): Promise<void> {
   });
 }
 
+const LOCK_WAIT_TIMEOUT_MS = 3_000;
+const pendingOperations = new Set<Promise<unknown>>();
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function blockedPids(client: Client): Promise<number[]> {
+  const result = await client.query<{ pid: number }>(
+    `SELECT pid
+     FROM pg_stat_activity
+     WHERE datname = current_database()
+       AND pid <> pg_backend_pid()
+       AND cardinality(pg_blocking_pids(pid)) > 0`,
+  );
+  return result.rows.map((row) => row.pid);
+}
+
+async function waitForNewBlockedPid(
+  client: Client,
+  known: Set<number>,
+  pending: Promise<unknown>,
+  deadline: number,
+): Promise<number | 'settled' | 'timeout'> {
+  while (Date.now() < deadline) {
+    const current = await blockedPids(client);
+    const found = current.find((pid) => !known.has(pid));
+    if (found !== undefined) {
+      return found;
+    }
+    const settled = await Promise.race([
+      pending.then(
+        () => true,
+        () => true,
+      ),
+      sleep(25).then(() => false),
+    ]);
+    if (settled) {
+      return 'settled';
+    }
+  }
+  return 'timeout';
+}
+
+function trackOperation<T>(operation: Promise<T>): Promise<T> {
+  const tracked = operation.finally(() => {
+    pendingOperations.delete(tracked);
+  });
+  tracked.catch(() => undefined);
+  pendingOperations.add(tracked);
+  return operation;
+}
+
+async function drainOperations(): Promise<void> {
+  while (pendingOperations.size > 0) {
+    await Promise.allSettled([...pendingOperations]);
+  }
+}
+
+async function releaseLocker(locker: Client): Promise<void> {
+  await locker.query('ROLLBACK').catch(() => undefined);
+  await locker.end().catch(() => undefined);
+}
+
+async function settleOperations(operations: Array<Promise<unknown> | undefined>): Promise<void> {
+  await Promise.allSettled(
+    operations.filter((operation): operation is Promise<unknown> => operation !== undefined),
+  );
+}
+
+function testDatabaseUrl(): string {
+  const url = process.env['DATABASE_URL'];
+  if (!url) {
+    throw new Error('DATABASE_URL no está definida en la suite de pruebas');
+  }
+  return url;
+}
+
 let shopA: Fixture;
 let shopB: Fixture;
 
@@ -185,6 +265,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  await drainOperations();
   await cleanCatalogTables();
   const db = getPrisma();
   if (db) {
@@ -326,6 +407,149 @@ describe('reserva: concurrencia real', () => {
     await expect(db!.order.count()).resolves.toBe(1);
     await expect(db!.stockReservation.count()).resolves.toBe(1);
     await expect(db!.inventoryMovement.count({ where: { type: 'RESERVE' } })).resolves.toBe(1);
+  });
+
+  it('la confirmación retiene la sesión y bloquea una cancelación concurrente', async () => {
+    const { variantId } = await setupProduct(shopA);
+    const cookies = await startReviewSession(shopA.storeSlug, [{ variantId, quantity: 1 }]);
+    const db = getPrisma();
+    const locker = new Client({ connectionString: testDatabaseUrl() });
+    await locker.connect();
+    let createPromise: Promise<Response> | undefined;
+    let cancelPromise: Promise<Response> | undefined;
+    let createBlocked = false;
+    let cancelBlocked = false;
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT "id" FROM "product_variants" WHERE "id" = $1 FOR UPDATE', [
+        variantId,
+      ]);
+      const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
+      const baseline = new Set(await blockedPids(locker));
+      createPromise = trackOperation(createOrder(shopA.storeSlug, cookies).then((res) => res));
+      const createOutcome = await waitForNewBlockedPid(locker, baseline, createPromise, deadline);
+      if (typeof createOutcome !== 'number') {
+        throw new Error(`createOrder no quedó bloqueado (${createOutcome})`);
+      }
+      createBlocked = true;
+      const afterCreate = new Set(await blockedPids(locker));
+      cancelPromise = trackOperation(
+        request(app)
+          .delete(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+          .set(bothHeader(cookies))
+          .then((response) => response),
+      );
+      const cancelOutcome = await waitForNewBlockedPid(
+        locker,
+        afterCreate,
+        cancelPromise,
+        deadline,
+      );
+      if (typeof cancelOutcome !== 'number') {
+        throw new Error(`cancelCheckout no quedó bloqueado (${cancelOutcome})`);
+      }
+      cancelBlocked = true;
+    } finally {
+      await releaseLocker(locker);
+      await settleOperations([createPromise, cancelPromise]);
+    }
+    if (!createPromise || !cancelPromise) {
+      throw new Error('No se iniciaron las solicitudes concurrentes');
+    }
+    const [created, cancelled] = await Promise.all([createPromise, cancelPromise]);
+    expect(createBlocked).toBe(true);
+    expect(cancelBlocked).toBe(true);
+    expect(created.status).toBe(201);
+    expect(cancelled.status).toBe(200);
+    const session = await db!.checkoutSession.findFirstOrThrow({});
+    expect(session.status).toBe('COMPLETED');
+    await expect(db!.order.count()).resolves.toBe(1);
+    await expect(db!.stockReservation.count({ where: { status: 'ACTIVE' } })).resolves.toBe(1);
+  });
+
+  it('cancelación y expiración concurrentes generan un solo evento terminal', async () => {
+    const { variantId } = await setupProduct(shopA);
+    const cookies = await startReviewSession(shopA.storeSlug, [{ variantId, quantity: 2 }]);
+    const created = await createOrder(shopA.storeSlug, cookies).expect(201);
+    const number = created.body.data.order.number as number;
+    await expireReservations();
+    const db = getPrisma();
+    const reservation = await db!.stockReservation.findFirstOrThrow({
+      where: { status: 'ACTIVE' },
+    });
+    const locker = new Client({ connectionString: testDatabaseUrl() });
+    await locker.connect();
+    let expiryPromise: Promise<Response> | undefined;
+    let cancelPromise: Promise<Response> | undefined;
+    let expiryBlocked = false;
+    let cancelBlocked = false;
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT "id" FROM "stock_reservations" WHERE "id" = $1 FOR UPDATE', [
+        reservation.id,
+      ]);
+      const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
+      const baseline = new Set(await blockedPids(locker));
+      expiryPromise = trackOperation(getOrder(shopA.storeSlug, number, cookies).then((res) => res));
+      const expiryOutcome = await waitForNewBlockedPid(locker, baseline, expiryPromise, deadline);
+      if (typeof expiryOutcome !== 'number') {
+        throw new Error(`La expiración no quedó bloqueada (${expiryOutcome})`);
+      }
+      expiryBlocked = true;
+      const afterExpiry = new Set(await blockedPids(locker));
+      cancelPromise = trackOperation(
+        cancelOrder(shopA.storeSlug, number, cookies).then((response) => response),
+      );
+      const cancelOutcome = await waitForNewBlockedPid(
+        locker,
+        afterExpiry,
+        cancelPromise,
+        deadline,
+      );
+      if (typeof cancelOutcome !== 'number') {
+        throw new Error(`La cancelación no quedó bloqueada (${cancelOutcome})`);
+      }
+      cancelBlocked = true;
+    } finally {
+      await releaseLocker(locker);
+      await settleOperations([expiryPromise, cancelPromise]);
+    }
+    if (!expiryPromise || !cancelPromise) {
+      throw new Error('No se iniciaron las solicitudes concurrentes');
+    }
+    const [expiryRes, cancelRes] = await Promise.all([expiryPromise, cancelPromise]);
+    expect(expiryBlocked).toBe(true);
+    expect(cancelBlocked).toBe(true);
+    expect(expiryRes.status).toBe(200);
+    expect(cancelRes.status).toBe(200);
+    const orderId = created.body.data.order.id as string;
+    const finalOrder = await db!.order.findUniqueOrThrow({ where: { id: orderId } });
+    expect(finalOrder.status).toBe('CANCELLED');
+    const events = await db!.orderEvent.findMany({ orderBy: { createdAt: 'asc' } });
+    expect(events.map((event) => event.action)).toEqual(['order.created', 'order.expired']);
+    await expect(db!.stockReservation.count({ where: { status: 'EXPIRED' } })).resolves.toBe(1);
+    await expect(db!.stockReservation.count({ where: { status: 'ACTIVE' } })).resolves.toBe(0);
+    await expect(db!.inventoryMovement.count({ where: { type: 'RELEASE' } })).resolves.toBe(1);
+    const variant = await db!.productVariant.findUniqueOrThrow({ where: { id: variantId } });
+    expect(variant.stock).toBe(6);
+  });
+
+  it('una cancelación con estado obsoleto no revierte una sesión COMPLETED', async () => {
+    const { variantId } = await setupProduct(shopA);
+    const cookies = await startReviewSession(shopA.storeSlug, [{ variantId, quantity: 1 }]);
+    const db = getPrisma();
+    const active = await db!.checkoutSession.findFirstOrThrow({ where: { status: 'ACTIVE' } });
+    const deps = checkoutDeps();
+    const stale = await deps.checkout.findById(active.id);
+    expect(stale?.status).toBe('ACTIVE');
+    await createOrder(shopA.storeSlug, cookies).expect(201);
+    await cancelCheckout(deps, {
+      session: stale!,
+      owner: ownerForGuestToken(cookies['cart'] as string),
+    });
+    const session = await db!.checkoutSession.findUniqueOrThrow({ where: { id: active.id } });
+    expect(session.status).toBe('COMPLETED');
+    await expect(db!.order.count()).resolves.toBe(1);
   });
 });
 
@@ -522,18 +746,10 @@ describe('reserva: cancelación del dueño', () => {
 });
 
 describe('reserva: TTL y vista', () => {
-  it('TTL online 30 minutos para mercadopago', async () => {
-    const { variantId } = await setupProduct(shopA);
-    const cookies = await startReviewSession(
-      shopA.storeSlug,
-      [{ variantId, quantity: 1 }],
-      'mercadopago',
-    );
-    const res = await createOrder(shopA.storeSlug, cookies).expect(201);
-    const expiresAt = new Date(res.body.data.reservation.expiresAt as string).getTime();
-    const minutes = (expiresAt - Date.now()) / 60000;
-    expect(minutes).toBeGreaterThan(28);
-    expect(minutes).toBeLessThanOrEqual(30);
+  it('mantiene el TTL online para el futuro cobro con Mercado Pago', () => {
+    // Mercado Pago está deshabilitado como método seleccionable, pero el TTL
+    // online sigue definido para cuando exista la integración de cobro.
+    expect(reservationTtlMs('mercadopago')).toBe(getEnv().RESERVATION_TTL_MINUTES * 60 * 1000);
   });
 
   it('TTL manual 60 minutos para cash y transfer', async () => {

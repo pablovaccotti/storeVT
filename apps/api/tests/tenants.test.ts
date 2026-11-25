@@ -148,6 +148,11 @@ describe('memberships', () => {
       .send({ email: uniqueEmail('otro'), role: 'STAFF' })
       .expect(403);
     expect(forbiddenMember.body.error.code).toBe('FORBIDDEN');
+    const forbiddenList = await request(app)
+      .get(`/api/v1/tenants/${tenant.id}/memberships`)
+      .set(authedHeaders(staffCookies))
+      .expect(403);
+    expect(forbiddenList.body.error.code).toBe('FORBIDDEN');
   });
 
   it('rechaza miembros duplicados, usuarios inexistentes y roles inválidos', async () => {
@@ -178,5 +183,160 @@ describe('memberships', () => {
       .send({ email: staffEmail, role: 'SUPER' })
       .expect(400);
     expect(badRole.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('el OWNER cambia roles y da de baja sin modificar la propiedad', async () => {
+    const ownerCookies = await registerCookies(uniqueEmail('dueno'));
+    const staffEmail = uniqueEmail('empleado');
+    await registerCookies(staffEmail);
+    const tenant = await createTenant(ownerCookies, 'Negocio', 'negocio');
+    const added = await request(app)
+      .post(`/api/v1/tenants/${tenant.id}/memberships`)
+      .set(authedHeaders(ownerCookies, true))
+      .send({ email: staffEmail, role: 'STAFF' })
+      .expect(201);
+    const membershipId = added.body.data.membership.id as string;
+
+    const changed = await request(app)
+      .patch(`/api/v1/tenants/${tenant.id}/memberships/${membershipId}`)
+      .set(authedHeaders(ownerCookies, true))
+      .send({ role: 'ADMIN' })
+      .expect(200);
+    expect(changed.body.data.membership).toMatchObject({ id: membershipId, role: 'ADMIN' });
+
+    const list = await request(app)
+      .get(`/api/v1/tenants/${tenant.id}/memberships`)
+      .set(authedHeaders(ownerCookies))
+      .expect(200);
+    const ownerMembership = (
+      list.body.data.memberships as Array<{ id: string; role: string }>
+    ).find((membership) => membership.role === 'OWNER');
+    expect(ownerMembership).toBeDefined();
+    const protectedOwner = await request(app)
+      .patch(`/api/v1/tenants/${tenant.id}/memberships/${ownerMembership?.id}`)
+      .set(authedHeaders(ownerCookies, true))
+      .send({ role: 'ADMIN' })
+      .expect(422);
+    expect(protectedOwner.body.error.code).toBe('MEMBERSHIP_OWNER_PROTECTED');
+
+    await request(app)
+      .delete(`/api/v1/tenants/${tenant.id}/memberships/${membershipId}`)
+      .set(authedHeaders(ownerCookies, true))
+      .expect(200);
+    const after = await request(app)
+      .get(`/api/v1/tenants/${tenant.id}/memberships`)
+      .set(authedHeaders(ownerCookies))
+      .expect(200);
+    expect(
+      (after.body.data.memberships as Array<{ id: string }>).some(
+        (membership) => membership.id === membershipId,
+      ),
+    ).toBe(false);
+  });
+
+  it('un ADMIN consulta el equipo pero no puede modificarlo', async () => {
+    const ownerCookies = await registerCookies(uniqueEmail('dueno'));
+    const adminEmail = uniqueEmail('admin');
+    await registerCookies(adminEmail);
+    const tenant = await createTenant(ownerCookies, 'Negocio', 'negocio');
+    await request(app)
+      .post(`/api/v1/tenants/${tenant.id}/memberships`)
+      .set(authedHeaders(ownerCookies, true))
+      .send({ email: adminEmail, role: 'ADMIN' })
+      .expect(201);
+    const adminLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: adminEmail, password: PASSWORD })
+      .expect(200);
+    const adminCookies = parseCookies(adminLogin);
+
+    await request(app)
+      .get(`/api/v1/tenants/${tenant.id}/memberships`)
+      .set(authedHeaders(adminCookies))
+      .expect(200);
+    const forbidden = await request(app)
+      .delete(`/api/v1/tenants/${tenant.id}/memberships/${'cualquiera'}`)
+      .set(authedHeaders(adminCookies, true))
+      .expect(403);
+    expect(forbidden.body.error.code).toBe('FORBIDDEN');
+  });
+
+  it('no permite operar sobre membresías de otro tenant', async () => {
+    const ownerA = await registerCookies(uniqueEmail('dueno-a'));
+    const staffEmail = uniqueEmail('empleado-a');
+    await registerCookies(staffEmail);
+    const tenantA = await createTenant(ownerA, 'Negocio A', 'negocio-a');
+    const added = await request(app)
+      .post(`/api/v1/tenants/${tenantA.id}/memberships`)
+      .set(authedHeaders(ownerA, true))
+      .send({ email: staffEmail, role: 'STAFF' })
+      .expect(201);
+    const membershipA = added.body.data.membership.id as string;
+
+    const ownerB = await registerCookies(uniqueEmail('dueno-b'));
+    const tenantB = await createTenant(ownerB, 'Negocio B', 'negocio-b');
+
+    const foreignPatch = await request(app)
+      .patch(`/api/v1/tenants/${tenantB.id}/memberships/${membershipA}`)
+      .set(authedHeaders(ownerB, true))
+      .send({ role: 'ADMIN' })
+      .expect(404);
+    expect(foreignPatch.body.error.code).toBe('NOT_FOUND');
+
+    await request(app)
+      .delete(`/api/v1/tenants/${tenantB.id}/memberships/${membershipA}`)
+      .set(authedHeaders(ownerB, true))
+      .expect(404);
+
+    const stillThere = await request(app)
+      .get(`/api/v1/tenants/${tenantA.id}/memberships`)
+      .set(authedHeaders(ownerA))
+      .expect(200);
+    expect(
+      (stillThere.body.data.memberships as Array<{ id: string }>).some(
+        (membership) => membership.id === membershipA,
+      ),
+    ).toBe(true);
+  });
+
+  it('protege al OWNER en la baja, rechaza roles fuera de ADMIN/STAFF y no cachea', async () => {
+    const ownerCookies = await registerCookies(uniqueEmail('dueno'));
+    const staffEmail = uniqueEmail('empleado');
+    await registerCookies(staffEmail);
+    const tenant = await createTenant(ownerCookies, 'Negocio', 'negocio');
+    const added = await request(app)
+      .post(`/api/v1/tenants/${tenant.id}/memberships`)
+      .set(authedHeaders(ownerCookies, true))
+      .send({ email: staffEmail, role: 'STAFF' })
+      .expect(201);
+    const membershipId = added.body.data.membership.id as string;
+
+    const ownerRole = await request(app)
+      .patch(`/api/v1/tenants/${tenant.id}/memberships/${membershipId}`)
+      .set(authedHeaders(ownerCookies, true))
+      .send({ role: 'OWNER' })
+      .expect(400);
+    expect(ownerRole.body.error.code).toBe('VALIDATION_ERROR');
+
+    const list = await request(app)
+      .get(`/api/v1/tenants/${tenant.id}/memberships`)
+      .set(authedHeaders(ownerCookies))
+      .expect(200);
+    expect(list.headers['cache-control']).toBe('no-store');
+    const ownerMembership = (
+      list.body.data.memberships as Array<{ id: string; role: string }>
+    ).find((membership) => membership.role === 'OWNER');
+    const removeOwner = await request(app)
+      .delete(`/api/v1/tenants/${tenant.id}/memberships/${ownerMembership?.id}`)
+      .set(authedHeaders(ownerCookies, true))
+      .expect(422);
+    expect(removeOwner.body.error.code).toBe('MEMBERSHIP_OWNER_PROTECTED');
+
+    await request(app).get(`/api/v1/tenants/${tenant.id}/memberships`).expect(401);
+    await request(app)
+      .patch(`/api/v1/tenants/${tenant.id}/memberships/${membershipId}`)
+      .set(authedHeaders(ownerCookies))
+      .send({ role: 'ADMIN' })
+      .expect(403);
   });
 });

@@ -7,7 +7,18 @@
 
 export const TEST_DATABASE_RESERVED_NAME = 'ecommerce_saas_test';
 
+export const TEST_DATABASE_CONCURRENCY_NAME = 'ecommerce_saas_concurrency_test';
+
+const ALLOWED_TEST_DATABASE_NAMES = [
+  TEST_DATABASE_RESERVED_NAME,
+  TEST_DATABASE_CONCURRENCY_NAME,
+] as const;
+
 export const TEST_DB_GUARD_ENV = 'TEST_DB_GUARD';
+
+export function isAllowedTestDatabaseName(name: string): boolean {
+  return (ALLOWED_TEST_DATABASE_NAMES as readonly string[]).includes(name);
+}
 
 export function testGuardMarker(): string {
   return `ok:${TEST_DATABASE_RESERVED_NAME}`;
@@ -35,24 +46,25 @@ export function parseDatabaseName(raw: string, label: string): string {
   return name;
 }
 
-// Resuelve y valida `TEST_DATABASE_URL`. Lanza si falta, si no apunta al
-// nombre reservado, o si `DATABASE_URL` apunta a otra URL con el mismo nombre
-// (colisión ambigua entre desarrollo y pruebas).
+// Resuelve y valida `TEST_DATABASE_URL`. Lanza si falta, si no apunta a uno
+// de los nombres autorizados, o si `DATABASE_URL` apunta a otra URL con el
+// mismo nombre (colisión ambigua entre desarrollo y pruebas).
 export function resolveTestDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env['TEST_DATABASE_URL'];
   if (!raw || raw.trim() === '') {
     throw new Error(
       'TEST_DATABASE_URL no está definida: los tests de apps/api exigen una base ' +
-        `de pruebas dedicada (nombre reservado: ${TEST_DATABASE_RESERVED_NAME}). ` +
+        `de pruebas dedicada (nombres autorizados: ${ALLOWED_TEST_DATABASE_NAMES.join(', ')}). ` +
         'Ver .env.example. La suite se aborta para no tocar la base de desarrollo.',
     );
   }
   const testUrl = raw.trim();
   const testName = parseDatabaseName(testUrl, 'TEST_DATABASE_URL');
-  if (testName !== TEST_DATABASE_RESERVED_NAME) {
+  if (!isAllowedTestDatabaseName(testName)) {
     throw new Error(
-      `TEST_DATABASE_URL apunta a "${testName}" pero el nombre reservado es ` +
-        `"${TEST_DATABASE_RESERVED_NAME}". La suite se aborta.`,
+      `TEST_DATABASE_URL apunta a "${testName}" pero los nombres autorizados son ` +
+        `"${TEST_DATABASE_RESERVED_NAME}" y "${TEST_DATABASE_CONCURRENCY_NAME}". ` +
+        'La suite se aborta.',
     );
   }
   const devRaw = env['DATABASE_URL'];
@@ -78,10 +90,11 @@ export function assertTestDatabaseActive(env: NodeJS.ProcessEnv = process.env): 
         'Los helpers destructivos se niegan a correr.',
     );
   }
-  const effective = env['DATABASE_URL'];
-  if (!effective || parseDatabaseName(effective, 'DATABASE_URL') !== TEST_DATABASE_RESERVED_NAME) {
+  const testUrl = resolveTestDatabaseUrl(env);
+  const effective = env['DATABASE_URL']?.trim();
+  if (!effective || effective !== testUrl) {
     throw new Error(
-      'DATABASE_URL efectiva no es la base de pruebas reservada. ' +
+      'DATABASE_URL efectiva no coincide con la base de pruebas autorizada. ' +
         'Los helpers destructivos se niegan a correr.',
     );
   }

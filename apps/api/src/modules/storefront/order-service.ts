@@ -7,7 +7,12 @@ import { createCheckoutRepository, type CheckoutRepository } from './checkout-re
 import { createOrderRepository, type OrderRepository, type OrderRow } from './order-repository.js';
 import { cartDeps, type CartDeps, type CartOwner } from './cart-service.js';
 import { storefrontDeps, type ResolvedStore, type StorefrontDeps } from './service.js';
-import { getShippingTotal } from './shipping-config.service.js';
+import {
+  getShippingQuote,
+  requireShippingMethod,
+  shippingTotalOf,
+  type QuoteFulfillment,
+} from './shipping-config.service.js';
 
 export interface OrderDeps extends StorefrontDeps, CartDeps {
   checkout: CheckoutRepository;
@@ -40,6 +45,16 @@ export interface OrderItemView {
   lineTotal: string;
 }
 
+function fulfillmentOf(order: OrderRow): QuoteFulfillment {
+  if (order.fulfillmentType === 'PICKUP') {
+    return 'pickup';
+  }
+  if (order.fulfillmentType === 'DELIVERY') {
+    return 'delivery';
+  }
+  return order.addressJson === null || order.addressJson === undefined ? null : 'delivery';
+}
+
 export interface OrderView {
   order: {
     id: string;
@@ -52,6 +67,7 @@ export interface OrderView {
     total: string;
     contact: unknown;
     address: unknown;
+    fulfillment: QuoteFulfillment;
     shippingMethod: string | null;
     paymentMethod: string | null;
     createdAt: string;
@@ -133,6 +149,7 @@ export async function toOrderView(
       total: moneyOf(order.total),
       contact: order.contactJson,
       address: order.addressJson,
+      fulfillment: fulfillmentOf(order),
       shippingMethod: order.shippingMethod,
       paymentMethod: order.paymentMethod,
       createdAt: order.createdAt.toISOString(),
@@ -194,21 +211,29 @@ function requireReviewComplete(session: {
   currentStep: string;
   contactJson: unknown;
   addressJson: unknown;
+  fulfillmentType: 'PICKUP' | 'DELIVERY' | null;
   shippingMethod: string | null;
   paymentMethod: string | null;
 }): void {
   if (session.currentStep !== 'REVIEW') {
     throw new AppError(422, 'CHECKOUT_INCOMPLETE', 'La compra aún no está lista para confirmar');
   }
+  const needsAddress = session.fulfillmentType !== 'PICKUP';
   const missing =
     session.contactJson === null ||
     session.contactJson === undefined ||
-    session.addressJson === null ||
-    session.addressJson === undefined ||
+    (needsAddress && (session.addressJson === null || session.addressJson === undefined)) ||
     session.shippingMethod === null ||
     session.paymentMethod === null;
   if (missing) {
     throw new AppError(422, 'CHECKOUT_INCOMPLETE', 'Faltan datos de la compra');
+  }
+  if (session.paymentMethod === 'mercadopago') {
+    throw new AppError(
+      422,
+      'PAYMENT_METHOD_UNAVAILABLE',
+      'Mercado Pago no está disponible: elegí efectivo o transferencia',
+    );
   }
 }
 
@@ -227,20 +252,21 @@ export async function createOrder(
   const db = requireDb();
   try {
     const outcome = await db.$transaction(async (tx) => {
-      const session = await tx.checkoutSession.findUnique({ where: { id: checkoutId } });
+      const now = Date.now();
+      const initial = await tx.checkoutSession.findUnique({ where: { id: checkoutId } });
       if (
-        !session ||
-        session.storeId !== store.id ||
-        session.tenantId !== store.tenantId ||
-        session.ownerKey !== owner.ownerKey
+        !initial ||
+        initial.storeId !== store.id ||
+        initial.tenantId !== store.tenantId ||
+        initial.ownerKey !== owner.ownerKey
       ) {
         throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
       }
-      if (session.status === 'COMPLETED') {
+      if (initial.status === 'COMPLETED') {
         // La sesión ya generó su pedido (carrera o reintento tardío que
         // resolvió antes del commit): se devuelve el existente.
         const existing = await tx.order.findUnique({
-          where: { checkoutId: session.id },
+          where: { checkoutId: initial.id },
           select: { id: true },
         });
         if (!existing) {
@@ -248,16 +274,53 @@ export async function createOrder(
         }
         return { duplicateId: existing.id as string | null, orderId: null as string | null };
       }
-      if (session.status !== 'ACTIVE') {
+      if (initial.status !== 'ACTIVE') {
         throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
       }
-      if (session.expiresAt.getTime() <= Date.now()) {
-        await tx.checkoutSession.update({
-          where: { id: session.id },
-          data: { status: 'EXPIRED' },
-        });
-        throw new AppError(410, 'CHECKOUT_EXPIRED', 'La compra expiró');
+
+      // Claim atómico: la sesión pasa a COMPLETED antes de crear el pedido y
+      // retiene el lock de fila hasta el commit. Cancelar/expirar solo pueden
+      // ganar antes de este claim; después su transición condicional no aplica.
+      const claimed = await tx.checkoutSession.updateMany({
+        where: {
+          id: initial.id,
+          status: 'ACTIVE',
+          currentStep: 'REVIEW',
+          expiresAt: { gt: new Date(now) },
+        },
+        data: { status: 'COMPLETED' },
+      });
+      if (claimed.count === 0) {
+        const current = await tx.checkoutSession.findUnique({ where: { id: initial.id } });
+        if (!current) {
+          throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
+        }
+        if (current.status === 'COMPLETED') {
+          const existing = await tx.order.findUnique({
+            where: { checkoutId: current.id },
+            select: { id: true },
+          });
+          if (!existing) {
+            throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
+          }
+          return { duplicateId: existing.id as string | null, orderId: null as string | null };
+        }
+        if (current.status === 'ACTIVE' && current.expiresAt.getTime() <= now) {
+          await tx.checkoutSession.updateMany({
+            where: { id: current.id, status: 'ACTIVE' },
+            data: { status: 'EXPIRED' },
+          });
+          throw new AppError(410, 'CHECKOUT_EXPIRED', 'La compra expiró');
+        }
+        if (current.status === 'ACTIVE') {
+          requireReviewComplete(current);
+        }
+        throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
       }
+
+      const session = await tx.checkoutSession.findUniqueOrThrow({
+        where: { id: initial.id },
+      });
       requireReviewComplete(session);
       const cartRow = await tx.cart.findUnique({ where: { id: session.cartId } });
       if (!cartRow) {
@@ -336,9 +399,23 @@ export async function createOrder(
           'El método de envío es obligatorio: confirmá la selección en REVIEW',
         );
       }
-      const shippingTotal = await getShippingTotal(store.id, shippingMethod);
-      assertShippingReviewMatches(session, shippingMethod, shippingTotal);
-      const shippingCents = Math.round(shippingTotal * 100);
+      const quote = await getShippingQuote(tx, {
+        storeId: store.id,
+        subtotal: (subtotalCents / 100).toFixed(2),
+        fulfillment:
+          session.fulfillmentType === 'PICKUP'
+            ? 'pickup'
+            : session.fulfillmentType === 'DELIVERY'
+              ? 'delivery'
+              : session.addressJson === null || session.addressJson === undefined
+                ? null
+                : 'delivery',
+        address: session.addressJson,
+      });
+      requireShippingMethod(quote, shippingMethod);
+      const currentShippingCents = Math.round(Number(shippingTotalOf(quote, shippingMethod)) * 100);
+      assertShippingReviewMatches(session, shippingMethod, currentShippingCents / 100);
+      const shippingCents = currentShippingCents;
       const totalCents = subtotalCents + shippingCents;
 
       // Numeración secuencial por tenant, atómica en la transacción.
@@ -363,6 +440,7 @@ export async function createOrder(
           total: (totalCents / 100).toFixed(2),
           contactJson: (session.contactJson ?? undefined) as Prisma.InputJsonValue | undefined,
           addressJson: (session.addressJson ?? undefined) as Prisma.InputJsonValue | undefined,
+          fulfillmentType: session.fulfillmentType ?? undefined,
           shippingMethod: session.shippingMethod,
           paymentMethod: session.paymentMethod,
           items: {
@@ -421,11 +499,6 @@ export async function createOrder(
           },
         });
       }
-      // Conversión a pedido, no pago: COMPLETED cierra la sesión REVIEW.
-      await tx.checkoutSession.update({
-        where: { id: session.id },
-        data: { status: 'COMPLETED' },
-      });
       return { duplicateId: null as string | null, orderId: created.id as string | null };
     });
     const full = await deps.orders.findByCheckout(checkoutId);
@@ -503,13 +576,27 @@ export async function findOrderBySessionToken(
   return viewWithExpiry(deps, order);
 }
 
-// Orden de bloqueos documentado (todas las operaciones lo respetan):
+// Orden de bloqueos para operaciones sobre un pedido existente:
 // pedido → reservas (por variantId) → variantes (por variantId, vía UPDATE
 // condicional) → sesión/tenant. Nunca en orden inverso.
+async function lockOrderForUpdate(
+  tx: Prisma.TransactionClient,
+  orderId: string,
+): Promise<OrderRow | null> {
+  const locked = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "orders" WHERE "id" = ${orderId} FOR UPDATE
+  `;
+  if (locked.length === 0) {
+    return null;
+  }
+  return tx.order.findUnique({ where: { id: orderId } });
+}
 
 // Libera UNA reserva con guarda de estado: solo transiciona ACTIVE→target
 // una vez; reintentos concurrentes ven 0 filas y son no-op sin tocar stock.
-async function releaseReservation(
+// También la usa la cancelación administrativa (B7.3b) para no duplicar el
+// mecanismo de liberación.
+export async function releaseReservation(
   tx: Prisma.TransactionClient,
   tenantId: string,
   reservation: { id: string; orderId: string; variantId: string; quantity: number },
@@ -517,7 +604,7 @@ async function releaseReservation(
   reason: string,
 ): Promise<boolean> {
   const claimed = await tx.stockReservation.updateMany({
-    where: { id: reservation.id, status: 'ACTIVE' },
+    where: { id: reservation.id, tenantId, status: 'ACTIVE' },
     data: { status: target },
   });
   if (claimed.count === 0) {
@@ -557,6 +644,82 @@ async function releaseReservation(
   return true;
 }
 
+export interface LockedReservationExpiry {
+  expired: boolean;
+  active: Array<{
+    id: string;
+    orderId: string;
+    variantId: string;
+    quantity: number;
+    expiresAt: Date;
+  }>;
+}
+
+// Núcleo de la expiración perezosa para un pedido YA bloqueado con
+// `FOR UPDATE`. El llamador debe mantener el lock del pedido hasta el commit:
+// así la expiración y cualquier acción administrativa se serializan. Libera
+// solo las reservas vencidas y, si no queda ninguna ACTIVE, cancela el pedido
+// PENDING con `order.expired`. Devuelve las reservas que siguen activas.
+export async function expireOrderReservationsLocked(
+  tx: Prisma.TransactionClient,
+  order: Pick<OrderRow, 'id' | 'tenantId' | 'number' | 'status'>,
+  now: Date = new Date(),
+): Promise<LockedReservationExpiry> {
+  if (order.status !== 'PENDING') {
+    return { expired: false, active: [] };
+  }
+  const actives = await tx.stockReservation.findMany({
+    where: { orderId: order.id, tenantId: order.tenantId, status: 'ACTIVE' },
+    orderBy: { variantId: 'asc' },
+    select: {
+      id: true,
+      orderId: true,
+      tenantId: true,
+      variantId: true,
+      quantity: true,
+      expiresAt: true,
+    },
+  });
+  let changed = false;
+  for (const reservation of actives) {
+    if (reservation.expiresAt.getTime() > now.getTime()) {
+      continue;
+    }
+    const done = await releaseReservation(
+      tx,
+      order.tenantId,
+      reservation,
+      'EXPIRED',
+      `Vencimiento reserva pedido ${order.number}`,
+    );
+    changed = changed || done;
+  }
+  if (!changed) {
+    return { expired: false, active: actives };
+  }
+  const remaining = await tx.stockReservation.findMany({
+    where: { orderId: order.id, tenantId: order.tenantId, status: 'ACTIVE' },
+    orderBy: { variantId: 'asc' },
+    select: {
+      id: true,
+      orderId: true,
+      variantId: true,
+      quantity: true,
+      expiresAt: true,
+    },
+  });
+  if (remaining.length === 0) {
+    const cancelled = await tx.order.updateMany({
+      where: { id: order.id, tenantId: order.tenantId, status: 'PENDING' },
+      data: { status: 'CANCELLED' },
+    });
+    if (cancelled.count === 1) {
+      await tx.orderEvent.create({ data: { orderId: order.id, action: 'order.expired' } });
+    }
+  }
+  return { expired: true, active: remaining };
+}
+
 // Expiración perezosa e idempotente (sin scheduler): las reservas ACTIVE
 // vencidas (now >= expiresAt) se liberan y, si no queda ninguna ACTIVE, el
 // pedido PENDING pasa a CANCELLED. Todo en una transacción; concurrentes
@@ -569,37 +732,12 @@ export async function expireOrderReservations(
   const db = requireDb();
   void deps;
   return db.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({ where: { id: orderId } });
+    const order = await lockOrderForUpdate(tx, orderId);
     if (!order || order.status !== 'PENDING') {
       return { expired: false };
     }
-    const actives = await tx.stockReservation.findMany({
-      where: { orderId, status: 'ACTIVE' },
-      orderBy: { variantId: 'asc' },
-    });
-    let changed = false;
-    for (const reservation of actives) {
-      if (reservation.expiresAt.getTime() > now.getTime()) {
-        continue;
-      }
-      const done = await releaseReservation(
-        tx,
-        order.tenantId,
-        reservation,
-        'EXPIRED',
-        `Vencimiento reserva pedido ${order.number}`,
-      );
-      changed = changed || done;
-    }
-    if (!changed) {
-      return { expired: false };
-    }
-    const remaining = await tx.stockReservation.count({ where: { orderId, status: 'ACTIVE' } });
-    if (remaining === 0) {
-      await tx.order.update({ where: { id: orderId }, data: { status: 'CANCELLED' } });
-      await tx.orderEvent.create({ data: { orderId, action: 'order.expired' } });
-    }
-    return { expired: true };
+    const result = await expireOrderReservationsLocked(tx, order, now);
+    return { expired: result.expired };
   });
 }
 
@@ -624,27 +762,37 @@ export async function cancelOrder(
   }
   const db = requireDb();
   await db.$transaction(async (tx) => {
+    const locked = await lockOrderForUpdate(tx, found.id);
+    if (!locked) {
+      throw new AppError(404, 'ORDER_NOT_FOUND', 'Pedido no encontrado');
+    }
+    if (locked.status === 'CANCELLED') {
+      return;
+    }
+    if (locked.status !== 'PENDING') {
+      throw new AppError(422, 'ORDER_NOT_CANCELLABLE', 'El pedido ya no se puede cancelar');
+    }
     const claimed = await tx.order.updateMany({
-      where: { id: found.id, status: 'PENDING' },
+      where: { id: locked.id, status: 'PENDING' },
       data: { status: 'CANCELLED' },
     });
     if (claimed.count === 0) {
       return;
     }
     const actives = await tx.stockReservation.findMany({
-      where: { orderId: found.id, status: 'ACTIVE' },
+      where: { orderId: locked.id, status: 'ACTIVE' },
       orderBy: { variantId: 'asc' },
     });
     for (const reservation of actives) {
       await releaseReservation(
         tx,
-        found.tenantId,
+        locked.tenantId,
         reservation,
         'RELEASED',
-        `Cancelación pedido ${found.number}`,
+        `Cancelación pedido ${locked.number}`,
       );
     }
-    await tx.orderEvent.create({ data: { orderId: found.id, action: 'order.cancelled' } });
+    await tx.orderEvent.create({ data: { orderId: locked.id, action: 'order.cancelled' } });
   });
   const fresh = await deps.orders.findByNumber(store.tenantId, number);
   if (!fresh) {

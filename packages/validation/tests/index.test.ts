@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  adminOrderCancelSchema,
+  adminOrderFilterSchema,
+  adminOrderQuerySchema,
+  adminOrderStatusChangeSchema,
+  adminOrderTransferRejectSchema,
+  auditLogQuerySchema,
   cartValidateSchema,
   categoryCreateSchema,
   categoryUpdateSchema,
@@ -7,12 +13,16 @@ import {
   healthResponseSchema,
   loginSchema,
   membershipCreateSchema,
+  membershipRoleUpdateSchema,
   movementQuerySchema,
   paginationSchema,
   productCreateSchema,
   productUpdateSchema,
   publicProductQuerySchema,
   registerSchema,
+  shippingCoveragePreviewSchema,
+  shippingSettingsSchema,
+  shippingZoneInputSchema,
   stockAdjustSchema,
   stockInboundSchema,
   stockOutboundSchema,
@@ -110,6 +120,14 @@ describe('membershipCreateSchema', () => {
     expect(() =>
       membershipCreateSchema.parse({ email: 'a@b.local', role: 'PLATFORM_ADMIN' }),
     ).toThrow();
+  });
+});
+
+describe('membershipRoleUpdateSchema', () => {
+  it('admite ADMIN y STAFF, pero no transfiere la propiedad', () => {
+    expect(membershipRoleUpdateSchema.parse({ role: 'ADMIN' })).toEqual({ role: 'ADMIN' });
+    expect(membershipRoleUpdateSchema.parse({ role: 'STAFF' })).toEqual({ role: 'STAFF' });
+    expect(() => membershipRoleUpdateSchema.parse({ role: 'OWNER' })).toThrow();
   });
 });
 
@@ -278,6 +296,95 @@ describe('publicProductQuerySchema', () => {
   });
 });
 
+const validShippingZone = {
+  name: 'CABA',
+  provinceCode: 'C',
+  city: 'CABA',
+  postalCodePrefix: '',
+  isActive: false,
+  methods: [],
+};
+
+describe('shippingZoneInputSchema', () => {
+  it('rechaza una ciudad que se normaliza a vacía', () => {
+    expect(() =>
+      shippingZoneInputSchema.parse({ ...validShippingZone, city: '!!! ...' }),
+    ).toThrow();
+    expect(shippingZoneInputSchema.parse({ ...validShippingZone, city: 'Lanús' })).toBeDefined();
+    expect(shippingZoneInputSchema.parse({ ...validShippingZone, city: null })).toBeDefined();
+  });
+
+  it('solo admite tarifas almacenadas mayores a cero', () => {
+    const method = { method: 'local_delivery' as const, price: '0.00', isActive: false };
+    expect(() =>
+      shippingZoneInputSchema.parse({ ...validShippingZone, methods: [method] }),
+    ).toThrow();
+    expect(() =>
+      shippingZoneInputSchema.parse({
+        ...validShippingZone,
+        methods: [{ ...method, price: '10.00' }],
+      }),
+    ).toBeDefined();
+    expect(() =>
+      shippingZoneInputSchema.parse({
+        ...validShippingZone,
+        methods: [{ method: 'local_delivery', price: null, isActive: true }],
+      }),
+    ).toThrow();
+  });
+});
+
+describe('shippingCoveragePreviewSchema', () => {
+  it('acepta la misma dirección mínima que el checkout', () => {
+    expect(
+      shippingCoveragePreviewSchema.parse({
+        province: 'B',
+        city: 'Lanús Oeste',
+        postalCode: '1824',
+      }),
+    ).toEqual({ province: 'B', city: 'Lanús Oeste', postalCode: '1824' });
+  });
+
+  it('rechaza provincia o ciudad vacías y códigos postales demasiado cortos', () => {
+    expect(() =>
+      shippingCoveragePreviewSchema.parse({ province: '', city: 'Lanús', postalCode: '1824' }),
+    ).toThrow('La provincia es obligatoria');
+    expect(() =>
+      shippingCoveragePreviewSchema.parse({ province: 'B', city: ' ', postalCode: '1824' }),
+    ).toThrow('La ciudad es obligatoria');
+    expect(() =>
+      shippingCoveragePreviewSchema.parse({ province: 'B', city: 'Lanús', postalCode: '18' }),
+    ).toThrow('El código postal no es válido');
+  });
+});
+
+describe('shippingSettingsSchema', () => {
+  it('rechaza habilitar envío gratis aunque tenga un umbral positivo', () => {
+    const base = {
+      pickupAddress: null,
+      pickupHours: null,
+      freeShippingEnabled: true,
+      freeShippingThreshold: '50000.00',
+    };
+    expect(() => shippingSettingsSchema.parse(base)).toThrow(
+      'El envío gratis no está disponible por política comercial.',
+    );
+  });
+
+  it('normaliza el envío gratis a deshabilitado y sin umbral', () => {
+    const parsed = shippingSettingsSchema.parse({
+      pickupAddress: null,
+      pickupHours: null,
+      freeShippingEnabled: false,
+      freeShippingThreshold: '50000.00',
+    });
+    expect(parsed).toMatchObject({
+      freeShippingEnabled: false,
+      freeShippingThreshold: null,
+    });
+  });
+});
+
 describe('cartValidateSchema', () => {
   it('acepta hasta 50 líneas con cantidades 1-99', () => {
     expect(cartValidateSchema.parse({ items: [{ variantId: 'v1', quantity: 2 }] })).toBeDefined();
@@ -286,6 +393,113 @@ describe('cartValidateSchema', () => {
     expect(() =>
       cartValidateSchema.parse({
         items: Array.from({ length: 51 }, (_, i) => ({ variantId: `v${i}`, quantity: 1 })),
+      }),
+    ).toThrow();
+  });
+});
+
+describe('acciones administrativas de pedidos', () => {
+  it('exige un motivo de cancelación de al menos 3 caracteres', () => {
+    expect(adminOrderCancelSchema.parse({ reason: '  Pago no recibido  ' })).toEqual({
+      reason: 'Pago no recibido',
+    });
+    expect(() => adminOrderCancelSchema.parse({})).toThrow();
+    expect(() => adminOrderCancelSchema.parse({ reason: '  si  ' })).toThrow();
+    expect(() => adminOrderCancelSchema.parse({ reason: 'x'.repeat(301) })).toThrow();
+  });
+
+  it('solo acepta estados objetivo del avance administrativo', () => {
+    for (const status of ['CONFIRMED', 'PREPARING', 'SHIPPED', 'DELIVERED'] as const) {
+      expect(adminOrderStatusChangeSchema.parse({ status })).toEqual({ status });
+    }
+    expect(adminOrderStatusChangeSchema.parse({ status: 'SHIPPED', reason: 'Despachado' })).toEqual(
+      { status: 'SHIPPED', reason: 'Despachado' },
+    );
+    for (const status of ['PENDING', 'CANCELLED', 'REFUNDED', 'UNKNOWN']) {
+      expect(() => adminOrderStatusChangeSchema.parse({ status })).toThrow();
+    }
+  });
+
+  it('exige motivo para rechazar una transferencia', () => {
+    expect(adminOrderTransferRejectSchema.parse({ reason: 'Comprobante inválido' })).toEqual({
+      reason: 'Comprobante inválido',
+    });
+    expect(() => adminOrderTransferRejectSchema.parse({})).toThrow();
+  });
+});
+
+describe('filtros administrativos de pedidos', () => {
+  it('acepta búsqueda por cliente y un rango de fechas ISO', () => {
+    const parsed = adminOrderQuerySchema.parse({
+      search: '  Ana  ',
+      from: '2026-11-01T03:00:00.000Z',
+      to: '2026-11-30T02:59:59.999Z',
+    });
+    expect(parsed.search).toBe('Ana');
+    expect(parsed.from).toBeInstanceOf(Date);
+    expect(parsed.from?.toISOString()).toBe('2026-11-01T03:00:00.000Z');
+    expect(parsed.to?.toISOString()).toBe('2026-11-30T02:59:59.999Z');
+    expect(parsed.page).toBe(1);
+    expect(parsed.pageSize).toBe(20);
+  });
+
+  it('rechaza búsquedas demasiado cortas o largas', () => {
+    expect(() => adminOrderQuerySchema.parse({ search: 'A' })).toThrow();
+    expect(() => adminOrderQuerySchema.parse({ search: 'x'.repeat(101) })).toThrow();
+  });
+
+  it('rechaza fechas sin offset o inválidas', () => {
+    expect(() => adminOrderQuerySchema.parse({ from: '2026-11-01' })).toThrow();
+    expect(() => adminOrderQuerySchema.parse({ to: 'no-es-fecha' })).toThrow();
+  });
+
+  it('rechaza un rango invertido', () => {
+    expect(() =>
+      adminOrderQuerySchema.parse({
+        from: '2026-11-30T00:00:00.000Z',
+        to: '2026-11-01T00:00:00.000Z',
+      }),
+    ).toThrow();
+  });
+
+  it('reutiliza los filtros acotados para la exportación CSV', () => {
+    const parsed = adminOrderFilterSchema.parse({
+      status: 'DELIVERED',
+      search: 'ana',
+      from: '2026-11-01T03:00:00.000Z',
+    });
+    expect(parsed).toMatchObject({ status: 'DELIVERED', search: 'ana' });
+    expect(parsed.from).toBeInstanceOf(Date);
+    expect(() =>
+      adminOrderFilterSchema.parse({
+        from: '2026-11-30T00:00:00.000Z',
+        to: '2026-11-01T00:00:00.000Z',
+      }),
+    ).toThrow();
+  });
+});
+
+describe('filtros de auditoría', () => {
+  it('acepta acción y rango ISO con paginación por defecto', () => {
+    const parsed = auditLogQuerySchema.parse({
+      action: '  order.exported  ',
+      from: '2026-11-01T03:00:00.000Z',
+      to: '2026-11-30T02:59:59.999Z',
+    });
+    expect(parsed.action).toBe('order.exported');
+    expect(parsed.from).toBeInstanceOf(Date);
+    expect(parsed.page).toBe(1);
+    expect(parsed.pageSize).toBe(20);
+  });
+
+  it('rechaza acciones vacías, fechas sin offset y rangos invertidos', () => {
+    expect(() => auditLogQuerySchema.parse({ action: '   ' })).toThrow();
+    expect(() => auditLogQuerySchema.parse({ action: 'x'.repeat(101) })).toThrow();
+    expect(() => auditLogQuerySchema.parse({ from: '2026-11-01' })).toThrow();
+    expect(() =>
+      auditLogQuerySchema.parse({
+        from: '2026-11-30T00:00:00.000Z',
+        to: '2026-11-01T00:00:00.000Z',
       }),
     ).toThrow();
   });

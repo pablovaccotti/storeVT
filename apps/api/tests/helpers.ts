@@ -34,6 +34,8 @@ export async function cleanIdentityTables(): Promise<void> {
   await db.productVariant.deleteMany();
   await db.product.deleteMany();
   await db.category.deleteMany();
+  await db.shippingZone.deleteMany();
+  await db.storeShippingConfig.deleteMany();
   await db.store.deleteMany();
   await db.session.deleteMany();
   await db.auditLog.deleteMany();
@@ -63,6 +65,8 @@ export async function cleanCatalogTables(): Promise<void> {
   await db.productVariant.deleteMany();
   await db.product.deleteMany();
   await db.category.deleteMany();
+  await db.shippingZone.deleteMany();
+  await db.storeShippingConfig.deleteMany();
 }
 
 export function uniqueEmail(prefix: string): string {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, apiGet, apiPost, readCsrfToken } from './api.js';
+import { ApiError, apiDownload, apiGet, apiPost, readCsrfToken } from './api.js';
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -50,6 +50,49 @@ describe('apiGet', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
     const error = await apiGet('/x').catch((err: unknown) => err);
     expect((error as ApiError).code).toBe('NETWORK_ERROR');
+  });
+});
+
+describe('apiDownload', () => {
+  it('devuelve el blob y los metadatos de la exportación', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('order_number\r\n7\r\n', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="pedidos-20261118.csv"',
+          'X-Export-Rows': '1',
+          'X-Export-Truncated': 'false',
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await apiDownload('/tenants/t1/orders/export');
+
+    expect(result.filename).toBe('pedidos-20261118.csv');
+    expect(result.rows).toBe(1);
+    expect(result.truncated).toBe(false);
+    expect(await result.blob.text()).toContain('order_number');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/tenants/t1/orders/export',
+      expect.objectContaining({ credentials: 'include' }),
+    );
+  });
+
+  it('traduce los errores JSON del servidor', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(400, {
+          error: { code: 'VALIDATION_ERROR', message: 'La fecha desde no puede ser posterior' },
+        }),
+      ),
+    );
+
+    const error = await apiDownload('/tenants/t1/orders/export').catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe('VALIDATION_ERROR');
   });
 });
 

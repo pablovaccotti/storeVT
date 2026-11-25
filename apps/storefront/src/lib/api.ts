@@ -277,9 +277,29 @@ export interface CheckoutReviewInfo {
   total: string | null;
 }
 
+export type QuoteFulfillment = 'pickup' | 'delivery' | null;
+
+export interface ShippingQuoteMethod {
+  method: 'pickup' | 'local_delivery' | 'standard_shipping';
+  label: string;
+  total: string;
+  baseTotal: string;
+  freeShippingApplied: boolean;
+  zoneId: string | null;
+}
+
+export interface ShippingQuote {
+  fulfillment: QuoteFulfillment;
+  coverage: 'ADDRESS_REQUIRED' | 'COVERED' | 'NOT_COVERED' | 'RATES_UNAVAILABLE';
+  methods: ShippingQuoteMethod[];
+  pickup: { address: string; hours: string; coordinationNote: string };
+  freeShipping: { enabled: boolean; threshold: string | null; applied: boolean };
+}
+
 export interface CheckoutSessionInfo {
   status: string;
   currentStep: string;
+  fulfillment: QuoteFulfillment;
   contact: Record<string, unknown> | null;
   address: Record<string, unknown> | null;
   shippingMethod: string | null;
@@ -291,6 +311,7 @@ export interface CheckoutSessionInfo {
 export interface CheckoutView {
   session: CheckoutSessionInfo;
   cart: ServerCartView;
+  shipping: ShippingQuote | null;
 }
 
 export const startCheckout = (storeSlug: string): Promise<CheckoutView> =>
@@ -346,6 +367,7 @@ export interface OrderView {
     total: string;
     contact: unknown;
     address: unknown;
+    fulfillment: QuoteFulfillment;
     shippingMethod: string | null;
     paymentMethod: string | null;
     createdAt: string;

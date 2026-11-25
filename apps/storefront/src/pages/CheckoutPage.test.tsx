@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CheckoutPage } from './CheckoutPage.js';
 import * as api from '../lib/api.js';
-import { ApiError } from '../lib/api.js';
+import { ApiError, type CheckoutView } from '../lib/api.js';
 
 vi.mock('../lib/api.js', async (original) => ({
   ...((await original()) as object),
@@ -29,12 +29,14 @@ const item = {
   stock: 4,
 };
 
-function checkoutView(step: string, contact: Record<string, unknown> | null = null) {
+function checkoutView(step: string, contact: Record<string, unknown> | null = null): CheckoutView {
   const reviewed = step === 'REVIEW';
+  const hasDelivery = step !== 'CONTACT';
   return {
     session: {
       status: 'ACTIVE',
       currentStep: step,
+      fulfillment: hasDelivery ? 'delivery' : null,
       contact,
       address: null,
       shippingMethod: reviewed ? 'local_delivery' : null,
@@ -61,6 +63,36 @@ function checkoutView(step: string, contact: Record<string, unknown> | null = nu
       currency: 'ARS',
       okCount: 1,
       totalCount: 1,
+    },
+    shipping: {
+      fulfillment: hasDelivery ? 'delivery' : null,
+      coverage: hasDelivery ? 'COVERED' : 'ADDRESS_REQUIRED',
+      methods: hasDelivery
+        ? [
+            {
+              method: 'local_delivery',
+              label: 'Entrega local',
+              total: '5000.00',
+              baseTotal: '5000.00',
+              freeShippingApplied: false,
+              zoneId: 'zone-1',
+            },
+            {
+              method: 'standard_shipping',
+              label: 'Envío estándar',
+              total: '10000.00',
+              baseTotal: '10000.00',
+              freeShippingApplied: false,
+              zoneId: 'zone-1',
+            },
+          ]
+        : [],
+      pickup: {
+        address: 'Molinedo 2502, Lanús Oeste',
+        hours: 'Lunes a sábado, de 10:00 a 17:00',
+        coordinationNote: 'Coordinamos la entrega por teléfono antes de despachar.',
+      },
+      freeShipping: { enabled: false, threshold: null, applied: false },
     },
   };
 }
@@ -245,16 +277,84 @@ describe('CheckoutPage', () => {
     expect(screen.getByRole('button', { name: 'Confirmar compra' })).toBeDisabled();
   });
 
-  it('no permite confirmar si el envío no está disponible', async () => {
+  it('ofrece volver a entrega o elegir retiro si no hay tarifas de envío', async () => {
+    const user = userEvent.setup();
+    const blocked = checkoutView('SHIPPING');
+    blocked.session.address = {
+      street: 'Av. Siempre Viva',
+      number: '742',
+      city: 'CABA',
+      province: 'Buenos Aires',
+      postalCode: 'C1414',
+    };
+    blocked.shipping = {
+      ...blocked.shipping!,
+      coverage: 'NOT_COVERED',
+      methods: [],
+    };
+    vi.mocked(api.startCheckout).mockResolvedValue(blocked);
+    vi.mocked(api.advanceCheckout).mockResolvedValue({
+      ...checkoutView('ADDRESS'),
+      session: { ...checkoutView('ADDRESS').session, fulfillment: 'pickup' },
+    });
+
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'Volver a entrega' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Elegir retiro en local' }));
+    expect(api.advanceCheckout).toHaveBeenCalledWith('tienda', 'ADDRESS', {
+      fulfillment: 'pickup',
+    });
+    expect(await screen.findByLabelText('Forma de entrega')).toHaveValue('pickup');
+  });
+
+  it.each([
+    ['SHIPPING_UNAVAILABLE', 'Revisar entrega', /No hay una tarifa de envío confirmada/],
+    [
+      'SHIPPING_NOT_COVERED',
+      'Cambiar dirección o retirar',
+      /no está dentro de una zona de entrega habilitada/,
+    ],
+    ['SHIPPING_ADDRESS_REQUIRED', 'Completar dirección', /Completá la dirección/],
+  ])(
+    'bloquea la confirmación ante %s y permite corregir la entrega',
+    async (code, actionLabel, message) => {
+      const user = userEvent.setup();
+      vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('REVIEW'));
+      vi.mocked(api.createOrder).mockRejectedValue(new ApiError(422, code, 'Sin tarifa'));
+      vi.mocked(api.advanceCheckout).mockResolvedValue(checkoutView('ADDRESS'));
+      renderPage();
+
+      await user.click(await screen.findByRole('button', { name: 'Confirmar compra' }));
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Confirmar compra' })).toBeDisabled();
+
+      await user.click(screen.getByRole('button', { name: actionLabel }));
+      expect(api.advanceCheckout).toHaveBeenCalledWith(
+        'tienda',
+        'ADDRESS',
+        expect.objectContaining({ fulfillment: 'delivery' }),
+      );
+      expect(await screen.findByLabelText('Forma de entrega')).toBeInTheDocument();
+    },
+  );
+
+  it('permite volver a elegir el método ante SHIPPING_METHOD_INVALID', async () => {
     const user = userEvent.setup();
     vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('REVIEW'));
     vi.mocked(api.createOrder).mockRejectedValue(
-      new ApiError(503, 'SHIPPING_UNAVAILABLE', 'Sin tarifa'),
+      new ApiError(422, 'SHIPPING_METHOD_INVALID', 'Método inválido'),
     );
+    vi.mocked(api.advanceCheckout).mockResolvedValue(checkoutView('SHIPPING'));
     renderPage();
 
     await user.click(await screen.findByRole('button', { name: 'Confirmar compra' }));
-    expect(await screen.findByText(/No hay una tarifa de envío confirmada/)).toBeInTheDocument();
+    expect(await screen.findByText(/El método de envío no es válido/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Confirmar compra' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Elegir otro método' }));
+    expect(api.advanceCheckout).toHaveBeenCalledWith('tienda', 'SHIPPING', {
+      method: 'local_delivery',
+    });
+    expect(await screen.findByLabelText('Método de envío')).toBeInTheDocument();
   });
 });

@@ -32,7 +32,7 @@ como tal (sin afirmaciones de certificación legal).
   suspensión). Roles: OWNER gestiona miembros; ADMIN opera tiendas;
   STAFF solo lectura en estos endpoints.
 
-## 4. Carrito y checkout (B5.0/B5.1/B5.2c, implementado en código)
+## 4. Carrito y checkout (B5.0/B5.1/B5.2c; B5.2c requiere migración 16)
 
 - **Carrito:** identidad por `ownerKey` (usuario o invitado). El invitado usa
   un token aleatorio de 256 bits; el servidor guarda solo su SHA-256 y lo
@@ -42,14 +42,27 @@ como tal (sin afirmaciones de certificación legal).
 - **Checkout:** `CheckoutSession` con token propio, también hasheado, cookie
   `checkout` y expiración perezosa. Cada paso se revalida contra lo persistido;
   `currentStep` del cliente no se acepta como autoridad. Las mutaciones con
-  sesión exigen CSRF; el acceso es por dueño exacto con 404 genérico.
+  sesión exigen CSRF; el acceso es por dueño exacto con 404 genérico. Los
+  avances concurrentes se serializan con `SELECT ... FOR UPDATE` y las
+  respuestas de checkout llevan `Cache-Control: no-store`.
 - **Importes:** subtotal, envío y total se calculan en el servidor a partir de
   precios de variante y de la baseline persistida; el navegador solo envía
   selecciones. Cambios de precio/stock o de tarifa bloquean el avance
   (`SHIPPING_CHANGED`, `CART_CHANGED`).
-- **Envío:** `StoreShippingConfig` no tiene endpoint de escritura en esta
-  etapa. Sin configuración real, producción responde `SHIPPING_UNAVAILABLE`
-  (503); no hay tarifas ni claves de proveedor.
+- **Envío:** pickup no exige dirección ni cobra; delivery usa una dirección
+  validada y una cotización server-side por zona. El cliente solo elige un
+  método; nunca envía precios. Sin zonas activas no hay entrega inventada:
+  `SHIPPING_UNAVAILABLE` (503), mientras retiro sigue disponible.
+- **Administración de envíos:** `GET/PUT .../shipping` y `POST/PUT
+.../shipping/zones` exigen OWNER/ADMIN, membresía vigente del tenant y CSRF
+  en mutaciones. El store se valida dentro del tenant (ajeno → 404), las
+  tarifas se validan con Zod y las mutaciones se auditan. La UI `/envios` solo
+  oculta acciones; el backend autoriza.
+- **Migración:** `store_shipping_configs`/`abandon_tokens` provienen de
+  `20261021120000_shipping_abandon_review`, aplicada en DEV y TEST (15/15).
+  `20261021130000_shipping_zones` está validada solo en una base aislada y
+  **no aplicada** a DEV/TEST. El código nuevo depende de ella y no debe
+  desplegarse antes de migrar. No se cargaron tarifas reales.
 
 ## 5. Pedidos, reservas y abandono (B5.2a/B5.2b/B5.3, parcial)
 
@@ -62,6 +75,62 @@ como tal (sin afirmaciones de certificación legal).
   negativo y sin job periódico.
 - **Acceso:** consulta y cancelación solo por el dueño (`ownerKey`), con
   CSRF cuando hay sesión y sin exponer pedidos ajenos.
+- **Administración (B7.3a/B7.3b):** `GET /tenants/:tenantId/orders` y su
+  detalle exigen sesión, membresía vigente y rol OWNER/ADMIN/STAFF. Las
+  mutaciones (`POST .../cancel`, `.../status`, `.../payment/transfer/confirm`
+  y `.../payment/transfer/reject`) exigen además CSRF y rol OWNER/ADMIN;
+  STAFF conserva solo lectura. El detalle busca por `id + tenantId` (ajeno → 404) y calcula las acciones permitidas en servidor. No se aceptan
+  `tenantId`, importes ni datos financieros del cliente; los motivos se
+  validan con Zod y se guardan en el evento.
+- **Confirmación de pedido (B7.3b-R1):** el endpoint genérico de estado solo
+  habilita `PENDING → CONFIRMED` para efectivo con pago `PENDING` (cobro al
+  retirar) o cuando `paymentStatus` ya es `APPROVED` por su mecanismo
+  específico. Transferencias pendientes, Mercado Pago pendiente, métodos
+  nulos/desconocidos y pagos rechazados responden `422 PAYMENT_REQUIRED` y no
+  consumen reservas. Mercado Pago no tiene integración, webhooks ni aprobación
+  administrativa: el pedido permanece pendiente hasta una verificación
+  confiable del proveedor.
+- **Integridad del hold (B7.3b-R1):** confirmar exige al menos una reserva
+  `ACTIVE`; no se acepta un pedido sin hold válido. La expiración se ejecuta
+  dentro de la misma transacción y con el pedido bloqueado por `FOR UPDATE`,
+  de modo que no compite con una confirmación concurrente. Solo se liberan
+  reservas vencidas y, si no queda ninguna activa, el pedido pasa a
+  `CANCELLED`. Los errores `409 ORDER_RESERVATION_EXPIRED` y
+  `422 RESERVATION_REQUIRED` no exponen datos internos y obligan a recargar el
+  estado; `409 ORDER_CONFLICT` denuncia una inconsistencia entre reservas y
+  consumo. `releaseReservation` y las escrituras administrativas filtran por
+  `tenantId`.
+- **Resumen de pedidos:** `GET /tenants/:tenantId/orders/summary` es de solo
+  lectura, exige sesión, membresía vigente y rol OWNER/ADMIN/STAFF, y agrega
+  únicamente datos del tenant autenticado. No devuelve importes de venta ni
+  métricas derivadas sin definición comercial.
+- **Búsqueda, exportación y caché (B7.3c/B7.3d):** la búsqueda por cliente
+  consulta el JSON de contacto dentro del tenant; `from`/`to` se validan en el
+  borde y el rango se calcula en el navegador. La exportación CSV exige los
+  mismos roles de lectura, limita a 5.000 filas, neutraliza celdas con forma de
+  fórmula, usa `Content-Disposition: attachment` y `Cache-Control: no-store`.
+  Todas las rutas de pedidos —lectura y mutación— llevan `no-store` porque
+  contienen datos personales del comprador. La exportación no crea archivos en
+  el servidor: el navegador descarga el contenido recibido. Cada exportación
+  registra `order.exported` en `AuditLog` (actor, tenant, IP, filas y
+  truncamiento); no guarda el texto buscado, que puede ser email o teléfono.
+- **Auditoría visible (B8.1):** `GET /tenants/:tenantId/audit` es de solo
+  lectura y exige OWNER/ADMIN; STAFF recibe 403. Filtra por acción exacta y
+  período ISO, pagina con límite de 100 y devuelve solo eventos cuyo
+  `tenantId` coincide con el comercio autenticado. Los eventos globales de
+  autenticación (sin tenant) no se exponen. La respuesta lleva `no-store`
+  porque incluye IP y actividad administrativa. No hay retención,
+  exportación ni alertas de auditoría definidas.
+- **Integridad de acciones:** las mutaciones bloquean la fila con
+  `SELECT ... FOR UPDATE` y usan actualizaciones condicionales, por lo que
+  dos solicitudes concurrentes no duplican eventos ni liberan stock dos veces.
+  La cancelación solo admite pedidos `PENDING` sin pago `APPROVED` (sin
+  reembolsos) y reutiliza la liberación de reservas existente. Confirmar una
+  transferencia es una constatación manual (no hay integración de pagos) y
+  exige pedido/pago `PENDING`; rechazarla exige motivo y no libera stock por
+  sí sola. Todo queda en `OrderEvent` con actor, estados, motivo y fecha.
+- La respuesta incluye contacto y dirección del comprador, por lo que queda
+  limitada a roles internos del tenant y no se expone en el storefront.
 - **Abandono:** `AbandonToken` con hash, vencimiento 24 h y consumo
   transaccional de un solo uso. No hay endpoints, scheduler ni notificaciones,
   por lo que no existe superficie pública nueva todavía.
@@ -71,11 +140,22 @@ como tal (sin afirmaciones de certificación legal).
 - Recuperación de contraseña y verificación de email (requiere proveedor).
 - Pagos reales: Mercado Pago, verificación de firma de webhooks, idempotencia,
   conciliación y reembolsos. No debe almacenarse ningún dato de tarjeta.
-- Suite de integración posterior a B5.2c/B5.3 y E2E de navegador.
-- Checkout de producción: tarifas reales cargadas y probadas.
+- Suite API/E2E: la API reportó **204/204** en una base aislada, pero el E2E de
+  navegador sigue pendiente.
+- Checkout de producción: tarifas reales cargadas y probadas; la migración de
+  zonas debe aplicarse en DEV/TEST con autorización.
+- Reservas con vencimiento parcial: si solo vencen algunas, la confirmación se
+  bloquea con `ORDER_RESERVATION_EXPIRED` pero el pedido sigue `PENDING` con
+  las reservas restantes. Falta definir la política operativa (resolver,
+  cancelar o esperar) y no debe automatizarse sin aprobación.
+- Cobro en efectivo: confirmar deja `paymentStatus = PENDING` (cobro al
+  retirar) y no existe una acción para registrar el cobro. Falta decisión de
+  negocio; no debe marcarse `APPROVED` por conveniencia.
 - Endurecimiento Fase 9: RLS como defensa en profundidad, rotación de
-  secretos, backups externos y probados ante fallo, monitoreo, revisión de
-  dependencias (`npm audit` con 7 avisos heredados registrados en PROGRESS).
+  secretos, copia externa de backups y prueba de recuperación ante fallo;
+  monitoreo y revisión de dependencias (`npm audit` con 7 avisos heredados
+  registrados en PROGRESS). Los backups post-migración locales están
+  verificados por TOC, pero no restaurados.
 
 ## 7. Higiene permanente
 

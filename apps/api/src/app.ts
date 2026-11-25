@@ -6,7 +6,10 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import { getEnv } from './config/env.js';
 import { errorHandler, notFoundHandler } from './lib/errors.js';
+import { adminOrdersRouter } from './modules/admin-orders/routes.js';
+import { auditRouter } from './modules/audit/routes.js';
 import { identityRouter } from './modules/identity/routes.js';
+import { shippingRouter } from './modules/shipping/routes.js';
 import { tenantsRouter } from './modules/tenants/routes.js';
 import { catalogRouter } from './modules/catalog/routes.js';
 import { storefrontRouter } from './modules/storefront/routes.js';
@@ -35,6 +38,9 @@ export function createApp(): express.Express {
   app.use(env.API_PREFIX, healthRouter);
   app.use(env.API_PREFIX, identityRouter);
   app.use(env.API_PREFIX, tenantsRouter);
+  app.use(env.API_PREFIX, adminOrdersRouter);
+  app.use(env.API_PREFIX, auditRouter);
+  app.use(env.API_PREFIX, shippingRouter);
   app.use(env.API_PREFIX, catalogRouter);
   app.use(env.API_PREFIX, storefrontRouter);
 

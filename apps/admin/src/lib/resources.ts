@@ -1,5 +1,5 @@
 import type { CurrentUser } from '@tienda-saas/shared';
-import { apiDelete, apiGet, apiPatch, apiPost, apiUpload } from './api.js';
+import { apiDelete, apiDownload, apiGet, apiPatch, apiPost, apiPut, apiUpload } from './api.js';
 
 export type Role = 'PLATFORM_ADMIN' | 'OWNER' | 'ADMIN' | 'STAFF' | 'CUSTOMER';
 
@@ -136,6 +136,238 @@ export const logout = (): Promise<{ ok: boolean }> => apiPost('/auth/logout', {}
 export const me = (): Promise<{ user: CurrentUser }> => apiGet('/auth/me');
 
 export const myTenants = (): Promise<{ tenants: TenantMembership[] }> => apiGet('/tenants/mine');
+
+export interface StoreSummary {
+  id: string;
+  name: string;
+  slug: string;
+  status: 'ACTIVE' | 'SUSPENDED';
+}
+
+export interface ShippingSettings {
+  pickupAddress: string | null;
+  pickupHours: string | null;
+  freeShippingEnabled: boolean;
+  freeShippingThreshold: string | null;
+}
+
+export interface ShippingZoneMethod {
+  method: 'local_delivery' | 'standard_shipping';
+  price: string | null;
+  isActive: boolean;
+}
+
+export interface ShippingZone {
+  id: string;
+  name: string;
+  provinceCode: string;
+  city: string | null;
+  postalCodePrefix: string;
+  isActive: boolean;
+  createdAt: string;
+  methods: ShippingZoneMethod[];
+}
+
+export interface ShippingAdmin {
+  settings: ShippingSettings;
+  defaults: { pickupAddress: string; pickupHours: string };
+  zones: ShippingZone[];
+}
+
+export interface ShippingZoneBody {
+  name: string;
+  provinceCode: string;
+  city: string | null;
+  postalCodePrefix: string;
+  isActive: boolean;
+  methods: ShippingZoneMethod[];
+}
+
+export type ShippingCoverageStatus =
+  'ADDRESS_REQUIRED' | 'COVERED' | 'NOT_COVERED' | 'RATES_UNAVAILABLE';
+
+export interface ShippingCoverage {
+  coverage: ShippingCoverageStatus;
+  methods: Array<{
+    method: 'pickup' | 'local_delivery' | 'standard_shipping';
+    label: string;
+    total: string;
+    zoneId: string | null;
+  }>;
+}
+
+// Pedidos (B7.3a): lectura administrativa por tenant.
+export type OrderStatus =
+  'PENDING' | 'CONFIRMED' | 'PREPARING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED' | 'REFUNDED';
+
+export type PaymentStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'REFUNDED';
+
+export interface OrderContact {
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+}
+
+export interface OrderStore {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+export interface OrderListItem {
+  id: string;
+  number: number;
+  status: OrderStatus;
+  paymentStatus: PaymentStatus;
+  currency: string;
+  subtotal: string;
+  shippingTotal: string;
+  total: string;
+  contact: OrderContact;
+  fulfillment: 'pickup' | 'delivery' | null;
+  shippingMethod: string | null;
+  paymentMethod: string | null;
+  store: OrderStore;
+  itemCount: number;
+  createdAt: string;
+}
+
+export interface OrderItemView {
+  id: string;
+  productId: string;
+  variantId: string;
+  productName: string;
+  variantName: string;
+  sku: string;
+  unitPrice: string;
+  quantity: number;
+  lineTotal: string;
+}
+
+export interface OrderEventView {
+  id: string;
+  action: string;
+  metadata: unknown;
+  createdAt: string;
+}
+
+export type ReservationStatus = 'NONE' | 'ACTIVE' | 'EXPIRED' | 'RELEASED' | 'CONSUMED';
+
+export interface OrderReservation {
+  status: ReservationStatus;
+  expiresAt: string | null;
+  isActive: boolean;
+}
+
+export interface OrderSummary {
+  id: string;
+  number: number;
+  status: OrderStatus;
+  paymentStatus: PaymentStatus;
+  currency: string;
+  subtotal: string;
+  shippingTotal: string;
+  total: string;
+  contact: OrderContact;
+  address: unknown;
+  fulfillment: 'pickup' | 'delivery' | null;
+  shippingMethod: string | null;
+  paymentMethod: string | null;
+  store: OrderStore;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderActions {
+  canCancel: boolean;
+  canConfirmTransfer: boolean;
+  canRejectTransfer: boolean;
+  statusTransitions: OrderStatus[];
+}
+
+export interface OrderDetail {
+  order: OrderSummary;
+  items: OrderItemView[];
+  events: OrderEventView[];
+  reservation: OrderReservation;
+  actions: OrderActions;
+}
+
+export interface OrderFilters {
+  status?: string;
+  paymentStatus?: string;
+  number?: number;
+  search?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface AdminOrderSummary {
+  counts: {
+    total: number;
+    pending: number;
+    confirmed: number;
+    preparing: number;
+    shipped: number;
+    delivered: number;
+    cancelled: number;
+    refunded: number;
+  };
+  payments: {
+    total: number;
+    pending: number;
+    approved: number;
+    rejected: number;
+    cancelled: number;
+    refunded: number;
+  };
+  latest: OrderListItem[];
+}
+
+// Tiendas
+export const listStores = (tenantId: string): Promise<{ stores: StoreSummary[] }> =>
+  apiGet(`/tenants/${tenantId}/stores`);
+
+// Envíos
+export const getShipping = (tenantId: string, storeId: string): Promise<ShippingAdmin> =>
+  apiGet(`/tenants/${tenantId}/stores/${storeId}/shipping`);
+
+export const getShippingCoverage = (
+  tenantId: string,
+  storeId: string,
+  address: { province: string; city: string; postalCode: string },
+): Promise<ShippingCoverage> =>
+  apiGet(
+    `/tenants/${tenantId}/stores/${storeId}/shipping/coverage${toQuery({
+      province: address.province,
+      city: address.city,
+      postalCode: address.postalCode,
+    })}`,
+  );
+
+export const updateShippingSettings = (
+  tenantId: string,
+  storeId: string,
+  body: ShippingSettings,
+): Promise<{ settings: ShippingSettings }> =>
+  apiPut(`/tenants/${tenantId}/stores/${storeId}/shipping`, body);
+
+export const createShippingZone = (
+  tenantId: string,
+  storeId: string,
+  body: ShippingZoneBody,
+): Promise<{ zone: ShippingZone }> =>
+  apiPost(`/tenants/${tenantId}/stores/${storeId}/shipping/zones`, body);
+
+export const updateShippingZone = (
+  tenantId: string,
+  storeId: string,
+  zoneId: string,
+  body: ShippingZoneBody,
+): Promise<{ zone: ShippingZone }> =>
+  apiPut(`/tenants/${tenantId}/stores/${storeId}/shipping/zones/${zoneId}`, body);
 
 // Categorías
 export const listCategories = (tenantId: string): Promise<{ categories: Category[] }> =>
@@ -306,3 +538,141 @@ export const confirmImport = (
   importId: string,
 ): Promise<{ importId: string; result: NonNullable<ImportJob['result']> }> =>
   apiPost(`/tenants/${tenantId}/imports/${importId}/confirm`, {});
+
+// Pedidos
+const orderFilterQuery = (filters: OrderFilters): Record<string, string | number | undefined> => ({
+  status: filters.status,
+  paymentStatus: filters.paymentStatus,
+  number: filters.number,
+  search: filters.search,
+  from: filters.from,
+  to: filters.to,
+});
+
+export const listOrders = (
+  tenantId: string,
+  filters: OrderFilters,
+): Promise<Paginated<OrderListItem>> =>
+  apiGet(
+    `/tenants/${tenantId}/orders${toQuery({
+      ...orderFilterQuery(filters),
+      page: filters.page,
+      pageSize: filters.pageSize,
+    })}`,
+  );
+
+export interface OrderExportResult {
+  blob: Blob;
+  filename: string;
+  rows: number | null;
+  truncated: boolean;
+}
+
+// Exporta las filas que cumplen los filtros actuales. El servidor acota la
+// cantidad e informa el truncamiento; el panel no agrega columnas ni importes.
+export const exportOrdersCsv = async (
+  tenantId: string,
+  filters: OrderFilters,
+): Promise<OrderExportResult> => {
+  const result = await apiDownload(
+    `/tenants/${tenantId}/orders/export${toQuery(orderFilterQuery(filters))}`,
+  );
+  return {
+    blob: result.blob,
+    filename: result.filename ?? 'pedidos.csv',
+    rows: result.rows,
+    truncated: result.truncated,
+  };
+};
+
+export const getOrderSummary = (tenantId: string): Promise<AdminOrderSummary> =>
+  apiGet(`/tenants/${tenantId}/orders/summary`);
+
+export const getOrder = (tenantId: string, orderId: string): Promise<OrderDetail> =>
+  apiGet(`/tenants/${tenantId}/orders/${orderId}`);
+
+export const cancelAdminOrder = (
+  tenantId: string,
+  orderId: string,
+  reason: string,
+): Promise<OrderDetail> => apiPost(`/tenants/${tenantId}/orders/${orderId}/cancel`, { reason });
+
+export const changeAdminOrderStatus = (
+  tenantId: string,
+  orderId: string,
+  status: OrderStatus,
+  reason?: string,
+): Promise<OrderDetail> =>
+  apiPost(`/tenants/${tenantId}/orders/${orderId}/status`, { status, reason });
+
+export const confirmOrderTransfer = (tenantId: string, orderId: string): Promise<OrderDetail> =>
+  apiPost(`/tenants/${tenantId}/orders/${orderId}/payment/transfer/confirm`, {});
+
+export const rejectOrderTransfer = (
+  tenantId: string,
+  orderId: string,
+  reason: string,
+): Promise<OrderDetail> =>
+  apiPost(`/tenants/${tenantId}/orders/${orderId}/payment/transfer/reject`, { reason });
+
+// Auditoría (B8.1). Solo OWNER/ADMIN; el servidor acota por tenant.
+export interface AuditLogEntry {
+  id: string;
+  action: string;
+  entity: string | null;
+  entityId: string | null;
+  metadata: unknown;
+  ipAddress: string | null;
+  createdAt: string;
+  actor: { id: string; name: string | null; email: string } | null;
+}
+
+export interface AuditLogFilters {
+  action?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export const listAuditLogs = (
+  tenantId: string,
+  filters: AuditLogFilters,
+): Promise<Paginated<AuditLogEntry>> =>
+  apiGet(
+    `/tenants/${tenantId}/audit${toQuery({
+      action: filters.action,
+      from: filters.from,
+      to: filters.to,
+      page: filters.page,
+      pageSize: filters.pageSize,
+    })}`,
+  );
+
+// Equipo (B8.1). El backend expone listado, alta, cambio de rol y baja. La
+// propiedad (OWNER) no se modifica desde este flujo.
+export interface Membership {
+  id: string;
+  role: Role;
+  user: { id: string; email: string; name: string | null };
+}
+
+export const listMemberships = (tenantId: string): Promise<{ memberships: Membership[] }> =>
+  apiGet(`/tenants/${tenantId}/memberships`);
+
+export const addMembership = (
+  tenantId: string,
+  input: { email: string; role: 'ADMIN' | 'STAFF' },
+): Promise<{ membership: Membership }> => apiPost(`/tenants/${tenantId}/memberships`, input);
+
+export const updateMembershipRole = (
+  tenantId: string,
+  membershipId: string,
+  role: 'ADMIN' | 'STAFF',
+): Promise<{ membership: Membership }> =>
+  apiPatch(`/tenants/${tenantId}/memberships/${membershipId}`, { role });
+
+export const removeMembership = (
+  tenantId: string,
+  membershipId: string,
+): Promise<{ ok: boolean }> => apiDelete(`/tenants/${tenantId}/memberships/${membershipId}`);

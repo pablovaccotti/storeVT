@@ -25,6 +25,7 @@ const baseOrder: OrderView = {
     total: '89000.00',
     contact: null,
     address: null,
+    fulfillment: 'pickup',
     shippingMethod: 'pickup',
     paymentMethod: 'cash',
     createdAt: new Date().toISOString(),

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { noStore } from '../../lib/no-store.js';
 import { optionalAuth, requireAuth, requireCsrf, requireCsrfForSession } from '../identity/auth.js';
 import * as cart from './cart-controller.js';
 import * as checkout from './checkout-controller.js';
@@ -64,25 +65,30 @@ storefrontRouter.post(
 
 // Checkout (B5.1): prepara la compra desde el carrito validado. Sin pedido,
 // sin pago, sin reserva de stock. Mutaciones con sesión exigen CSRF.
+// `noStore` en las cuatro rutas: la vista incluye contacto y dirección.
 storefrontRouter.post(
   '/public/stores/:storeSlug/checkout',
+  noStore,
   optionalAuth,
   requireCsrfForSession,
   checkout.startCheckoutHandler,
 );
 storefrontRouter.get(
   '/public/stores/:storeSlug/checkout',
+  noStore,
   optionalAuth,
   checkout.getCheckoutHandler,
 );
 storefrontRouter.patch(
   '/public/stores/:storeSlug/checkout',
+  noStore,
   optionalAuth,
   requireCsrfForSession,
   checkout.advanceCheckoutHandler,
 );
 storefrontRouter.delete(
   '/public/stores/:storeSlug/checkout',
+  noStore,
   optionalAuth,
   requireCsrfForSession,
   checkout.cancelCheckoutHandler,
@@ -95,19 +101,19 @@ storefrontRouter.post(
   '/public/stores/:storeSlug/checkout/order',
   optionalAuth,
   requireCsrfForSession,
-  orders.noStore,
+  noStore,
   orders.createOrderHandler,
 );
 storefrontRouter.get(
   '/public/stores/:storeSlug/orders/:number',
   optionalAuth,
-  orders.noStore,
+  noStore,
   orders.getOrderHandler,
 );
 storefrontRouter.post(
   '/public/stores/:storeSlug/orders/:number/cancel',
   optionalAuth,
   requireCsrfForSession,
-  orders.noStore,
+  noStore,
   orders.cancelOrderHandler,
 );

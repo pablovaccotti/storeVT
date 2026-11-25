@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { noStore } from '../../lib/no-store.js';
 import { requireAuth, requireCsrf, requireRole, requireTenant } from '../identity/auth.js';
 import * as controller from './controller.js';
 
@@ -27,8 +28,11 @@ tenantsRouter.patch(
   controller.updateStoreHandler,
 );
 
+// El equipo devuelve emails: todas las respuestas llevan `no-store`. Solo el
+// OWNER modifica membresías; ADMIN puede consultarlas.
 tenantsRouter.get(
   '/tenants/:tenantId/memberships',
+  noStore,
   requireAuth,
   requireTenant,
   requireRole('OWNER', 'ADMIN'),
@@ -36,9 +40,28 @@ tenantsRouter.get(
 );
 tenantsRouter.post(
   '/tenants/:tenantId/memberships',
+  noStore,
   requireAuth,
   requireTenant,
   requireCsrf,
   requireRole('OWNER'),
   controller.addMemberHandler,
+);
+tenantsRouter.patch(
+  '/tenants/:tenantId/memberships/:membershipId',
+  noStore,
+  requireAuth,
+  requireTenant,
+  requireCsrf,
+  requireRole('OWNER'),
+  controller.updateMembershipHandler,
+);
+tenantsRouter.delete(
+  '/tenants/:tenantId/memberships/:membershipId',
+  noStore,
+  requireAuth,
+  requireTenant,
+  requireCsrf,
+  requireRole('OWNER'),
+  controller.removeMembershipHandler,
 );

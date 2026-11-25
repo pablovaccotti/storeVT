@@ -9,6 +9,8 @@ dotenv.config({ path: path.resolve(import.meta.dirname, '../../.env') });
 export default defineConfig({
   test: {
     environment: 'node',
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
     // Guardia de base de pruebas (D31): redirige DATABASE_URL a
     // TEST_DATABASE_URL y aborta la suite si falta o es ambigua.
     setupFiles: ['./tests/setup.ts'],

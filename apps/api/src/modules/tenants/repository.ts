@@ -44,6 +44,42 @@ export function createTenantsRepository(db: PrismaClient) {
     updateStore(storeId: string, data: { name?: string; status?: StoreStatus }) {
       return db.store.update({ where: { id: storeId }, data });
     },
+    // Gestión del equipo (B8.1). Todas las consultas exigen tenantId; el panel
+    // nunca opera sobre una membresía de otro comercio.
+    listMemberships(tenantId: string) {
+      return db.membership.findMany({
+        where: { tenantId },
+        include: { user: { select: { id: true, email: true, name: true } } },
+        orderBy: { createdAt: 'asc' },
+      });
+    },
+    findMembership(tenantId: string, membershipId: string) {
+      return db.membership.findFirst({
+        where: { id: membershipId, tenantId },
+        select: { id: true, userId: true, role: true },
+      });
+    },
+    findMembershipWithUser(tenantId: string, membershipId: string) {
+      return db.membership.findFirst({
+        where: { id: membershipId, tenantId },
+        include: { user: { select: { id: true, email: true, name: true } } },
+      });
+    },
+    updateMembershipRole(tenantId: string, membershipId: string, role: Role) {
+      // Excluye OWNER también en la escritura: si otra operación promovió la
+      // membresía entre la lectura y el update, no se degrada la propiedad.
+      return db.membership
+        .updateMany({
+          where: { id: membershipId, tenantId, role: { not: 'OWNER' } },
+          data: { role },
+        })
+        .then((result) => result.count);
+    },
+    deleteMembership(tenantId: string, membershipId: string) {
+      return db.membership
+        .deleteMany({ where: { id: membershipId, tenantId, role: { not: 'OWNER' } } })
+        .then((result) => result.count);
+    },
   };
 }
 

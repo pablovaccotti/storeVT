@@ -1,0 +1,45 @@
+# Entorno TEST aislado para validar la migración 16
+# (`20261021130000_shipping_zones`) sin tocar DEV ni producción.
+#
+# Diferencias deliberadas con `docker-compose.yml`:
+# - puerto 5433 (DEV usa 5432) y solo en loopback;
+# - volumen propio (`tienda-saas-test-pgdata`), nunca `pgdata`;
+# - usuario dedicado `tienda_test`, nunca `postgres`;
+# - sin servicios de aplicación: solo PostgreSQL.
+#
+# Uso (requiere autorización explícita y TEST_DB_PASSWORD en la sesión):
+#   $env:TEST_DB_PASSWORD = '<secreto local>'
+#   . .\scripts\test-env.ps1
+#   docker compose -f docker-compose.test.yml up -d
+#
+# El compose falla de forma explícita si TEST_DB_PASSWORD no está definida.
+# No versionar credenciales: el valor se toma del entorno o de un `.env` local
+# ignorado por Git.
+name: tienda-saas-test
+
+services:
+  db-test:
+    image: postgres:16-alpine
+    restart: 'no'
+    environment:
+      POSTGRES_USER: ${TEST_DB_USER:-tienda_test}
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:?TEST_DB_PASSWORD es obligatoria para el entorno TEST aislado}
+      POSTGRES_DB: ecommerce_saas_test
+      # Evita que una instalación nueva quede con la collation del host.
+      POSTGRES_INITDB_ARGS: '--encoding=UTF8'
+    ports:
+      - '127.0.0.1:5433:5432'
+    volumes:
+      - pgdata-test:/var/lib/postgresql/data
+      # Los backups y su verificación se guardan fuera de Git.
+      - ./uploads-test/db-backups:/backups
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d ecommerce_saas_test']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+volumes:
+  pgdata-test:
+    name: tienda-saas-test-pgdata

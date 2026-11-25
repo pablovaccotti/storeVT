@@ -1,112 +1,246 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-  findUnique: vi.fn(),
-  nodeEnv: 'production' as 'development' | 'test' | 'production',
-}));
+const db = {
+  storeShippingConfig: { findUnique: vi.fn() },
+  shippingZone: { findMany: vi.fn() },
+};
 
-vi.mock('../src/lib/prisma.js', () => ({
-  requireDb: () => ({
-    storeShippingConfig: { findUnique: mocks.findUnique },
-  }),
-}));
-
-vi.mock('../src/config/env.js', () => ({
-  getEnv: () => ({ NODE_ENV: mocks.nodeEnv }),
-}));
+const quoteDb = db as never;
 
 import { AppError } from '../src/lib/errors.js';
 import {
-  getShippingRates,
-  getShippingTotal,
-  getStoreShippingConfig,
+  getShippingQuote,
+  requireShippingMethod,
+  shippingTotalOf,
+  type ShippingQuote,
 } from '../src/modules/storefront/shipping-config.service.js';
 
-const CONFIG = {
-  pickupTotal: { toString: () => '0.00' },
-  localDeliveryTotal: { toString: () => '5000.00' },
-  standardShippingTotal: { toString: () => '10000.00' },
+const ADDRESS = {
+  street: 'Av. Siempre Viva',
+  number: '742',
+  city: 'Lanús Oeste',
+  province: 'Buenos Aires',
+  postalCode: '1824',
 };
 
-async function caught(fn: () => Promise<unknown>): Promise<unknown> {
-  try {
-    await fn();
-  } catch (err) {
-    return err;
-  }
-  throw new Error('Se esperaba un error');
+function zone(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'zone-1',
+    provinceCode: 'B',
+    cityKey: 'LANUS OESTE',
+    postalCodePrefix: '1824',
+    createdAt: new Date('2026-10-01T00:00:00.000Z'),
+    methods: [
+      { method: 'local_delivery', price: { toString: () => '5000.00' } },
+      { method: 'standard_shipping', price: { toString: () => '10000.00' } },
+    ],
+    ...overrides,
+  };
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.nodeEnv = 'production';
+  db.storeShippingConfig.findUnique.mockResolvedValue(null);
+  db.shippingZone.findMany.mockResolvedValue([]);
 });
 
-describe('configuración de envíos', () => {
-  it('lee las tres tarifas de la tienda y resuelve el método', async () => {
-    mocks.findUnique.mockResolvedValue(CONFIG);
-
-    await expect(getStoreShippingConfig('store-1')).resolves.toEqual({
-      pickupTotal: 0,
-      localDeliveryTotal: 5000,
-      standardShippingTotal: 10000,
-    });
-    await expect(getShippingTotal('store-1', 'pickup')).resolves.toBe(0);
-    await expect(getShippingTotal('store-1', 'local_delivery')).resolves.toBe(5000);
-    await expect(getShippingTotal('store-1', 'standard_shipping')).resolves.toBe(10000);
-    expect(mocks.findUnique).toHaveBeenCalledWith({ where: { storeId: 'store-1' } });
-  });
-
-  it('conserva importes con dos decimales', async () => {
-    mocks.findUnique.mockResolvedValue({
-      pickupTotal: { toString: () => '1500.75' },
-      localDeliveryTotal: { toString: () => '0.10' },
-      standardShippingTotal: { toString: () => '9999.99' },
+describe('cotización de envíos', () => {
+  it('ofrece retiro gratuito sin dirección ni consultar zonas', async () => {
+    const quote = await getShippingQuote(quoteDb, {
+      storeId: 'store-1',
+      subtotal: '1000.00',
+      fulfillment: 'pickup',
+      address: null,
     });
 
-    await expect(getShippingTotal('store-1', 'pickup')).resolves.toBe(1500.75);
-    await expect(getShippingTotal('store-1', 'local_delivery')).resolves.toBe(0.1);
+    expect(quote.coverage).toBe('COVERED');
+    expect(quote.methods).toEqual([
+      expect.objectContaining({ method: 'pickup', total: '0.00', zoneId: null }),
+    ]);
+    expect(quote.pickup.address).toBe('Molinedo 2502, Lanús Oeste');
+    expect(db.shippingZone.findMany).not.toHaveBeenCalled();
   });
 
-  it('rechaza con 503 en producción si la tienda no tiene configuración', async () => {
-    mocks.findUnique.mockResolvedValue(null);
+  it('cotiza la zona sin aplicar envío gratis aunque la configuración vieja lo habilite', async () => {
+    db.storeShippingConfig.findUnique.mockResolvedValue({
+      pickupAddress: null,
+      pickupHours: null,
+      freeShippingEnabled: true,
+      freeShippingThreshold: { toString: () => '80000.00' },
+    });
+    db.shippingZone.findMany.mockResolvedValue([zone()]);
 
-    const error = await caught(() => getShippingTotal('store-1', 'pickup'));
+    const quote = await getShippingQuote(quoteDb, {
+      storeId: 'store-1',
+      subtotal: '89000.00',
+      fulfillment: 'delivery',
+      address: ADDRESS,
+    });
+
+    expect(quote.coverage).toBe('COVERED');
+    expect(quote.freeShipping).toEqual({
+      enabled: false,
+      threshold: null,
+      applied: false,
+    });
+    expect(quote.methods.map((method) => method.total)).toEqual(['5000.00', '10000.00']);
+    expect(quote.methods.map((method) => method.baseTotal)).toEqual(['5000.00', '10000.00']);
+    expect(quote.methods.every((method) => method.freeShippingApplied === false)).toBe(true);
+  });
+
+  it('prioriza la zona más específica sobre la genérica de la provincia', async () => {
+    db.shippingZone.findMany.mockResolvedValue([
+      zone({
+        id: 'generic',
+        cityKey: '',
+        postalCodePrefix: '',
+        createdAt: new Date('2026-09-01T00:00:00.000Z'),
+        methods: [{ method: 'standard_shipping', price: { toString: () => '15000.00' } }],
+      }),
+      zone({
+        id: 'specific',
+        methods: [{ method: 'standard_shipping', price: { toString: () => '10000.00' } }],
+      }),
+    ]);
+
+    const quote = await getShippingQuote(quoteDb, {
+      storeId: 'store-1',
+      subtotal: '1000.00',
+      fulfillment: 'delivery',
+      address: ADDRESS,
+    });
+
+    expect(quote.coverage).toBe('COVERED');
+    expect(quote.methods[0]).toMatchObject({ zoneId: 'specific', total: '10000.00' });
+  });
+
+  it('informa NOT_COVERED si ninguna zona coincide', async () => {
+    db.shippingZone.findMany.mockResolvedValue([zone({ cityKey: 'AVELLANEDA' })]);
+
+    const quote = await getShippingQuote(quoteDb, {
+      storeId: 'store-1',
+      subtotal: '1000.00',
+      fulfillment: 'delivery',
+      address: ADDRESS,
+    });
+
+    expect(quote.coverage).toBe('NOT_COVERED');
+    expect(quote.methods).toEqual([]);
+  });
+
+  it('pide dirección para cotizar una entrega', async () => {
+    const quote = await getShippingQuote(quoteDb, {
+      storeId: 'store-1',
+      subtotal: '1000.00',
+      fulfillment: 'delivery',
+      address: null,
+    });
+
+    expect(quote.coverage).toBe('ADDRESS_REQUIRED');
+  });
+
+  it('no inventa tarifas si la tienda no tiene zonas activas', async () => {
+    const quote = await getShippingQuote(quoteDb, {
+      storeId: 'store-1',
+      subtotal: '1000.00',
+      fulfillment: 'delivery',
+      address: ADDRESS,
+    });
+
+    expect(quote.coverage).toBe('RATES_UNAVAILABLE');
+  });
+
+  it('descarta tarifas cero o negativas aunque la fila exista', async () => {
+    db.shippingZone.findMany.mockResolvedValue([
+      zone({
+        methods: [
+          { method: 'local_delivery', price: { toString: () => '0.00' } },
+          { method: 'standard_shipping', price: { toString: () => '-1.00' } },
+        ],
+      }),
+    ]);
+
+    const quote = await getShippingQuote(quoteDb, {
+      storeId: 'store-1',
+      subtotal: '1000.00',
+      fulfillment: 'delivery',
+      address: ADDRESS,
+    });
+
+    expect(db.shippingZone.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          methods: expect.objectContaining({
+            where: { isActive: true, price: { gt: 0 } },
+          }),
+        }),
+      }),
+    );
+    expect(quote.coverage).toBe('RATES_UNAVAILABLE');
+    expect(quote.methods).toEqual([]);
+  });
+
+  it('no habilita envío gratis con un umbral cero', async () => {
+    db.storeShippingConfig.findUnique.mockResolvedValue({
+      pickupAddress: null,
+      pickupHours: null,
+      freeShippingEnabled: true,
+      freeShippingThreshold: { toString: () => '0.00' },
+    });
+    db.shippingZone.findMany.mockResolvedValue([zone()]);
+
+    const quote = await getShippingQuote(quoteDb, {
+      storeId: 'store-1',
+      subtotal: '1000.00',
+      fulfillment: 'delivery',
+      address: ADDRESS,
+    });
+
+    expect(quote.freeShipping).toEqual({ enabled: false, threshold: null, applied: false });
+    expect(quote.methods.map((method) => method.total)).toEqual(['5000.00', '10000.00']);
+  });
+});
+
+describe('validación del método elegido', () => {
+  const quote: ShippingQuote = {
+    fulfillment: 'delivery',
+    coverage: 'NOT_COVERED',
+    methods: [],
+    pickup: { address: 'x', hours: 'y', coordinationNote: 'z' },
+    freeShipping: { enabled: false, threshold: null, applied: false },
+  };
+
+  it('rechaza un método fuera de cobertura con 422', () => {
+    let error: unknown;
+    try {
+      requireShippingMethod(quote, 'pickup');
+    } catch (err) {
+      error = err;
+    }
 
     expect(error).toBeInstanceOf(AppError);
-    expect(error).toMatchObject({ status: 503, code: 'SHIPPING_UNAVAILABLE' });
+    expect(error).toMatchObject({ status: 422, code: 'SHIPPING_NOT_COVERED' });
   });
 
-  it('usa valores provisionales solo en desarrollo o pruebas', async () => {
-    mocks.findUnique.mockResolvedValue(null);
-    mocks.nodeEnv = 'test';
-
-    await expect(getStoreShippingConfig('store-1')).resolves.toEqual({
-      pickupTotal: 0,
-      localDeliveryTotal: 5000,
-      standardShippingTotal: 10000,
-    });
-
-    mocks.nodeEnv = 'development';
-    await expect(getShippingTotal('store-1', 'standard_shipping')).resolves.toBe(10000);
-  });
-
-  it('rechaza un método desconocido con 422', async () => {
-    mocks.findUnique.mockResolvedValue(CONFIG);
-
-    const error = await caught(() => getShippingTotal('store-1', 'drone'));
-
-    expect(error).toBeInstanceOf(AppError);
-    expect(error).toMatchObject({ status: 422, code: 'SHIPPING_METHOD_INVALID' });
-  });
-
-  it('formatea las tarifas con moneda explícita para la UI', async () => {
-    mocks.findUnique.mockResolvedValue(CONFIG);
-
-    await expect(getShippingRates('store-1')).resolves.toEqual({
-      pickup: expect.stringMatching(/^ARS 0[.,]00$/),
-      localDelivery: expect.stringMatching(/^ARS 5[.,]000[.,]00$/),
-      standardShipping: expect.stringMatching(/^ARS 10[.,]000[.,]00$/),
-    });
+  it('devuelve el total cotizado del método', () => {
+    expect(
+      shippingTotalOf(
+        {
+          ...quote,
+          coverage: 'COVERED',
+          methods: [
+            {
+              method: 'pickup',
+              label: 'Retiro',
+              total: '0.00',
+              baseTotal: '0.00',
+              freeShippingApplied: false,
+              zoneId: null,
+            },
+          ],
+        },
+        'pickup',
+      ),
+    ).toBe('0.00');
   });
 });

@@ -108,6 +108,7 @@ async function startReviewSession(
   storeSlug: string,
   variantId: string,
   quantity = 1,
+  fulfillment: 'pickup' | 'delivery' = 'pickup',
 ): Promise<Record<string, string>> {
   const cartRes = await request(app)
     .post(`/api/v1/public/stores/${storeSlug}/cart/items`)
@@ -121,8 +122,8 @@ async function startReviewSession(
   const cookies = { ...cartCookies, ...parseCookies(coRes) };
   const steps: Array<[string, unknown]> = [
     ['CONTACT', CONTACT],
-    ['ADDRESS', ADDRESS],
-    ['SHIPPING', { method: 'pickup' }],
+    ['ADDRESS', fulfillment === 'pickup' ? { fulfillment: 'pickup' } : ADDRESS],
+    ['SHIPPING', { method: fulfillment === 'pickup' ? 'pickup' : 'local_delivery' }],
     ['PAYMENT', { method: 'cash' }],
     ['REVIEW', {}],
   ];
@@ -179,8 +180,11 @@ describe('pedido PENDING: creación', () => {
       shippingMethod: 'pickup',
       paymentMethod: 'cash',
     });
-    expect(res.body.data.order.contact).toMatchObject({ email: 'ana@mail.com' });
-    expect(res.body.data.order.address).toMatchObject({ city: 'Rosario' });
+    expect(res.body.data.order).toMatchObject({
+      contact: { email: 'ana@mail.com' },
+      address: null,
+      fulfillment: 'pickup',
+    });
     expect(res.body.data.items).toHaveLength(1);
     expect(res.body.data.items[0]).toMatchObject({
       variantId,
@@ -207,6 +211,42 @@ describe('pedido PENDING: creación', () => {
       .set(cartHeader(cookies))
       .expect(200);
     expect(cart.body.data.items).toHaveLength(1);
+  });
+
+  it('cobra la tarifa de la zona y conserva el fulfillment de entrega', async () => {
+    const { variantId } = await setupProduct(shopA);
+    const db = getPrisma();
+    const store = await db!.store.findFirstOrThrow({
+      where: { tenantId: shopA.tenantId, slug: shopA.storeSlug },
+    });
+    await db!.shippingZone.create({
+      data: {
+        tenantId: shopA.tenantId,
+        storeId: store.id,
+        name: 'Rosario',
+        provinceCode: 'S',
+        city: 'Rosario',
+        cityKey: 'ROSARIO',
+        postalCodePrefix: '2000',
+        isActive: true,
+        methods: {
+          create: [
+            { method: 'local_delivery', price: '5000.00', isActive: true },
+            { method: 'standard_shipping', price: '10000.00', isActive: true },
+          ],
+        },
+      },
+    });
+    const cookies = await startReviewSession(shopA.storeSlug, variantId, 1, 'delivery');
+    const res = await createOrder(shopA.storeSlug, cookies).expect(201);
+    expect(res.body.data.order).toMatchObject({
+      fulfillment: 'delivery',
+      address: { city: 'Rosario' },
+      shippingMethod: 'local_delivery',
+      subtotal: '120000.00',
+      shippingTotal: '5000.00',
+      total: '125000.00',
+    });
   });
 
   it('ignora totales manipulados y no permite marcar pagado', async () => {
@@ -390,6 +430,9 @@ describe('pedido PENDING: idempotencia y concurrencia', () => {
     // Sin huérfanos: cada ítem/evento pertenece al único pedido.
     await expect(db!.orderItem.count()).resolves.toBe(1);
     await expect(db!.orderEvent.count()).resolves.toBe(1);
+    await expect(db!.stockReservation.count({ where: { status: 'ACTIVE' } })).resolves.toBe(1);
+    const variant = await db!.productVariant.findUniqueOrThrow({ where: { id: variantId } });
+    expect(variant.stock).toBe(4);
     const tenant = await db!.tenant.findUniqueOrThrow({ where: { id: shopA.tenantId } });
     expect(tenant.orderSequence).toBe(1);
   });
@@ -424,7 +467,7 @@ describe('pedido PENDING: CSRF', () => {
     const buyerCheckout = parseCookies(started)['checkout'] as string;
     const steps: Array<[string, unknown]> = [
       ['CONTACT', CONTACT],
-      ['ADDRESS', ADDRESS],
+      ['ADDRESS', { fulfillment: 'pickup' }],
       ['SHIPPING', { method: 'pickup' }],
       ['PAYMENT', { method: 'cash' }],
       ['REVIEW', {}],

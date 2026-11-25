@@ -1,5 +1,1126 @@
 # Bitácora de progreso
 
+## 2026-11-25 (sesión 49) — Migración 16 aplicada y verificada en TEST aislado
+
+### Alcance autorizado
+
+- Solo entorno TEST aislado (`127.0.0.1:5433`, base `ecommerce_saas_test`,
+  contenedor `tienda-saas-test-db-test-1`). No se tocó DEV, la TEST compartida
+  de 5432 ni producción.
+- Sin commits ni cambio de rama. La migración 16 y los archivos relacionados
+  quedaron preparados en el índice Git.
+
+### Ejecutado
+
+- SHA-256 de `prisma/migrations/20261021130000_shipping_zones/migration.sql`
+  verificado: `3605CADBCC8D7E891389B037D3C41C2DF87B8DCC30778F15DD6BE72CFAAE1AE1`;
+  coincide con el valor acordado y el contenido no se modificó.
+- Identidad confirmada antes de operar: `DATABASE_URL` apunta a
+  `127.0.0.1:5433/ecommerce_saas_test` y `SELECT current_database()` devuelve
+  `ecommerce_saas_test`.
+- Backup pre-16 nuevo `ecommerce_saas_test_pre16_20261125_134857.dump`:
+  71.856 bytes, SHA-256
+  `1875766779379ED510AC9D851690632F20049395F14B847DC1E262447EAE8BD6`, TOC con
+  23 entradas `TABLE DATA`. Restore en la base descartable
+  `storevt_restore_verify_20261125_134857`: OK (15/15 migraciones, 23 tablas,
+  0 configuraciones, 3 columnas legacy, 0 tablas de zonas, 0 stock negativo);
+  la base descartable se eliminó. Evidencia en
+  `uploads-test/db-backups/verify_20261125_134857.txt`.
+- `npx prisma migrate status`: 16 migraciones encontradas, exactamente una
+  pendiente (`20261021130000_shipping_zones`), sin incompletas ni revertidas.
+- `npx prisma migrate deploy`: aplicó `20261021130000_shipping_zones` con
+  código 0; salida "All migrations have been successfully applied."
+- `node scripts/preflight-test-16.mjs --expect=16`: 13/13 comprobaciones OK
+  (16/16 migraciones, 25 tablas, 0 incompletas, 0 revertidas, columnas legacy
+  eliminadas, tablas de zonas presentes, `freeShippingEnabled` NOT NULL con
+  default `false`, `fulfillmentType` nullable en sesiones y pedidos, enum
+  `FulfillmentType` presente, constraint legacy eliminada).
+- `npx vitest run tests/shipping-admin.test.ts tests/tenants.test.ts
+  --reporter=verbose` desde `apps/api`: 2 archivos y **22/22 pruebas** en verde
+  contra TEST aislado.
+- Tras las suites, el preflight 16 detectó residuos de fixture (1 zona y 2
+  métodos) creados por el último test, porque la limpieza corre en
+  `beforeEach`. Se eliminaron solo esas filas de prueba en TEST y el preflight
+  final volvió a 16/16. No se modificaron pruebas para ocultar el hallazgo.
+- `npx prisma migrate status` final: "Database schema is up to date!".
+
+### Estado actual
+
+- TEST aislado: **16/16 migraciones, 25 tablas**, 0 filas en
+  `store_shipping_configs` y 0 zonas/métodos tras limpiar fixtures.
+- DEV y la TEST compartida de 5432: sin cambios, 15/15.
+- Migración 16 y archivos relacionados en el índice Git, **sin commit**.
+- E2E de navegador, tarifas comerciales reales y despliegue a DEV/producción
+  siguen pendientes.
+
+### Próxima tarea concreta
+
+Con autorización: commit del conjunto preparado, aplicar la migración 16 en
+DEV y en la TEST compartida con el runbook, cargar tarifas reales y ejecutar el
+E2E de navegador.
+
+## 2026-11-25 (sesión 48) — TEST aislado levantado y backup 15/15 restaurado
+
+### Alcance autorizado
+
+- Solo preparación y restauración del entorno TEST aislado de
+  `docker-compose.test.yml`.
+- No se aplicó la migración 16, no se ejecutó `prisma migrate deploy`, no se
+  ejecutaron pruebas HTTP y no se tocó DEV ni producción.
+
+### Ejecutado
+
+- Docker Desktop iniciado; daemon `29.8.2` disponible.
+- Levantado únicamente `tienda-saas-test-db-test-1` (`postgres:16-alpine`) en
+  `127.0.0.1:5433->5432/tcp`, estado `healthy`.
+- Creado y conservado el volumen exclusivo `tienda-saas-test-pgdata`; no se
+  eliminó al finalizar.
+- Credencial TEST exclusiva generada y guardada en
+  `uploads-test/test-db-credentials.txt`, ignorado por Git. No se modificó
+  `.env` ni ninguna credencial de DEV.
+- Identidad confirmada con `SELECT current_database()` antes de operar:
+  `ecommerce_saas_test`.
+- Backup `ecommerce_saas_test_20261021_221923.dump` verificado: 71.316 bytes y
+  SHA-256 `58AFA7EAD9C2BC084A6F940E44A6D738F561F1ED880251824C22FAB8709C44D8`.
+- Restauración real de prueba en `storevt_restore_verify_20261125_120746`:
+  `pg_restore` OK, 23 entradas `TABLE DATA`, 15/15 migraciones, 23 tablas, 0
+  configuraciones, 3 columnas legacy, 0 tablas de zonas y 0 stock negativo. La
+  base descartable se eliminó después de comprobar.
+- Restauración real en `ecommerce_saas_test`: `pg_restore --exit-on-error
+  --single-transaction --no-owner --no-privileges` terminó con código 0.
+- Preflight `node scripts/preflight-test-16.mjs`: todas las comprobaciones en
+  verde (15/15, 23 tablas, 0 incompletas, 0 revertidas, 0 filas en
+  `store_shipping_configs`, columnas legacy presentes y tablas de zonas
+  ausentes).
+
+### Corrección menor
+
+- `scripts/test-db-backup-verify.ps1` usaba el patrón de TOC
+  `TABLE DATA public.` y `pg_restore -l` emite `TABLE DATA public <tabla>`. Se
+  corrigió a `TABLE DATA public ` y se repitió la verificación. El backup nunca
+  se modificó y la primera detención ocurrió antes de crear la base descartable.
+
+### Estado actual
+
+- Contenedor TEST aislado corriendo y saludable; volumen conservado.
+- Base `ecommerce_saas_test` en 15/15 migraciones y 23 tablas.
+- Migración 16 sigue sin seguimiento Git y sin aplicar.
+- DEV y la TEST compartida de 5432 no fueron modificadas.
+- Al iniciar Docker Desktop se reanudaron contenedores preexistentes con
+  `restart: unless-stopped` (`tienda-saas-db-1` de DEV en 5432, admin y
+  contenedores de otros proyectos). No se ejecutó ninguna operación contra
+  ellos ni se modificó DEV.
+
+### Próxima tarea concreta
+
+Con autorización explícita: versionar la migración 16, crear un backup pre-16
+nuevo del entorno aislado, aplicar `prisma migrate deploy`, ejecutar
+`node scripts/preflight-test-16.mjs --expect=16` y luego las suites HTTP
+`shipping-admin.test.ts` y `tenants.test.ts`.
+
+## 2026-11-25 (sesión 47) — Entorno TEST aislado preparado para la migración 16
+
+### Alcance
+
+- Se preparó la validación de `20261021130000_shipping_zones` sin iniciar
+  Docker, PostgreSQL ni WSL, y sin conectarse a ninguna base.
+- No se modificaron la migración 16, `schema.prisma`, DEV, TEST ni producción.
+  El SHA-256 de la migración sigue siendo
+  `3605cadbcc8d7e891389b037d3c41c2df87b8dcc30778f15dd6be72cfaae1ae1`.
+- ROADMAP y BACKLOG no cambian de estado: B7.2/B8.1 siguen con la integración
+  PostgreSQL pendiente hasta ejecutar la ventana autorizada.
+
+### Preparado
+
+- `docker-compose.test.yml`: PostgreSQL 16 aislado en `127.0.0.1:5433`, volumen
+  `tienda-saas-test-pgdata`, usuario `tienda_test` y base `ecommerce_saas_test`.
+  Falla de forma explícita si falta `TEST_DB_PASSWORD`; no reutiliza puerto,
+  volumen, usuario, base ni credenciales de DEV. Monta
+  `uploads-test/db-backups` (ignorado por Git) para dumps y evidencia.
+- `scripts/test-env.ps1`: exporta `DATABASE_URL` y `TEST_DATABASE_URL` a la
+  sesión sin imprimir el secreto; rechaza contraseña `postgres`, puertos
+  distintos de 5433, hosts no locales y bases distintas de la reservada.
+- `scripts/preflight-test-16.mjs`: preflight de solo lectura y fail-closed.
+  Comprueba identidad real (`current_database()`), 15/15 migraciones, 0
+  incompletas/revertidas, 23 tablas, 0 filas en `store_shipping_configs`,
+  columnas legacy presentes y tablas de zonas ausentes. Con `--expect=16`
+  verifica 16/16, 25 tablas, columnas legacy eliminadas, tablas y enum nuevos,
+  `fulfillmentType` nullable, constraint legacy eliminada y zonas/métodos vacíos.
+- `scripts/test-db-backup-verify.ps1`: dump, SHA-256, TOC, restauración real en
+  `storevt_restore_verify_<fecha>`, conteos 15/15/23/0 y limpieza de solo esa
+  base. Sin `-Execute` solo simula; con error conserva la base para inspección.
+- `docs/TEST_ENV_MIGRATION_16.md`: procedimiento completo (identidad de la
+  conexión, restauración, preflight, migración, post-verificación, pruebas HTTP,
+  rollback y evidencia). Estado explícito: preparado, no ejecutado.
+- `.env.example`: documenta `TEST_DB_USER`, `TEST_DB_PASSWORD` y la URL TEST del
+  puerto 5433 con placeholder, sin credenciales reales.
+- Pruebas HTTP revisadas y ampliadas sin ejecutarlas:
+  - `shipping-admin.test.ts`: STAFF recibe 403 en panel/cobertura/mutaciones,
+    validación de la dirección mínima, zonas inactivas no cotizadas y edición de
+    una zona de otra tienda/tenant devuelve 404.
+  - `tenants.test.ts`: STAFF no puede listar el equipo, membresías de otro tenant
+    devuelven 404, el OWNER no se elimina (422), rol OWNER rechazado en el borde
+    (400), respuestas `no-store`, 401 sin sesión y 403 sin CSRF.
+  - El guard D31/D30 no se modificó ni se debilitó.
+
+### Comandos ejecutados y resultados reales
+
+- `node --check scripts/preflight-test-16.mjs`: OK.
+- `npm run typecheck`: OK en los 5 workspaces.
+- `npx vitest run tests/membership-unit.test.ts
+  tests/shipping-coverage-unit.test.ts tests/shipping-settings.test.ts
+  tests/shipping-config.test.ts` en `apps/api`: 25/25.
+- `npm test -w packages/validation`: 49/49.
+- `npx prettier --check` sobre los archivos nuevos/modificados: conforme.
+- Preflight sin `DATABASE_URL`, con la URL de DEV y con la base TEST en puerto
+  5432: los tres casos fallan con código 1 y mensaje explícito, sin conectar.
+- `scripts/test-env.ps1` sin contraseña: falla; con contraseña ficticia: exporta
+  puerto 5433 y no imprime el secreto.
+- `docker compose -f docker-compose.test.yml config --quiet`: falla sin
+  `TEST_DB_PASSWORD`; con un valor ficticio valida y renderiza puerto 5433,
+  volumen `tienda-saas-test-pgdata`. `config` no inicia servicios.
+- `scripts/test-db-backup-verify.ps1` sin `-Execute`: modo simulación, sin
+  efectos. Parseo sintáctico de ambos `.ps1`: OK.
+- No se iniciaron contenedores, no se creó ninguna base, no se restauró ningún
+  backup y no se ejecutó ninguna migración, seed ni suite HTTP.
+
+### Verificaciones no ejecutadas
+
+- Restauración real del backup 15/15 y preflight contra PostgreSQL.
+- `prisma migrate deploy`, verificación post-16 y suites HTTP de B7.2/B8.1.
+- Rollback por restauración.
+
+Todas quedan bloqueadas hasta la autorización explícita de la ventana TEST.
+
+### Bloqueos concretos
+
+- La migración 16 sigue sin seguimiento Git y no debe aplicarse sin commit
+  reproducible.
+- No existe `down.sql`; la única recuperación es un backup verificado.
+- El backup TEST existente fue validado por TOC/conteos, pero todavía no
+  restaurado.
+- Docker y PostgreSQL permanecen detenidos.
+
+### Próxima tarea concreta
+
+Solicitar autorización para iniciar `docker-compose.test.yml`, restaurar el
+backup TEST 15/15 en el volumen aislado y ejecutar
+`node scripts/preflight-test-16.mjs` antes de decidir la migración.
+
+## 2026-11-23 (sesión 46) — Cobertura de envíos y gestión completa del equipo
+
+### Alcance
+
+- B7.4 sigue bloqueado por la migración `20261021130000_shipping_zones`; no se
+  tocaron schema, migraciones, seeds ni bases de datos.
+- Se completaron dos incrementos independientes que no requieren migración:
+  prueba de cobertura de envíos en el panel (reutiliza la cotización real del
+  checkout) y cierre de la gestión de equipo (cambio de rol y baja) con
+  autorización por tenant y auditoría.
+
+### Implementado
+
+- **Cobertura de envíos (B7.2, sin migración).**
+  - `shippingQuoteAddressSchema` en `packages/validation` valida solo
+    provincia, ciudad y código postal; `shippingCoveragePreviewSchema` lo
+    reutiliza. La dirección completa del checkout conserva su validación.
+  - `getShippingQuote` valida la dirección con ese schema mínimo, sin cambiar
+    ninguna regla de zonas, tarifas ni envío gratis (D39).
+  - `GET /api/v1/tenants/:tenantId/stores/:storeId/shipping/coverage`
+    (OWNER/ADMIN, solo lectura, sin CSRF) devuelve `coverage` y los métodos
+    cotizados con etiqueta, total y `zoneId`. No persiste ni audita.
+  - Todas las rutas de `shipping` llevan `Cache-Control: no-store`.
+  - Panel `/envios`: formulario de provincia/ciudad/código postal, validación
+    local mínima, descarte de respuestas viejas al cambiar de tienda y al
+    guardar zonas, error visible y resultado con el nombre de la zona.
+- **Gestión de equipo (B8.1).**
+  - `membershipRoleUpdateSchema` admite ADMIN/STAFF; no transfiere la
+    propiedad (OWNER).
+  - Repositorio con alcance obligatorio por `tenantId`: listar, buscar,
+    actualizar rol y borrar membresías. Las mutaciones usan `updateMany`/
+    `deleteMany` y verifican la cantidad afectada.
+  - Servicio: 404 si la membresía no pertenece al tenant; 422
+    `MEMBERSHIP_OWNER_PROTECTED` para el OWNER; 422 `MEMBERSHIP_SELF_CHANGE`
+    para la propia membresía; 409 `MEMBERSHIP_CONFLICT` si cambió durante la
+    operación. Audita `membership.role_changed` y `membership.revoked`.
+  - Rutas GET/POST/PATCH/DELETE con `no-store`; solo el OWNER muta, el ADMIN
+    puede listar. `listMemberships` dejó de consultar Prisma en el controller.
+  - Panel `/equipo`: selector de rol y botón "Quitar" con confirmación,
+    errores por fila y sin acciones sobre el OWNER ni sobre uno mismo. Un
+    ADMIN ve el equipo en modo lectura.
+
+### Comandos ejecutados y resultados reales
+
+- `npm test -w packages/validation`: 49/49.
+- `npx vitest run tests/membership-unit.test.ts
+  tests/shipping-coverage-unit.test.ts tests/shipping-config.test.ts`
+  en `apps/api`: 22/22.
+- `npx vitest run --testTimeout=15000` en `apps/admin`: 73/73 en 15 archivos.
+- `npm run typecheck`: sin errores en los 5 workspaces.
+- `npx prettier --check` sobre los archivos de código modificados: conforme.
+  Los documentos arrastran formato previo no conforme a Prettier; no se
+  reformatearon para no reescribir el historial.
+- `npm run build`: OK (paquetes, API, admin y storefront).
+- No se ejecutaron migraciones, seeds, Docker ni escrituras en DEV/TEST. Las
+  pruebas de integración con PostgreSQL (cobertura HTTP y PATCH/DELETE de
+  membresías) siguen pendientes.
+
+### Pendientes / próxima tarea
+
+- B7.4: autorización y aplicación de `20261021130000_shipping_zones` en
+  DEV/TEST con el runbook, tarifas reales y E2E de navegador.
+- Ejecutar en PostgreSQL las pruebas HTTP de cobertura y de gestión de equipo;
+  los casos unitarios cubren las reglas, no el cableado con la base. Las
+  pruebas HTTP ya están escritas en `shipping-admin.test.ts` y
+  `tenants.test.ts`, pero no se ejecutaron.
+- La transferencia de propiedad (OWNER) sigue sin flujo definido y requiere
+  una decisión explícita.
+- Pagos, reembolsos, confirmación de efectivo y Mercado Pago continúan
+  bloqueados por decisiones de negocio.
+
+## 2026-11-18 (sesión 45) — B7.3c/d/e y B8.1: pedidos, exportación y auditoría visible
+
+### Alcance
+
+- B7.4 sigue bloqueado por la migración `20261021130000_shipping_zones`; no se
+  tocó schema, migraciones, seeds ni bases.
+- Se continuó B7.3 con tres incrementos independientes y verificables sin
+  PostgreSQL: filtros comerciales, exportación CSV e integración del panel con
+  URLs compartibles y enlaces desde el dashboard/detalle.
+- Al quedar el panel comercial sin más incrementos que no requieran decisiones
+  de negocio, se adelantó B8.1 en su parte de solo lectura: visor de auditoría
+  del comercio con datos reales de `AuditLog`.
+
+### Implementado
+
+- **B7.3c — filtros por cliente y período.**
+  - `adminOrderQuerySchema` acepta `search` (2–100 caracteres) y `from`/`to`
+    como ISO-8601 con offset. El rango se rechaza si está invertido.
+  - El repositorio busca en `contactJson` (nombre y email sin distinguir
+    mayúsculas, teléfono literal) siempre acotado por `tenantId`, y filtra
+    `createdAt` con `gte`/`lte`.
+  - El panel agrega búsqueda por cliente y fechas. El rango se calcula en el
+    navegador con `isoDayRange` (inicio y fin del día local) para no depender
+    del huso del servidor; los desbordes como `2026-02-31` se rechazan.
+- **B7.3d — exportación CSV.**
+  - `GET /api/v1/tenants/:tenantId/orders/export` reutiliza los filtros y los
+    roles de lectura (OWNER/ADMIN/STAFF), responde `text/csv; charset=utf-8`
+    con BOM, fechas ISO y códigos canónicos de estado.
+  - Límite de 5.000 filas; se pide una fila extra y se informa truncamiento y
+    cantidad por `X-Export-Truncated`/`X-Export-Rows`. Nunca se escriben
+    archivos en el servidor.
+  - Celdas con forma de fórmula (`=`, `@`, signos seguidos de texto) se
+    neutralizan con apóstrofo; los importes y teléfonos numéricos se conservan.
+  - Panel: botón “Exportar CSV” con los filtros activos, descarga local,
+    aviso de truncamiento y error visible. `apiDownload` agregado al cliente.
+  - Cada exportación registra `order.exported` en `AuditLog` con actor,
+    tenant, IP, cantidad y truncamiento. El texto buscado no se guarda porque
+    puede ser un email o teléfono: solo se indica si el filtro existió.
+- **B7.3e — URLs compartibles y navegación comercial.**
+  - Los filtros y la página del listado viven en la URL
+    (`status`, `paymentStatus`, `number`, `search`, `from`, `to`, `page`), se
+    sanean al leerlos y se actualizan con `replace` para no llenar el
+    historial. Cambiar un filtro descarta la página.
+  - Las tarjetas del dashboard enlazan a listados filtrados (pendientes, en
+    preparación, entregados, pagos pendientes/aprobados).
+  - El detalle agrega “Ver historial de este cliente”, que busca por el email
+    del pedido en el listado.
+- **Endurecimiento:** todas las rutas de `admin-orders` (lectura y mutación)
+  ahora llevan `Cache-Control: no-store` porque devuelven datos personales.
+- **B8.1 — auditoría visible (solo lectura).**
+  - Nuevo módulo `audit` con `GET /api/v1/tenants/:tenantId/audit`, exclusivo
+    para OWNER/ADMIN (STAFF recibe 403) y con `no-store`.
+  - Filtros por acción exacta y período ISO con offset; paginación estable por
+    `createdAt` + `id` y límite de 100 por página. El `tenantId` es obligatorio
+    en la consulta y los eventos globales de autenticación no se exponen.
+  - Devuelve actor (`name`/`email`), entidad, IP, fecha y metadatos JSON.
+  - Panel: página `/auditoria` con filtros reflejados en la URL, etiquetas en
+    español para las acciones conocidas (código canónico visible), detalle de
+    metadatos plegable y acceso restringido para STAFF. El enlace del menú solo
+    aparece a OWNER/ADMIN.
+
+### Archivos principales
+
+- `packages/validation/src/index.ts`, `packages/validation/tests/index.test.ts`.
+- `apps/api/src/modules/admin-orders/{repository,service,controller,routes}.ts`.
+- `apps/api/tests/admin-orders-unit.test.ts`,
+  `apps/api/tests/admin-orders.test.ts` (integración escrita, no ejecutada).
+- `apps/admin/src/pages/{OrdersPage,DashboardPage,OrderDetailPage}.tsx` y sus
+  pruebas.
+- `apps/admin/src/lib/{api,resources,date-range,download}.ts` y pruebas de
+  `api`/`date-range`.
+- Módulo `apps/api/src/modules/audit/{repository,service,controller,routes}.ts`
+  y `apps/api/tests/audit-unit.test.ts`; ruta registrada en `app.ts`.
+- `apps/admin/src/pages/AuditPage.tsx`, `apps/admin/src/lib/audit-display.ts` y
+  sus pruebas; `App.tsx`, `Layout.tsx` y `resources.ts`.
+
+### Validaciones ejecutadas
+
+- `npm test -w packages/validation`: **46/46**.
+- `npx vitest run tests/admin-orders-unit.test.ts tests/audit-unit.test.ts` en
+  `apps/api`: **38/38** (35 + 3, sin conexión a PostgreSQL).
+- `npm test -w apps/admin`: **64/64** en 14 archivos, incluidos los casos nuevos
+  de auditoría (roles, URL, rango invertido, error y metadatos).
+- `npm run typecheck`: OK en los cinco workspaces.
+- `npm run build`: OK, exit 0 (solo advertencias de Rollup por comentarios
+  internos de `zod`; el pipeline de PowerShell las muestra como stderr).
+- `npx prettier --check` sobre los archivos modificados/nuevos: OK tras
+  formatear cinco archivos.
+- `git diff --check`: sin errores de whitespace; solo avisos LF/CRLF.
+- No se ejecutaron migraciones, seeds, escrituras en DEV/TEST, Docker, commits
+  ni despliegues.
+
+### Pendientes y riesgos
+
+- `apps/api/tests/admin-orders.test.ts` incorpora la búsqueda por nombre/email,
+  el rango de fechas, el rechazo de rango invertido y la exportación con
+  `no-store` y alcance por tenant, pero **no se ejecutó**: Docker no está
+  disponible y no hay autorización para bases.
+- La búsqueda en JSON no usa un índice específico; con volúmenes altos puede
+  requerir un índice funcional o una tabla de clientes, decisión que no se tomó
+  en esta sesión.
+- La exportación incluye datos personales: debe tratarse como archivo sensible
+  por parte del comercio. La auditoría registra quién exportó y con qué filtros
+  activos, pero no conserva el archivo ni el texto buscado.
+- La auditoría visible expone IPs y metadatos históricos a OWNER/ADMIN. No hay
+  política de retención, exportación ni alertas; definirlas requiere decisión
+  del negocio. Los metadatos de eventos previos no se reescriben.
+- `apps/api/tests/admin-orders.test.ts` ahora también cubre el alta del evento
+  `order.exported` y el listado de auditoría, pero sigue **sin ejecutarse** por
+  falta de PostgreSQL.
+- Siguen pendientes las decisiones de cobro en efectivo, reembolsos, Mercado
+  Pago, vencimiento parcial y migraciones 16/16A.
+
+### Próxima tarea concreta
+
+Con Docker y autorización explícita, ejecutar `admin-orders.test.ts` en una
+base aislada. Después continuar B8.1 solo con lo que no inventa reglas: la
+gestión de usuarios del equipo y la invitación de miembros requieren definir
+roles y flujos; la retención de auditoría, una decisión de negocio.
+
+## 2026-11-18 (sesión 44) — B7.3b-R1: integridad de reservas y resumen real
+
+### Hallazgos
+
+- La confirmación administrativa consumía reservas sin verificar su vigencia.
+  Un pedido con reservas vencidas podía quedar `CONFIRMED` y, además, el stock
+  ya no se liberaba porque la reserva se marcaba `CONSUMED`.
+- También se podía confirmar un pedido sin ninguna reserva `ACTIVE` (pedido
+  legacy o reservas liberadas manualmente), dejando una venta sin hold válido.
+- La expiración perezosa pública no bloqueaba la fila del pedido, por lo que
+  podía competir con una confirmación administrativa.
+- El dashboard mostraba el texto ficticio “Ventas del día: $0” sin datos que lo
+  respaldaran.
+
+### Correcciones
+
+- `expireOrderReservationsLocked` centraliza la expiración dentro de una
+  transacción que ya tiene el pedido bloqueado con `FOR UPDATE`. Libera solo
+  reservas vencidas, registra `order.expired` y cancela el pedido `PENDING` si
+  no queda ninguna `ACTIVE`.
+- `claimReservationsForConfirmation` exige al menos una reserva activa antes de
+  confirmar, consume exactamente las activas y verifica que la cantidad
+  consumida coincida. Si hubo expiración, el servicio confirma primero la
+  liberación y luego responde `409 ORDER_RESERVATION_EXPIRED`.
+- Nuevos errores de dominio: `409 ORDER_RESERVATION_EXPIRED`,
+  `422 RESERVATION_REQUIRED` y `409 ORDER_CONFLICT` ante inconsistencia entre
+  reservas activas y consumo.
+- `releaseReservation` y todas las escrituras administrativas filtran también
+  por `tenantId` como defensa adicional.
+- Nuevo `GET /api/v1/tenants/:tenantId/orders/summary`: conteos por estado y
+  pago del tenant y últimos 5 pedidos. La ruta se declara antes de
+  `GET /orders/:orderId`.
+- Dashboard del admin con pedidos reales (conteos y últimos pedidos) y sin
+  importes de venta inventados; estado vacío cuando todavía no hay pedidos.
+- `docs/SHIPPING.md` documenta el alcance real de envíos, la migración
+  pendiente y las decisiones comerciales que faltan.
+- En este incremento no se modificaron `prisma/schema.prisma`, migraciones,
+  seeds ni bases; no se hicieron commits ni despliegues.
+
+### Validaciones ejecutadas
+
+- `npx vitest run tests/admin-orders-unit.test.ts tests/reservation-config.test.ts tests/test-db-guard.test.ts`
+  en `apps/api`: **42/42** (26 unitarios de pedidos + 3 de configuración de
+  reservas + 13 del guard de base de test). Incluye un caso de vencimiento
+  parcial que bloquea la confirmación sin cancelar el pedido.
+- `npm test -w apps/admin`: **41/41** en 11 archivos, incluidos los 2 tests
+  nuevos de `DashboardPage`.
+- `npm test -w packages/validation`: **39/39**.
+- `npm test -w apps/storefront`: **62/62** en 9 archivos (sin cambios de
+  frontend en este incremento; confirma que el flujo de pedido sigue en verde).
+- `npm run typecheck`: OK en los cinco workspaces.
+- `npm run build`: OK completo (shared, validation, API, admin y storefront).
+- `npx prettier --check` sobre los archivos modificados: OK.
+
+### Pendientes y riesgos
+
+- `apps/api/tests/admin-orders.test.ts` incluye las regresiones de reservas
+  vencidas, transferencia vencida, pedido sin reservas y resumen, pero **no se
+  ejecutó**: Docker no está disponible y no hay autorización para iniciar
+  bases ni escribir en DEV/TEST. No se declara verificado el flujo de
+  integración.
+- Vencimiento parcial: si algunas reservas vencen y otras siguen activas, la
+  confirmación se bloquea con `ORDER_RESERVATION_EXPIRED`, pero el pedido no se
+  cancela automáticamente; el operador debe revisar y resolver.
+- El efectivo sigue `paymentStatus = PENDING` al confirmar (cobro al retirar) y
+  no existe una acción para registrar su cobro. Falta una decisión de negocio.
+- No hay modelo `Payment`, webhooks, conciliación ni reembolsos; Mercado Pago
+  sigue sin aprobación administrativa.
+- B7.4 continúa bloqueado por la migración `20261021130000_shipping_zones`.
+
+### Próxima tarea concreta
+
+Con Docker y autorización explícita, ejecutar
+`apps/api/tests/admin-orders.test.ts` en una base aislada. Después, retomar el
+resto del panel comercial (clientes, reportes por período) sin inventar
+métricas comerciales.
+
+## 2026-11-18 (sesión 43) — B7.3b-R1: corrección del flujo de confirmación
+
+### Hallazgos
+
+- El endpoint genérico `POST .../orders/:orderId/status` solo bloqueaba
+  transferencias con pago pendiente. Un pedido con `paymentMethod`
+  `mercadopago`, `null` o desconocido y `paymentStatus = PENDING` podía pasar a
+  `CONFIRMED` y consumir sus reservas. No existía un endpoint para aprobar
+  Mercado Pago, pero la regla era incompleta y dependía del nombre del método.
+- No se encontraron otros escritores de `paymentStatus` fuera de
+  `admin-orders`. El checkout solo acepta `cash`/`transfer` y rechaza
+  `mercadopago` en PAYMENT/REVIEW. No existen modelos `Payment` ni `Refund`.
+- Confirmar efectivo no marcaba el pago como aprobado, lo cual es correcto
+  (cobro al retirar). El problema era la confirmación de métodos no efectivos
+  con pago pendiente.
+
+### Correcciones
+
+- `paymentAllowsOrderConfirmation` centraliza la regla: solo habilita
+  `PENDING → CONFIRMED` para efectivo con pago `PENDING` o para cualquier
+  método con pago ya `APPROVED` por su mecanismo específico.
+- `statusTransitionsFor` usa esa regla, por lo que el detalle deja de ofrecer
+  la transición y el `POST` responde `422 PAYMENT_REQUIRED` sin actualizar el
+  pedido ni consumir reservas.
+- Se mantiene la separación: la transferencia se aprueba solo por su endpoint
+  específico; Mercado Pago no tiene aprobación administrativa ni webhooks y
+  queda pendiente hasta una verificación futura del proveedor.
+- Pruebas de regresión unitarias para `mercadopago`, `credit_card`, `null`,
+  efectivo y pagos ya aprobados. Prueba de integración escrita para simular un
+  pedido legacy con Mercado Pago/null y verificar que no se confirma ni se
+  consumen reservas.
+
+### Validaciones ejecutadas
+
+- `npx vitest run tests/admin-orders-unit.test.ts`: **19/19**.
+- `npm test -w apps/admin`: **39/39**.
+- `npm run typecheck`: OK en los cinco workspaces.
+- `npm run build -w apps/admin`: OK.
+- `npx prettier --check`: OK sobre los archivos modificados.
+
+### Pendientes
+
+- `apps/api/tests/admin-orders.test.ts` sigue **sin ejecutarse** por falta de
+  Docker y autorización; incluye ahora la regresión de Mercado Pago/null.
+- Persisten como riesgos futuros: aprobación de Mercado Pago sin proveedor,
+  cancelación/expiración de un `PENDING` con pago `APPROVED` si en el futuro
+  se separara la aprobación del cambio de estado, y la ausencia de reembolsos.
+
+### Próxima tarea concreta
+
+Ejecutar la integración de pedidos en base aislada cuando haya Docker y
+autorización. Después, retomar el siguiente incremento del panel comercial.
+
+## 2026-11-18 (sesión 42) — B7.3b: acciones administrativas de pedidos
+
+### Ejecutado
+
+- Backend extendido en `apps/api/src/modules/admin-orders/`:
+  - `POST /api/v1/tenants/:tenantId/orders/:orderId/cancel` con motivo
+    obligatorio.
+  - `POST /api/v1/tenants/:tenantId/orders/:orderId/status` limitado a
+    `CONFIRMED`, `PREPARING`, `SHIPPED` y `DELIVERED`.
+  - `POST /api/v1/tenants/:tenantId/orders/:orderId/payment/transfer/confirm`.
+  - `POST /api/v1/tenants/:tenantId/orders/:orderId/payment/transfer/reject`
+    con motivo obligatorio.
+- Matriz: OWNER/ADMIN mutan con CSRF; STAFF conserva solo lectura. El detalle
+  devuelve `actions` calculado en servidor para que React no replique reglas.
+- Cancelación solo de pedidos `PENDING` sin pago `APPROVED` (no hay
+  reembolsos). Usa `releaseReservation` existente con guarda `ACTIVE→RELEASED`
+  para evitar doble liberación y registra `order.cancelled` con actor, motivo y
+  fecha.
+- Transiciones `PENDING→CONFIRMED→PREPARING→SHIPPED→DELIVERED`, sin saltos ni
+  retrocesos, con bloqueo `FOR UPDATE`, actualización condicional y evento
+  `order.status_changed`. Al confirmar, las reservas pasan `ACTIVE→CONSUMED`
+  sin tocar stock (ya descontado al reservar).
+- Transferencias: confirmar exige `paymentMethod=transfer` y pedido/pago
+  `PENDING`; deja pago `APPROVED` y pedido `CONFIRMED` en la misma transacción.
+  Rechazar exige motivo, deja pedido `PENDING` y pago `REJECTED`, sin liberar
+  stock. Eventos `payment.transfer_confirmed` y `payment.transfer_rejected`.
+- Validaciones nuevas en `packages/validation`: `adminOrderCancelSchema`,
+  `adminOrderStatusChangeSchema` y `adminOrderTransferRejectSchema`.
+- Panel: `OrderActionsPanel` con motivos, confirmaciones destructivas, mensajes
+  de éxito/error, actualización del detalle e historial legible; STAFF no ve
+  acciones.
+- Sin cambios de schema, migraciones, seeds ni escrituras en DEV/TEST. Sin
+  commits.
+
+### Validaciones ejecutadas
+
+- `npm run typecheck`: OK en los cinco workspaces.
+- `npm test -w apps/admin`: **39/39** en 10 archivos, incluidos 4 tests de
+  `OrderActionsPanel` y 3 de `OrderDetailPage`.
+- `npx vitest run tests/admin-orders-unit.test.ts` en `apps/api`: **17/17**,
+  con `TEST_DATABASE_URL` apuntando a un puerto sin servicio (no abre
+  conexión). Cubren serialización, reglas de acciones, caminos exitosos de
+  cancelación/transición/transferencias y rechazos.
+- `npm test -w packages/validation`: **39/39**.
+- `npm run build -w apps/admin`: OK; solo warnings de Rollup por comentarios
+  internos de Zod.
+- `npx prettier --check` sobre los archivos modificados: OK tras formatear
+  siete archivos.
+
+### Bloqueantes y pendientes
+
+- `apps/api/tests/admin-orders.test.ts` ampliado con cancelación, doble
+  liberación, transiciones, transferencias, STAFF/ADMIN, aislamiento e
+  historial, pero **no ejecutado**: Docker Desktop no está disponible y no hay
+  autorización para iniciar bases ni escribir en ellas. B7.3b queda
+  **implementado y pendiente de verificación de integración**.
+- Confirmar una transferencia es una constatación manual del administrador: no
+  hay integración de pagos, webhooks, conciliación ni reembolsos. Rechazar una
+  transferencia no cancela el pedido ni libera stock por sí solo.
+- Sigue pendiente la decisión sobre las migraciones 16/16A y la verificación
+  en DEV/TEST.
+
+### Próxima tarea concreta
+
+Con Docker disponible y autorización explícita, ejecutar
+`admin-orders.test.ts` en una base aislada. Luego definir el siguiente
+incremento del panel comercial o retomar la decisión de envíos.
+
+## 2026-11-18 (sesión 41) — B7.3a: lectura administrativa de pedidos
+
+### Ejecutado
+
+- Backend nuevo en `apps/api/src/modules/admin-orders/` con capas
+  `routes → controller → service → repository`. Endpoints:
+  - `GET /api/v1/tenants/:tenantId/orders` con filtros `status`,
+    `paymentStatus`, `number`, `page` y `pageSize` (máximo 100).
+  - `GET /api/v1/tenants/:tenantId/orders/:orderId` con ítems, eventos y
+    resumen de reserva de stock.
+- Alcance obligatorio por `tenantId` en todas las consultas; un pedido ajeno
+  responde 404. Roles habilitados: `OWNER`, `ADMIN` y `STAFF` (solo lectura).
+- Validación en `packages/validation`: `orderStatusSchema`,
+  `paymentStatusSchema` y `adminOrderQuerySchema`; sin campos de importes ni
+  de tenant aceptados desde el cliente.
+- Panel admin: `/pedidos` con filtros, tabla, badges y paginación; detalle en
+  `/pedidos/:orderId` con cliente, entrega, pago, ítems, totales, reserva e
+  historial. Enlace “Pedidos” agregado a la navegación.
+- Helpers de presentación en `apps/admin/src/lib/order-display.ts` y etiquetas
+  de estados en `apps/admin/src/lib/format.ts`.
+- Sin cambios de schema, migraciones, seeds ni bases de datos. Sin commits.
+
+### Validaciones ejecutadas
+
+- `npm run typecheck`: OK en los cinco workspaces.
+- `npm test -w packages/validation`: **36/36**.
+- `npx vitest run tests/admin-orders-unit.test.ts` en `apps/api`: **5/5**, con
+  `TEST_DATABASE_URL` apuntando a un puerto sin servicio; son pruebas unitarias
+  y no abren conexión.
+- `npm test -w apps/admin`: **34/34** en 9 archivos, incluidos 6 tests nuevos
+  de listado y detalle.
+- `npm run build -w apps/admin`: OK; solo warnings de Rollup por comentarios
+  internos de Zod.
+- `npx prettier --check` sobre los archivos modificados: OK tras formatear
+  cuatro archivos.
+
+### Bloqueantes y pendientes
+
+- `apps/api/tests/admin-orders.test.ts` (integración con PostgreSQL) quedó
+  escrito pero **no ejecutado**: Docker Desktop no está disponible y no hay
+  autorización para iniciar bases ni escribir en ellas. Falta verificar
+  aislamiento A/B, filtros, detalle y permisos contra una base de pruebas.
+- La suite completa de API no se reejecutó.
+- Sigue pendiente la decisión sobre las migraciones 16/16A y la verificación
+  en DEV/TEST.
+
+### Próxima tarea concreta
+
+Con Docker disponible y autorización explícita, ejecutar
+`admin-orders.test.ts` en una base aislada. Luego definir B7.3b (acciones
+administrativas de pedidos) o retomar la decisión de envíos.
+
+## 2026-10-23 (sesión 40) — Docker Compose de desarrollo
+
+### Ejecutado
+
+- Se agregó `Dockerfile` multi-stage (`api`, `admin`, `storefront`) sobre
+  `node:22-bookworm-slim`, con `npm ci`, OpenSSL, Prisma Client y los binarios
+  Linux de Rollup, esbuild, Tailwind oxide y lightningcss.
+- Se agregó `.dockerignore` para excluir `.env`, backups, uploads, docs,
+  `node_modules`, `dist` y artefactos locales del contexto de build.
+- `docker-compose.yml`: se preservaron `name`, servicio `db`, imagen, puertos,
+  healthcheck, volumen `tienda-saas_pgdata` y hash. Se agregaron `api`,
+  `admin` y `storefront` con hot reload, healthchecks y dependencias.
+- Los servicios montan solo `apps/` y `packages/`; `.env`, la raíz, docs y
+  backups no se montan. `node_modules` usa volúmenes anónimos y
+  `apps/api/uploads` se conserva a través del montaje de `apps/`.
+- Los proxies de Vite usan `VITE_API_PROXY_TARGET`; Compose inyecta
+  `http://api:3001` y el default local sigue siendo `http://localhost:3001`.
+- Se documentó la operación en `README.md`, incluida la advertencia de no
+  ejecutar `docker compose down -v` y de no incluir `db` al renovar volúmenes
+  anónimos.
+- El usuario autorizó detener `urbano_frontend` (proyecto `tienda-virtual`)
+  para liberar el puerto 5173. El contenedor quedó detenido.
+
+### Validaciones ejecutadas
+
+- `docker compose config --quiet`: OK.
+- `docker compose config --hash=db`: sin cambios
+  (`43e12fb1d23e65d3edf40ed42f251560420dfe21d1bedd84d4a1c818ba261822`).
+- `docker compose build`: OK para las tres imágenes; Prisma Client 7.10.0.
+- `docker compose up -d --build`: los cuatro servicios quedaron `healthy`.
+- API directa y proxies de admin/storefront: `GET /api/v1/health` → 200 con
+  `db: "up"`. Storefront y admin: 200. Uploads: 200 directo y vía proxy.
+- Hot reload comprobado con cambios de mtime: Vite recargó storefront/admin y
+  `tsx watch` reinició la API.
+- `npm run typecheck`: OK en los cinco workspaces.
+- Prettier sobre README/Compose/Vite: OK. `git diff --check`: solo avisos
+  LF/CRLF.
+- Datos preservados: la API pública devolvió 50 productos y el tenant
+  `tienda`; no se ejecutaron migraciones ni seeds.
+- `docker compose up -d --build` repetido: el ID del contenedor `db` no cambió.
+
+### Incidencia
+
+- Para renovar los volúmenes anónimos se ejecutó una vez
+  `docker compose up -d --build --renew-anon-volumes` sin limitar servicios.
+  Eso recreó el contenedor `tienda-saas-db-1`, aunque mantuvo el volumen
+  nombrado `tienda-saas_pgdata` y el mismo hash de configuración. Los logs de
+  PostgreSQL indicaron `Skipping initialization` y la API devolvió los 50
+  productos existentes; no hubo migraciones, seeds ni pérdida de datos. El
+  README quedó corregido para renovar solo `api admin storefront`.
+
+### Bloqueantes y pendientes
+
+- `urbano_frontend` sigue detenido; si se reinicia, volverá a ocupar 5173 y
+  entrará en conflicto con el storefront.
+- El lockfile generado en Windows no incluye los paquetes opcionales Linux;
+  el Dockerfile los agrega por versión. Si se regenera el lockfile de forma
+  multiplataforma, revisar ese workaround.
+- No se ejecutaron tests de integración/E2E ni se modificaron migraciones,
+  schema o datos. No se hizo stage, commit, push ni deploy.
+
+### Próxima tarea concreta
+
+Revisar el diff de Docker/README, decidir si se reinicia `urbano_frontend` en
+otro puerto o se deja detenido, y versionar los cambios cuando se autorice.
+
+## 2026-10-23 (sesión 39) — Cierre documental D39 y checksum de migración 16
+
+### Ejecutado
+
+- Se alinearon README, README de admin, ARCHITECTURE y el runbook con D39:
+  el envío gratis figura como deshabilitado por política comercial y no como
+  una opción configurable. Las zonas y tarifas siguen siendo configuración
+  separada y no se cargaron datos comerciales.
+- Se reconcilió el SHA-256 de la migración 16: el archivo actual es
+  `3605cadbcc8d7e891389b037d3c41c2df87b8dcc30778f15dd6be72cfaae1ae1`. El valor
+  anterior `53e6a4b0bfbebb6dd8955f404c54456358a180907ed16b451abf61395b37fb00`
+  no coincidía; la discrepancia quedó documentada en el runbook. No se
+  modificó la migración para forzar el hash antiguo.
+
+### Validaciones ejecutadas
+
+- `git diff --check`: OK (solo avisos LF/CRLF de Git).
+- Prettier sobre los documentos modificados: OK.
+- SHA-256 recalculado antes y después: `3605cadb...` sin cambios.
+- No se conectó a PostgreSQL ni se ejecutaron tests, migraciones o seeds; no
+  se hizo stage, commit ni deploy.
+
+### Bloqueantes y pendientes
+
+- La migración 16 sigue sin versionar, sin backup 15/15 restaurado y sin
+  autorización para aplicarse; permanece en **NO-GO**.
+- La suite de integración/E2E sigue pendiente.
+
+### Próxima tarea concreta
+
+Revisar y versionar la migración y el código compatible, preparar una base
+aislada, ejecutar la suite de integración/E2E y completar la restauración de
+prueba del backup antes de abrir la ventana de migración.
+
+### Continuación: verificación local y preparación de integración
+
+- Estado Git al retomar: rama `master`, HEAD `756258d`, sin staged; 40 archivos
+  tracked modificados y 25 archivos untracked preexistentes. No se alteró ese
+  conjunto.
+- `npm run typecheck`: OK en los cinco workspaces.
+- `npm run build`: OK, exit 0. Solo warnings de Rollup por comentarios de
+  `zod`; admin y storefront generaron sus bundles.
+- Tests seguros ejecutados: admin 28/28, storefront 62/62, shared 3/3,
+  validation 36/36 y 8 archivos unitarios de API 56/56. Total: 185/185 en
+  26 archivos.
+- Los 8 archivos unitarios de API se ejecutaron con `DATABASE_URL` y
+  `TEST_DATABASE_URL` apuntando a `127.0.0.1:1/ecommerce_saas_test` para
+  satisfacer el setup fail-closed sin permitir una conexión real; no hubo
+  acceso a PostgreSQL.
+- No se ejecutaron 175 tests de API en 14 archivos que requieren PostgreSQL o
+  el harness de DB; 13 archivos hacen limpieza destructiva. Cuatro archivos
+  (69 tests) requieren además la migración 16: `checkout`, `order`,
+  `reservation` y `shipping-admin`.
+- No hay E2E de navegador configurado (sin Playwright/Cypress). No se
+  ejecutaron los smoke tests 5.14/5.15.
+- `git diff --check`: OK, solo avisos LF/CRLF. Prettier de los cinco documentos:
+  OK. SHA-256 de la migración 16 sin cambios.
+- Plan: (1) autorización para una base descartable y exclusiva; (2) versionar
+  migración 16 y código compatible; (3) base 15/15 con backup y restauración de
+  prueba; (4) aplicar 16; (5) verificación 5.x y suite API completa; (6)
+  E2E/smoke autorizados. DEV/TEST no se usan.
+
+## 2026-10-22 (sesión 38) — Envío gratis bloqueado y recuperación de checkout
+
+### Ejecutado
+
+- Envío gratis: la validación rechaza `freeShippingEnabled: true`; la lectura
+  administrativa, la persistencia y la cotización normalizan a `false/null`.
+  La UI de `/envios` eliminó el control y guarda la política fija. Las filas
+  históricas no se modifican.
+- Checkout: recuperación centralizada para `SHIPPING_CHANGED`,
+  `SHIPPING_UNAVAILABLE`, `SHIPPING_NOT_COVERED`, `SHIPPING_METHOD_INVALID` y
+  `SHIPPING_ADDRESS_REQUIRED`. La confirmación queda bloqueada y se ofrece
+  verificar el resumen, corregir la entrega o elegir otro método.
+- Backend: `isAllowedCheckoutTransition` permite `REVIEW → ADDRESS` y
+  `REVIEW → SHIPPING` solo como recuperación; se mantiene `SHIPPING → ADDRESS`.
+- Tests actualizados/agregados: validación de settings, cotización sin envío
+  gratis, servicio administrativo, transiciones, UI admin y UI storefront.
+  `shipping-admin.test.ts` se adaptó a la política fija, pero es integración con
+  PostgreSQL y no se ejecutó.
+- Documentación: se agregó D39 y se actualizaron las notas de Fase 7.
+
+### Validaciones ejecutadas
+
+- `npm run typecheck`: OK en los cinco workspaces.
+- `packages/validation/tests/index.test.ts`: 36/36.
+- API unitarias dirigidas: `shipping-config` 10/10, `checkout-transition` 3/3 y
+  `shipping-settings` 3/3; total 16/16.
+- `apps/admin/src/pages/ShippingPage.test.tsx`: 4/4.
+- `apps/storefront/src/pages/CheckoutPage.test.tsx`: 15/15.
+- Prettier sobre archivos modificados: OK. `git diff --check`: solo avisos de
+  conversión LF/CRLF, sin errores de whitespace.
+- No se ejecutaron tests de integración ni E2E, `npm test` completo, migraciones,
+  seeds, escrituras de base ni builds.
+
+### Bloqueantes y pendientes
+
+- La prueba de integración del admin de envíos y la suite API completa siguen
+  sin ejecutarse; el E2E de navegador sigue pendiente.
+- `20261021130000_shipping_zones` continúa sin aplicar en DEV/TEST; esta tarea
+  no modificó schema, migraciones ni datos.
+- No se hizo `git add`, commit, push ni deploy.
+
+### Próxima tarea concreta
+
+Revisar el diff y, con autorización, ejecutar la integración/E2E pendientes y el
+runbook de la migración 16. No declarar el flujo verificado de punta a punta
+hasta completar esas pruebas.
+
+## 2026-10-22 (sesión 37) — Resultados reales del arnés de concurrencia
+
+### Ejecutado
+
+- Corrección exclusiva del arnés de pruebas, sin cambios en código de
+  producción: `apps/api/tests/reservation.test.ts` y
+  `apps/api/vitest.config.ts`.
+- Se reemplazó la detección frágil de locks por `pg_blocking_pids()`, se
+  incorporó un deadline compartido para ambas esperas y se aseguró el drenaje
+  de operaciones y la liberación de locks en `finally`.
+- Se fijaron límites explícitos de Vitest en 20 s (`testTimeout` y
+  `hookTimeout`). No se modificó el timeout de producción de Prisma.
+- La suite dirigida de `reservation.test.ts` y `order.test.ts` se ejecutó una
+  sola vez, sin reintentos, contra `ecommerce_saas_concurrency_test` (16
+  migraciones aplicadas y 25 tablas).
+- No se ejecutaron pruebas de carga o estrés, suite API completa ni E2E de
+  navegador.
+
+### Validaciones ejecutadas
+
+- `apps/api/tests/reservation.test.ts`: **25/25**.
+- `apps/api/tests/order.test.ts`: **15/15**.
+- Total: **40/40** en una sola ejecución.
+- `typecheck` de `apps/api`: OK. Prettier sobre los archivos modificados: OK.
+- Comprobación posterior: DEV y TEST conservaron **15/15 migraciones, 23
+  tablas** y cero filas en `orders`, `stock_reservations` y
+  `checkout_sessions`; la candidata quedó con 16/16 y 25 tablas.
+- No se aplicaron migraciones, seeds ni escrituras fuera de la base candidata.
+  `SHADOW_DATABASE_URL` sigue sin configurar.
+
+### Bloqueantes y pendientes
+
+- `20261021130000_shipping_zones` sigue **sin aplicar** en DEV y TEST; no se
+  declara aprobada para DEV, TEST ni producción.
+- La suite API completa (204/204 histórica) y el E2E de navegador siguen sin
+  reejecutarse; la corrida dirigida 40/40 no reemplaza ese criterio.
+- Faltan tarifas comerciales, la restauración real de los backups
+  post-migración y las pruebas E2E de navegador.
+- No se hizo `git add`, commit, push ni deploy. La base candidata no se eliminó
+  ni se limpió.
+
+### Próxima tarea concreta
+
+Versionar y aplicar `20261021130000_shipping_zones` con autorización y el
+runbook; después reejecutar la suite API completa y el E2E de navegador. No
+declarar aprobada la migración para DEV, TEST ni producción hasta completar esa
+ventana.
+
+## 2026-10-22 (sesión 36) — Correcciones pre-commit de checkout, envíos y concurrencia
+
+### Ejecutado
+
+- Checkout: se permite únicamente el retroceso `SHIPPING → ADDRESS` para
+  corregir la entrega (además de reenviar el paso actual o avanzar uno). Al
+  retroceder se limpian método/total de envío, pago y baseline de revisión.
+  La regla quedó en `isAllowedCheckoutTransition` con prueba unitaria.
+- Concurrencia: `advanceCheckout` bloquea la fila de `CheckoutSession` con
+  `SELECT ... FOR UPDATE` dentro de la transacción y calcula el baseline de
+  `REVIEW` bajo ese lock. La prueba específica de avances simultáneos no se
+  ejecutó en esta sesión; la corrida dirigida de la sesión 37 cubrió
+  `reservation`/`order`, no ese flujo.
+- Storefront: cuando no hay tarifas de entrega, la UI ofrece volver a
+  `ADDRESS` o elegir retiro en local; el reintento usa la dirección persistida
+  o `{ fulfillment: 'pickup' }`.
+- Admin de envíos: guardas de secuencia y tenant/tienda descartan respuestas
+  de carga y guardados obsoletos; el formulario solo se muestra con datos
+  vigentes de la tienda activa.
+- Regla de precios: check SQL `price > 0`; validación, administración y
+  cotización rechazan/descartan tarifas nulas, cero o negativas. `0.00` de
+  entrega solo se acepta con envío gratis explícito y umbral positivo.
+- Validación: una localidad no vacía que normaliza a cadena vacía se rechaza
+  (no puede ampliar cobertura a toda la provincia).
+- `noStore` pasó a `apps/api/src/lib/no-store.ts` y se aplica a las cuatro
+  rutas de checkout antes de auth/CSRF; se agregaron asserts de
+  `Cache-Control: no-store` en los tests de integración.
+- Tests nuevos/actualizados: transición de checkout, recuperación sin tarifas
+  en storefront, carreras de carga/guardado en admin, tarifas no positivas y
+  concurrencia de avances (estos últimos de integración, no ejecutados).
+- Documentación: D38 y runbook alineados con `price > 0`, ciudad inválida,
+  umbral positivo, lock/retroceso y lectura del legado `fulfillmentType NULL`.
+
+### Validaciones ejecutadas
+
+- `npm run typecheck`: OK en los 5 workspaces.
+- `npx prettier --check` sobre los seis archivos señalados y sobre todos los
+  `.ts`/`.tsx` modificados/nuevos: conforme.
+- `git diff --check`: sin errores de whitespace; solo avisos LF/CRLF.
+- `packages/validation`: 35/35. Storefront: 9 archivos, 59/59. Admin:
+  7 archivos, 27/27. API unitarias seleccionadas: 7 archivos, 43/43.
+- No se ejecutó la suite de integración de API: el servidor PostgreSQL de
+  `localhost:5432` no estaba disponible (`P1001`) y la migración 16 sigue sin
+  aplicar; no se inició ni migró ninguna base. No se ejecutó E2E de navegador.
+- No hubo escrituras en base, migraciones, seeds, commits ni push.
+
+### Bloqueantes y pendientes
+
+- `20261021130000_shipping_zones` sigue sin seguimiento Git y sin aplicar. La
+  última verificación conocida de DEV/TEST es 15/15 migraciones y 23 tablas;
+  el código nuevo no debe desplegarse antes de migrar.
+- La suite de integración (204/204 en la base aislada de la sesión 34) y el
+  E2E de navegador deben reejecutarse después de aplicar la migración.
+- Faltan tarifas reales, base definitiva del envío gratis, restauración de
+  backups y smoke tests de la ventana de migración.
+
+### Próxima tarea concreta
+
+Versionar el conjunto exacto con autorización, iniciar la base, aplicar la
+migración 16 con el runbook y reejecutar la suite API completa y el E2E del
+recorrido pickup/delivery antes de considerar el incremento desplegable.
+
+## 2026-10-22 (sesión 35) — Preparación controlada de la migración 16 (sin aplicarla)
+
+### Ejecutado
+
+- Preflight de solo lectura: rama `master`, HEAD
+  `756258d38f00f12e0fc6cca14b5046dafa1756f8`; 35 archivos modificados y 16
+  entradas sin seguimiento, sin stage ni commits nuevos.
+- Inventario para versionado: migración 16, schema, validación, módulo API de
+  envíos, cambios de checkout/order, UI de admin, storefront, tests y
+  documentación. Se identificaron como artefactos locales excluidos
+  `cart-service.ts.bak`, `test-vitest-import.ts`, `check_db.js`, `test_db.cjs`,
+  scripts `.bat/.cmd`, `estructura.txt` y `{`.
+- Recuento estático: `prisma/schema.prisma` define 24 modelos de dominio; con
+  `_prisma_migrations` el esquema versionado esperado es de 25 tablas.
+- Runbook actualizado: 16/16 y 25 tablas como expectativa post-migración (sin
+  afirmar que DEV/TEST ya las tengan), tablas/columnas/enum/FKs/índices/checks
+  nuevos, eliminación de columnas planas y constraint anterior, smoke tests
+  API/admin y navegador, orden obligatorio de ventana y condiciones de aborto.
+- Agregado el procedimiento futuro 3.3 de verificación de backups: dump nuevo,
+  hash/TOC, restore en base descartable, conteos, limpieza y limitaciones; no se
+  ejecutó. Se aclara que los backups actuales no están restaurados y que la
+  migración no tiene `down`.
+- README: se aclaró que los backups están verificados por TOC/conteos pero no
+  restaurados, y que una base nueva aplica las migraciones versionadas.
+- No se modificaron código, migración ni schema; no se aplicaron migraciones, no
+  se crearon/restauraron backups, no se escribió en la base y no se ejecutaron
+  pruebas ni seeds.
+
+### Validaciones ejecutadas
+
+- `npx prettier --check docs/DB_MIGRATIONS_RUNBOOK.md README.md`: OK.
+- `git diff --check`: sin errores de whitespace; solo avisos LF/CRLF.
+- Escaneo de secretos en código, schema, migración y documentación: sin
+  hallazgos. `test_db.cjs` sigue excluido y contiene credenciales locales.
+- No se ejecutaron suites de tests en esta sesión por ser documental.
+
+### Bloqueantes y pendientes
+
+- La migración 16 sigue **sin seguimiento Git** y no debe aplicarse sin un commit
+  reproducible y autorización.
+- Los backups actuales no fueron restaurados; el procedimiento 3.3 sigue
+  pendiente y no existe copia externa verificada.
+- Faltan tarifas/umbral comercial, smoke tests de API/admin y E2E de navegador.
+- Estado final de la preparación: **NO-GO**. DEV/TEST siguen en 15/15 y 23
+  tablas; no se afirmó lo contrario.
+
+### Próxima tarea concreta
+
+Revisar el conjunto exacto y, con autorización explícita, versionarlo por rutas
+explícitas en un commit reproducible. Después completar el restore de prueba de
+la sección 3.3 y recién entonces evaluar una ventana de migración.
+
+## 2026-10-21 (sesión 34) — Envíos por zonas, retiro y administración
+
+### Ejecutado
+
+- Schema/migración `20261021130000_shipping_zones`: configuración de retiro y
+  envío gratis por tienda, `ShippingZone`/`ShippingZoneMethod`, enum
+  `FulfillmentType` y `fulfillmentType` en checkout/pedido. No hay backfill ni
+  tarifas comerciales inventadas.
+- `packages/validation`: provincias argentinas, normalización de localidad y
+  código postal, schemas de pickup/delivery, configuración y zonas.
+- API admin `GET/PUT /tenants/:tenantId/stores/:storeId/shipping` y
+  `POST/PUT .../shipping/zones`: OWNER/ADMIN, alcance tenant/store, CSRF,
+  validación Zod y auditoría. Duplicados de zona responden
+  `409 SHIPPING_ZONE_EXISTS`.
+- Cotización server-side: retiro gratuito con dirección/horario configurables;
+  entrega por zona activa; ranking por provincia, localidad y prefijo postal;
+  envío gratis por umbral; `SHIPPING_ADDRESS_REQUIRED`,
+  `SHIPPING_NOT_COVERED`, `SHIPPING_UNAVAILABLE` y
+  `SHIPPING_METHOD_INVALID`.
+- Checkout: pickup sin dirección, delivery con dirección, método cotizado y
+  baseline de REVIEW. Pedido: recotización transaccional, comparación de
+  método/total (`SHIPPING_CHANGED`), persistencia de fulfillment y bloqueo de
+  Mercado Pago (`PAYMENT_METHOD_UNAVAILABLE`).
+- Admin: página `/envios` con selector de tienda, retiro, envío gratis y
+  creación/edición de zonas. Storefront: selección pickup/delivery, dirección
+  de retiro, métodos y totales del servidor, pago efectivo/transferencia.
+- Pruebas: suite de envíos admin nueva, cotización reescrita con doble de DB,
+  checkout/order/reservation actualizados y helpers que limpian zonas/config.
+
+### Validaciones ejecutadas
+
+- `npx prisma format` y `npx prisma generate`: OK; Prisma Client 7.10.0.
+- `npm run typecheck`: OK en los 5 workspaces.
+- Base aislada: contenedor temporal `tienda-saas-shipping-test` en
+  `localhost:5433`, sin volumen; `npx prisma migrate deploy` aplicó **16/16**
+  migraciones. No se tocaron DEV ni TEST.
+- Suite API con `TEST_DATABASE_URL` aislado: **19 archivos, 204/204 pruebas**.
+  La corrida focalizada previa de checkout/order/shipping-admin fue **41/41**.
+- Admin: **6 archivos, 24/24 pruebas**. Storefront: **9 archivos, 58/58
+  pruebas**. Se mantienen advertencias `act(...)` en `HeroCarousel`.
+- `npm run build`: OK para paquetes, API, admin y storefront. Rollup advirtió
+  comentarios de zod que elimina del bundle, sin fallo.
+- La revisión de formato de los seis archivos de código de esta corrección
+  quedó incompleta: la afirmación original de `prettier --check` OK no era
+  válida para todos ellos y se corrigió en la sesión 36.
+- Cierre documental: D38, ROADMAP, BACKLOG, ARCHITECTURE, SECURITY, README,
+  READMEs de admin/storefront y runbook sincronizados. `prettier --check` sobre
+  los documentos modificados y `git diff --check`: OK (solo avisos LF/CRLF).
+- Contenedor temporal detenido al cierre. No se ejecutó E2E de navegador.
+
+### Bloqueantes y pendientes
+
+- La migración nueva está aplicada solo en la base aislada; DEV y TEST siguen
+  en **15/15 migraciones y 23 tablas**. Requiere autorización antes de aplicar y
+  el código nuevo no debe desplegarse allí antes de migrar.
+- Faltan tarifa local, tarifa estándar y umbral reales; la base del envío gratis
+  (subtotal de mercadería) sigue pendiente de confirmación (D38).
+- No hay integración con proveedores de envío, cupones, seguimiento ni
+  `SHIPPING.md`; no hay E2E de navegador.
+- No se hizo `git add`, commit, push ni deploy. No se modificaron datos,
+  `.env` ni bases DEV/TEST.
+
+### Próxima tarea concreta
+
+Definir las tarifas y el umbral reales, autorizar la aplicación de
+`20261021130000_shipping_zones` con el runbook y ejecutar E2E de navegador del
+recorrido pickup/delivery. Los pendientes de backups, pagos y abandono de la
+sesión 33 siguen vigentes.
+
+## 2026-10-21 (sesión 33) — Backups post-migración y cierre documental
+
+### Ejecutado
+
+- Preflight de solo lectura: rama `master`, HEAD
+  `756258d38f00f12e0fc6cca14b5046dafa1756f8`; DEV y TEST con **15/15
+  migraciones, 0 sin terminar, 0 con rollback y 23 tablas públicas**.
+  `prisma migrate status` en DEV: “Database schema is up to date!”.
+- Backups nuevos con `pg_dump --format=custom`, sin detener ni reiniciar
+  aplicaciones y sin escribir en las bases:
+  - `backups/ecommerce_saas_dev_20261021_221923.dump`: 86.320 bytes,
+    SHA-256 `b589ab5cb9a92bd9ceab1ea62450dc251e336d33ea74aaa951d5e2ec78066002`.
+  - `uploads-test/db-backups/ecommerce_saas_test_20261021_221923.dump`:
+    71.316 bytes, SHA-256
+    `58afa7ead9c2bc084a6f940e44a6d738f561f1ed880251824c22fab8709c44d8`.
+- Verificación: `pg_restore -l` con código 0; encabezados `dbname` correctos;
+  TOC de 194 líneas; 23/23 tablas y 23/23 entradas `TABLE DATA` en ambos;
+  `_prisma_migrations` con 15 filas; hashes del contenedor iguales a los del
+  host. Los conteos del dump coinciden con DEV (1 tenant, 1 tienda, 2 usuarios,
+  50 productos, 58 variantes, 50 movimientos) y TEST (0, 0, 1, 0, 0, 0).
+- Nuevo `docs/DB_BACKUP_20261021_221923.md` con preflight, ventana, rutas,
+  tamaños, hashes, TOC, conteos, estado Git, históricos y limitaciones.
+- Documentación sincronizada: `README.md`, `docs/ROADMAP.md`,
+  `docs/BACKLOG.md`, `docs/DB_MIGRATIONS_RUNBOOK.md`,
+  `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/DECISIONS.md` (D37) y
+  `apps/storefront/README.md`. Se anotaron los informes históricos
+  `docs/DB_BACKUP_20261021_101934.md` y
+  `docs/DB_RESTORE_TEST_20261021_102719.md` para aclarar que describen el
+  estado pre-migración.
+- Se corrigieron las afirmaciones de “8 aplicadas/7 pendientes”, “14 tablas”,
+  “migración sin seguimiento” y “TEST sin migrar”. La migración
+  `20261021120000_shipping_abandon_review` está en el commit `13b39de` y el
+  estado actual es 15/15 en ambas bases.
+- No se modificó código funcional, schema, `.env`, datos ni backups históricos.
+  No se restauraron dumps, no se borraron backups y no se hizo `git add`,
+  commit, push ni deploy.
+
+### Validaciones ejecutadas
+
+- `npx prettier --check` sobre los 11 documentos modificados/nuevos: OK.
+- `git diff --check`: sin errores de whitespace (solo avisos LF/CRLF).
+- Verificación de enlaces relativos en los documentos modificados: OK.
+- Búsqueda de secretos, URLs con credenciales y rutas absolutas personales:
+  sin hallazgos.
+- `git check-ignore -v` confirmó `backups/` y `uploads-test/`; `git ls-files`
+  no lista ninguno de los dos dumps nuevos.
+- No se ejecutó la suite API completa ni E2E de navegador. El último resultado
+  reportado es **193/193** y no se re-ejecutó en esta tarea.
+
+### Bloqueantes y pendientes
+
+- `store_shipping_configs` está vacía: sin tarifas reales, el checkout de
+  producción responde `503 SHIPPING_UNAVAILABLE`. Falta el endpoint/UI de
+  configuración (B7.2).
+- La suite API/E2E no se re-ejecutó; las pruebas de navegador siguen pendientes.
+- Los backups nuevos no se restauraron y no hay copia externa ni retención
+  verificada.
+- No hay pagos reales; B5.3 sigue sin endpoints, scheduler ni notificaciones.
+- Quedan el cambio previo de `.gitignore` y artefactos sin seguimiento ajenos a
+  esta tarea.
+
+### Próxima tarea concreta
+
+Configurar tarifas reales de envío mediante una tarea autorizada (B7.2), volver
+a ejecutar la suite API y el E2E de navegador, y definir una copia externa de
+los backups. Estos pendientes reemplazan el estado de las sesiones 28–32.
+
 ## 2026-10-21 (sesión 32) — Actualización integral de documentación
 
 ### Ejecutado

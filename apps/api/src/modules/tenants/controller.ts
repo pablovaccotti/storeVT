@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import {
   membershipCreateSchema,
+  membershipRoleUpdateSchema,
   storeCreateSchema,
   storeUpdateSchema,
   tenantCreateSchema,
@@ -10,7 +11,15 @@ import { requireDb } from '../../lib/prisma.js';
 import { parseBody, requestContext } from '../../lib/validation.js';
 import { createIdentityRepository } from '../identity/repository.js';
 import { createTenantsRepository } from './repository.js';
-import { addMember, createStore, createTenant, updateStore } from './service.js';
+import {
+  addMember,
+  changeMemberRole,
+  createStore,
+  createTenant,
+  listMembers,
+  removeMember,
+  updateStore,
+} from './service.js';
 
 function repos() {
   const db = requireDb();
@@ -124,23 +133,19 @@ export const updateStoreHandler = asyncHandler(async (req: Request, res: Respons
   res.status(200).json({ data: { store } });
 });
 
+function membershipIdParam(req: Request): string {
+  const membershipId = req.params['membershipId'];
+  if (typeof membershipId !== 'string' || membershipId.length === 0) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Falta el identificador de la membresía');
+  }
+  return membershipId;
+}
+
 export const listMemberships = asyncHandler(async (req: Request, res: Response) => {
   const tenant = requireTenantContext(req);
-  const { db } = repos();
-  const memberships = await db.membership.findMany({
-    where: { tenantId: tenant.tenantId },
-    include: { user: { select: { id: true, email: true, name: true } } },
-    orderBy: { createdAt: 'asc' },
-  });
-  res.status(200).json({
-    data: {
-      memberships: memberships.map((m) => ({
-        id: m.id,
-        role: m.role,
-        user: m.user,
-      })),
-    },
-  });
+  const { tenants } = repos();
+  const memberships = await listMembers(tenants, tenant.tenantId);
+  res.status(200).json({ data: { memberships } });
 });
 
 export const addMemberHandler = asyncHandler(async (req: Request, res: Response) => {
@@ -164,4 +169,38 @@ export const addMemberHandler = asyncHandler(async (req: Request, res: Response)
       },
     },
   });
+});
+
+export const updateMembershipHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const membershipId = membershipIdParam(req);
+  const input = parseBody(membershipRoleUpdateSchema, req.body);
+  const { identity, tenants } = repos();
+  const membership = await changeMemberRole(
+    tenants,
+    identity,
+    tenant.tenantId,
+    auth.userId,
+    membershipId,
+    input,
+    requestContext(req),
+  );
+  res.status(200).json({ data: { membership } });
+});
+
+export const removeMembershipHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const membershipId = membershipIdParam(req);
+  const { identity, tenants } = repos();
+  await removeMember(
+    tenants,
+    identity,
+    tenant.tenantId,
+    auth.userId,
+    membershipId,
+    requestContext(req),
+  );
+  res.status(200).json({ data: { ok: true } });
 });

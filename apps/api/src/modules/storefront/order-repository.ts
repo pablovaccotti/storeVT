@@ -1,4 +1,4 @@
-import type { OrderStatus, PaymentStatus, PrismaClient } from '@prisma/client';
+import type { FulfillmentType, OrderStatus, PaymentStatus, PrismaClient } from '@prisma/client';
 
 // Acceso a datos de pedidos PENDING (B5.2a). El alcance por tienda/dueño lo
 // impone el servicio; aquí solo operaciones por claves exactas.
@@ -20,6 +20,7 @@ export type OrderRow = {
   total: { toFixed(digits: number): string };
   contactJson: unknown;
   addressJson: unknown;
+  fulfillmentType: FulfillmentType | null;
   shippingMethod: string | null;
   paymentMethod: string | null;
   createdAt: Date;
@@ -43,6 +44,7 @@ const orderSelect = {
   total: true,
   contactJson: true,
   addressJson: true,
+  fulfillmentType: true,
   shippingMethod: true,
   paymentMethod: true,
   createdAt: true,

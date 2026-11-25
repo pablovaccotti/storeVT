@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import type { CheckoutStep } from '@prisma/client';
+import type { CheckoutStep, FulfillmentType } from '@prisma/client';
 import type { CheckoutAdvanceInput } from '@tienda-saas/validation';
 import { checkoutStepDataSchemas } from '@tienda-saas/validation';
 import { getEnv } from '../../config/env.js';
@@ -22,7 +22,13 @@ import {
   type CartView,
 } from './cart-service.js';
 import { storefrontDeps, type ResolvedStore, type StorefrontDeps } from './service.js';
-import { getShippingTotal } from './shipping-config.service.js';
+import {
+  getShippingQuote,
+  requireShippingMethod,
+  shippingTotalOf,
+  type QuoteFulfillment,
+  type ShippingQuote,
+} from './shipping-config.service.js';
 
 export const CHECKOUT_STEPS: CheckoutStep[] = [
   'CONTACT',
@@ -31,6 +37,25 @@ export const CHECKOUT_STEPS: CheckoutStep[] = [
   'PAYMENT',
   'REVIEW',
 ];
+
+// Solo se avanza al siguiente paso, se reenvía el actual o se retrocede para
+// corregir la entrega o el método de envío. REVIEW puede volver a ADDRESS o
+// SHIPPING cuando el checkout rechazó la tarifa, la cobertura o el método.
+// No hay saltos ni otros retrocesos arbitrarios desde el estado persistido.
+export function isAllowedCheckoutTransition(current: CheckoutStep, target: CheckoutStep): boolean {
+  const currentIndex = CHECKOUT_STEPS.indexOf(current);
+  const targetIndex = CHECKOUT_STEPS.indexOf(target);
+  if (targetIndex === currentIndex || targetIndex === currentIndex + 1) {
+    return true;
+  }
+  if (current === 'SHIPPING') {
+    return target === 'ADDRESS';
+  }
+  if (current === 'REVIEW') {
+    return target === 'ADDRESS' || target === 'SHIPPING';
+  }
+  return false;
+}
 
 export interface CheckoutDeps extends StorefrontDeps, CartDeps {
   checkout: CheckoutRepository;
@@ -57,6 +82,7 @@ export interface CheckoutView {
   session: {
     status: CheckoutRow['status'];
     currentStep: CheckoutStep;
+    fulfillment: QuoteFulfillment;
     contact: unknown;
     address: unknown;
     shippingMethod: string | null;
@@ -72,13 +98,32 @@ export interface CheckoutView {
     };
   };
   cart: CartView;
+  shipping: ShippingQuote | null;
 }
 
 function centsOf(amount: { toString(): string }): number {
   return Math.round(Number(amount.toString()) * 100);
 }
 
-export function toCheckoutView(session: CheckoutRow, cart: CartView): CheckoutView {
+export function fulfillmentOf(
+  type: FulfillmentType | null,
+  addressJson: unknown,
+): QuoteFulfillment {
+  if (type === 'PICKUP') {
+    return 'pickup';
+  }
+  if (type === 'DELIVERY') {
+    return 'delivery';
+  }
+  // Compatibilidad: sesiones anteriores a fulfillmentType pero con dirección.
+  return addressJson === null || addressJson === undefined ? null : 'delivery';
+}
+
+export function toCheckoutView(
+  session: CheckoutRow,
+  cart: CartView,
+  shipping: ShippingQuote | null = null,
+): CheckoutView {
   const subtotalCents = session.reviewSubtotal === null ? null : centsOf(session.reviewSubtotal);
   const shippingCents =
     session.reviewShippingTotal === null ? null : centsOf(session.reviewShippingTotal);
@@ -93,6 +138,7 @@ export function toCheckoutView(session: CheckoutRow, cart: CartView): CheckoutVi
     session: {
       status: session.status,
       currentStep: session.currentStep,
+      fulfillment: fulfillmentOf(session.fulfillmentType, session.addressJson),
       contact: session.contactJson,
       address: session.addressJson,
       shippingMethod: session.shippingMethod,
@@ -106,12 +152,20 @@ export function toCheckoutView(session: CheckoutRow, cart: CartView): CheckoutVi
       },
     },
     cart,
+    shipping,
   };
 }
 
 async function expireIfNeeded(deps: CheckoutDeps, session: CheckoutRow): Promise<CheckoutRow> {
   if (session.status === 'ACTIVE' && session.expiresAt.getTime() <= Date.now()) {
-    return deps.checkout.setStatus(session.id, 'EXPIRED');
+    const expired = await deps.checkout.transitionStatus(session.id, 'ACTIVE', 'EXPIRED');
+    if (expired) {
+      return expired;
+    }
+    const fresh = await deps.checkout.findById(session.id);
+    if (fresh) {
+      return fresh;
+    }
   }
   return session;
 }
@@ -235,18 +289,26 @@ export async function getCheckoutView(
   if (!cartRow) {
     // El carrito desapareció (p. ej. fusión tras login): la sesión deja de
     // ser válida; el comprador inicia otra sin reutilizarla.
-    const expired = await deps.checkout.setStatus(resolved.session.id, 'EXPIRED');
+    const expired = await deps.checkout.transitionStatus(resolved.session.id, 'ACTIVE', 'EXPIRED');
     void expired;
     throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
   }
   const cart = await toCartView(deps, store, cartRow);
-  return toCheckoutView(resolved.session, cart);
+  const quote = await getShippingQuote(requireDb(), {
+    storeId: store.id,
+    subtotal: cart.subtotal,
+    fulfillment: fulfillmentOf(resolved.session.fulfillmentType, resolved.session.addressJson),
+    address: resolved.session.addressJson,
+  });
+  return toCheckoutView(resolved.session, cart, quote);
 }
 
 // Avanza o reenvía el paso actual con datos validados. Reglas: sin saltos
-// (destino = actual o siguiente), datos del paso anterior completos, y
-// revalidación del carrito en cada transición. Transaccional con bloqueo de
-// fila: avances concurrentes no se saltean ni se pisan.
+// (destino = actual o siguiente), salvo volver de SHIPPING a ADDRESS o de
+// REVIEW a ADDRESS/SHIPPING para corregir la entrega o el método de envío;
+// datos del paso anterior completos y revalidación del carrito en cada
+// transición. Transaccional con bloqueo de fila: avances concurrentes no se
+// saltean ni se pisan.
 export async function advanceCheckout(
   deps: CheckoutDeps,
   store: ResolvedStore,
@@ -254,7 +316,22 @@ export async function advanceCheckout(
   input: CheckoutAdvanceInput,
 ): Promise<CheckoutView> {
   const db = requireDb();
-  const view = await db.$transaction(async (tx) => {
+  const cartRow = await deps.cart.findById(resolved.session.cartId);
+  if (!cartRow) {
+    throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
+  }
+  const cart = await toCartView(deps, store, cartRow);
+  requireUsableCartView(cart);
+
+  const updated = await db.$transaction(async (tx) => {
+    // Serializa los avances de la misma compra. Sin este lock, dos requests
+    // podrían leer el mismo currentStep y pisarse con estados obsoletos.
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "checkout_sessions" WHERE "id" = ${resolved.session.id} FOR UPDATE
+    `;
+    if (locked.length === 0) {
+      throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
+    }
     const session = await tx.checkoutSession.findUnique({ where: { id: resolved.session.id } });
     if (!session || session.status !== 'ACTIVE') {
       throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
@@ -266,9 +343,8 @@ export async function advanceCheckout(
       });
       throw new AppError(410, 'CHECKOUT_EXPIRED', 'La compra expiró');
     }
-    const currentIndex = CHECKOUT_STEPS.indexOf(session.currentStep);
     const targetIndex = CHECKOUT_STEPS.indexOf(input.step);
-    if (targetIndex !== currentIndex && targetIndex !== currentIndex + 1) {
+    if (!isAllowedCheckoutTransition(session.currentStep, input.step)) {
       throw new AppError(422, 'INVALID_STEP', 'Paso inválido para el estado actual');
     }
     // El paso se revalida contra lo persistido, nunca contra currentStep del cliente.
@@ -278,55 +354,89 @@ export async function advanceCheckout(
     if (missing.length > 0) {
       throw new AppError(422, 'INCOMPLETE_STEP', 'Faltan datos de pasos anteriores');
     }
-    const cartRow = await tx.cart.findUnique({ where: { id: session.cartId } });
-    if (!cartRow) {
+    const existingCart = await tx.cart.findUnique({ where: { id: session.cartId } });
+    if (!existingCart) {
       await tx.checkoutSession.update({
         where: { id: session.id },
         data: { status: 'EXPIRED' },
       });
       throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
     }
-    const updated = await tx.checkoutSession.update({
-      where: { id: session.id },
-      data: { currentStep: input.step, ...stepData(input) },
-    });
-    return updated;
-  });
-  const full = await deps.checkout.findByTokenHash(view.tokenHash);
-  if (!full) {
-    throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
-  }
-  const cartRow = await deps.cart.findById(full.cartId);
-  if (!cartRow) {
-    throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
-  }
-  const cart = await toCartView(deps, store, cartRow);
-  requireUsableCartView(cart);
-  if (input.step === 'REVIEW') {
-    const shippingMethod = full.shippingMethod;
-    if (!shippingMethod) {
-      // REVIEW no puede alcanzarse sin SHIPPING, pero no se persiste una
-      // tarifa cero inventada si el estado persistido está incompleto.
-      throw new AppError(422, 'INCOMPLETE_STEP', 'Falta el método de envío');
+
+    let reviewed: { subtotal: string; shippingTotal: string; shippingMethod: string } | undefined;
+    if (input.step === 'SHIPPING' || input.step === 'REVIEW') {
+      const quote = await getShippingQuote(tx, {
+        storeId: store.id,
+        subtotal: cart.subtotal,
+        fulfillment: fulfillmentOf(session.fulfillmentType, session.addressJson),
+        address: session.addressJson,
+      });
+      if (input.step === 'SHIPPING') {
+        const parsed = checkoutStepDataSchemas.SHIPPING.safeParse(input.data);
+        if (!parsed.success) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Datos del paso inválidos');
+        }
+        requireShippingMethod(quote, parsed.data.method);
+      } else {
+        const shippingMethod = session.shippingMethod;
+        if (!shippingMethod) {
+          throw new AppError(422, 'INCOMPLETE_STEP', 'Falta el método de envío');
+        }
+        if (session.paymentMethod === 'mercadopago') {
+          throw new AppError(
+            422,
+            'PAYMENT_METHOD_UNAVAILABLE',
+            'Mercado Pago no está disponible: elegí efectivo o transferencia',
+          );
+        }
+        // Baseline del total revisado: si los precios o la tarifa de envío
+        // cambian después, la creación del pedido se bloquea hasta una nueva
+        // revisión. La tarifa se calcula siempre en el servidor.
+        reviewed = {
+          subtotal: cart.subtotal,
+          shippingTotal: shippingTotalOf(quote, shippingMethod),
+          shippingMethod,
+        };
+      }
     }
-    // Baseline del total revisado (B5.2a/B5.2c): si los precios o la tarifa
-    // de envío cambian después, la creación del pedido se bloquea hasta una
-    // nueva revisión. La tarifa se calcula siempre en el servidor.
-    const shippingTotal = await getShippingTotal(store.id, shippingMethod);
-    const reviewed = await deps.checkout.setReview(full.id, {
-      subtotal: cart.subtotal,
-      shippingTotal: shippingTotal.toFixed(2),
-      shippingMethod,
+
+    return tx.checkoutSession.update({
+      where: { id: session.id },
+      data: {
+        currentStep: input.step,
+        ...stepData(input),
+        ...resetDownstream(input.step),
+        ...(reviewed
+          ? {
+              reviewSubtotal: reviewed.subtotal,
+              reviewShippingTotal: reviewed.shippingTotal,
+              reviewShippingMethod: reviewed.shippingMethod,
+            }
+          : {}),
+      },
     });
-    return toCheckoutView(reviewed, cart);
+  });
+
+  const freshCartRow = await deps.cart.findById(updated.cartId);
+  if (!freshCartRow) {
+    throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
   }
-  return toCheckoutView(full, cart);
+  const freshCart = await toCartView(deps, store, freshCartRow);
+  requireUsableCartView(freshCart);
+  const quote = await getShippingQuote(db, {
+    storeId: store.id,
+    subtotal: freshCart.subtotal,
+    fulfillment: fulfillmentOf(updated.fulfillmentType, updated.addressJson),
+    address: updated.addressJson,
+  });
+  return toCheckoutView(updated, freshCart, quote);
 }
 
 function stepComplete(
   session: {
     contactJson: unknown;
     addressJson: unknown;
+    fulfillmentType: FulfillmentType | null;
     shippingMethod: string | null;
     paymentMethod: string | null;
   },
@@ -336,6 +446,9 @@ function stepComplete(
     case 'CONTACT':
       return session.contactJson !== null && session.contactJson !== undefined;
     case 'ADDRESS':
+      if (session.fulfillmentType === 'PICKUP') {
+        return true;
+      }
       return session.addressJson !== null && session.addressJson !== undefined;
     case 'SHIPPING':
       return session.shippingMethod !== null;
@@ -346,9 +459,33 @@ function stepComplete(
   }
 }
 
+// Al retroceder desde SHIPPING o reenviar un paso, se descartan las
+// selecciones posteriores para no conservar un total revisado obsoleto.
+function resetDownstream(step: CheckoutStep): {
+  shippingMethod?: null;
+  paymentMethod?: null;
+  reviewSubtotal?: null;
+  reviewShippingTotal?: null;
+  reviewShippingMethod?: null;
+} {
+  const targetIndex = CHECKOUT_STEPS.indexOf(step);
+  return {
+    ...(targetIndex < CHECKOUT_STEPS.indexOf('SHIPPING') ? { shippingMethod: null } : {}),
+    ...(targetIndex < CHECKOUT_STEPS.indexOf('PAYMENT') ? { paymentMethod: null } : {}),
+    ...(targetIndex < CHECKOUT_STEPS.indexOf('REVIEW')
+      ? {
+          reviewSubtotal: null,
+          reviewShippingTotal: null,
+          reviewShippingMethod: null,
+        }
+      : {}),
+  };
+}
+
 function stepData(input: CheckoutAdvanceInput): {
   contactJson?: Prisma.InputJsonValue;
-  addressJson?: Prisma.InputJsonValue;
+  addressJson?: Prisma.InputJsonValue | typeof Prisma.DbNull;
+  fulfillmentType?: FulfillmentType;
   shippingMethod?: string;
   paymentMethod?: string;
 } {
@@ -358,16 +495,34 @@ function stepData(input: CheckoutAdvanceInput): {
   if (!stripped.success) {
     throw new AppError(400, 'VALIDATION_ERROR', 'Datos del paso inválidos');
   }
-  const clean = stripped.data as { method?: string };
   switch (input.step) {
     case 'CONTACT':
-      return { contactJson: clean as Prisma.InputJsonValue };
-    case 'ADDRESS':
-      return { addressJson: clean as Prisma.InputJsonValue };
+      return { contactJson: stripped.data as Prisma.InputJsonValue };
+    case 'ADDRESS': {
+      const clean = stripped.data as {
+        fulfillment: 'pickup' | 'delivery';
+        street?: string;
+        number?: string;
+        floor?: string | null;
+        city?: string;
+        province?: string;
+        postalCode?: string;
+        notes?: string | null;
+      };
+      if (clean.fulfillment === 'pickup') {
+        return { fulfillmentType: 'PICKUP', addressJson: Prisma.DbNull };
+      }
+      const { fulfillment, ...address } = clean;
+      void fulfillment;
+      return {
+        fulfillmentType: 'DELIVERY',
+        addressJson: address as Prisma.InputJsonValue,
+      };
+    }
     case 'SHIPPING':
-      return { shippingMethod: clean.method };
+      return { shippingMethod: (stripped.data as { method: string }).method };
     case 'PAYMENT':
-      return { paymentMethod: clean.method };
+      return { paymentMethod: (stripped.data as { method: string }).method };
     case 'REVIEW':
       return {};
   }
@@ -378,7 +533,7 @@ export async function cancelCheckout(
   resolved: ResolvedCheckout,
 ): Promise<void> {
   if (resolved.session.status === 'ACTIVE') {
-    await deps.checkout.setStatus(resolved.session.id, 'CANCELLED');
+    await deps.checkout.transitionStatus(resolved.session.id, 'ACTIVE', 'CANCELLED');
   }
   // La cookie del carrito no se toca: el carrito persistido sigue vigente.
 }

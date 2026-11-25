@@ -1,4 +1,4 @@
-import type { NextFunction, Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { orderCreateSchema, orderNumberSchema } from '@tienda-saas/validation';
 import { AppError, asyncHandler } from '../../lib/errors.js';
 import { parseBody, parseQuery } from '../../lib/validation.js';
@@ -12,15 +12,6 @@ import { cancelOrder } from './order-service.js';
 function checkoutTokenFromCookie(req: Request): string | null {
   const raw = req.cookies?.[CHECKOUT_COOKIE];
   return typeof raw === 'string' && raw.length > 0 ? raw : null;
-}
-
-// La vista del pedido expone datos personales (contacto, dirección, teléfono):
-// prohíbe el almacenamiento en caches de navegador o proxy compartido. Se fija
-// antes del handler, por lo que la cabecera también acompaña las respuestas
-// de error de la misma ruta (middleware de errores reutiliza el mismo `res`).
-export function noStore(_req: Request, res: Response, next: NextFunction): void {
-  res.setHeader('Cache-Control', 'no-store');
-  next();
 }
 
 function resolveOwner(req: Request): CartOwner | null {

@@ -1,7 +1,7 @@
 # Panel de administración (`@tienda-saas/admin`)
 
-Interfaz web del negocio para operar catálogo e inventario. Consume la API
-real (`apps/api`); no tiene lógica de negocio propia.
+Interfaz web del negocio para operar catálogo, inventario y envíos. Consume la
+API real (`apps/api`); no tiene lógica de negocio propia.
 
 ## Desarrollo local
 
@@ -30,14 +30,16 @@ del seed (`SEED_OWNER_EMAIL`).
 ## Pantallas
 
 Resumen, Productos (lista + crear/editar), Categorías, Inventario
-(movimientos, alertas, ajustes), Importación CSV (preview, errores, confirm).
+(movimientos, alertas, ajustes), Importación CSV (preview, errores, confirm) y
+Envíos (retiro, zonas y tarifas; envío gratis deshabilitado por política).
 Acciones de gestión ocultas para STAFF (el backend autoriza igual).
 
 ## Alcance actual y pendientes
 
-El panel cubre catálogo, inventario e importación (Fase 3e). **No** gestiona
-pedidos, clientes, tarifas de envío, pagos ni carritos abandonados: esas
-pantallas pertenecen a las Fases 5–7 y no están implementadas.
+El panel cubre catálogo, inventario, importación y envíos. **No** gestiona
+pedidos, clientes, pagos ni carritos abandonados. La migración de zonas y las
+tarifas comerciales reales siguen pendientes; el envío gratis no se configura
+(D39). `/envios` no inventa valores y no debe usarse contra DEV/TEST antes de
+aplicar la migración.
 
-Última ejecución registrada de tests: 24/24 (2026-10-15; sin cambios
-posteriores en esta app).
+Última ejecución registrada de tests: 24/24 (2026-10-21).

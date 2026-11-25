@@ -1,9 +1,13 @@
 # Arquitectura
 
-> **Estado:** 2026-10-21. Describe la implementación actual. Las referencias
+> **Estado:** 2026-11-18. Describe la implementación actual. Las referencias
 > `ARCH §9` en decisiones antiguas (D15/D31) señalan el diseño original; las
-> diferencias están resumidas en §11. La base de desarrollo tiene 8 migraciones
-> aplicadas y 7 pendientes.
+> diferencias están resumidas en §11. El schema actual incluye **16
+> migraciones y 25 tablas públicas** (24 de dominio + `_prisma_migrations`);
+> DEV y TEST siguen en **15/15 y 23 tablas** porque
+> `20261021130000_shipping_zones` solo se validó en una base aislada. Suite API
+> completa **204/204** (histórica, no reejecutada); admin **41/41** y
+> storefront **62/62** el 2026-11-18; E2E de navegador pendiente.
 
 ## 1. Visión y alcance
 
@@ -14,8 +18,9 @@ aislamiento por tenant y roles, pero no desarrolla funciones SaaS prematuras
 (D18).
 
 El lanzamiento actual cubre catálogo, stock, panel interno, storefront, carrito,
-checkout, pedido pendiente y reserva de stock. Pagos reales, envíos
-administrables, promociones, panel comercial y endurecimiento están planificados.
+checkout, pedido pendiente, reserva de stock y envíos manuales por zonas con
+retiro. Pagos reales, promociones, panel comercial, integración logística y
+endurecimiento están planificados.
 
 ## 2. Estilo arquitectónico
 
@@ -28,9 +33,17 @@ administrables, promociones, panel comercial y endurecimiento están planificado
   - `tenants`: tenants, tiendas, membresías.
   - `catalog`: categorías, productos, variantes, imágenes, inventario e
     importación CSV.
-  - `storefront`: catálogo público, carrito, checkout y pedidos.
-  - Los módulos futuros (`payments`, `shipping`, `promotions`, `services`)
-    todavía no existen.
+  - `storefront`: catálogo público, carrito, checkout, cotización de envío y
+    pedidos.
+  - `shipping`: configuración administrativa de retiro, zonas y tarifas; el
+    envío gratis está deshabilitado por política comercial (D39).
+  - `admin-orders`: administración de pedidos del tenant, con filtros,
+    detalle y resumen agregado, más acciones autorizadas (cancelar, avanzar
+    estado y confirmar/rechazar transferencias).
+  - `audit`: consulta de solo lectura de la auditoría del tenant para
+    OWNER/ADMIN (B8.1).
+  - Los módulos futuros (`payments`, `promotions`, `services`) todavía no
+    existen.
 - **Regla de capas:** `routes → controller → service → repository`. Los
   controladores no acceden a Prisma directamente; los servicios no conocen
   `req`/`res`; el alcance de tenant se aplica en la capa de datos.
@@ -40,16 +53,18 @@ administrables, promociones, panel comercial y endurecimiento están planificado
 
 ## 3. Aplicaciones
 
-| App                 | Directorio            | Estado      | Responsabilidad                                                 |
-| ------------------- | --------------------- | ----------- | --------------------------------------------------------------- |
-| API                 | `apps/api`            | Activa      | REST `/api/v1`, auth, catálogo, carrito, checkout, pedidos      |
-| Storefront          | `apps/storefront`     | Activo      | Home, catálogo, producto, carrito, checkout y pedido            |
-| Admin del negocio   | `apps/admin`          | Activo      | Login, resumen, productos, categorías, inventario e importación |
-| Admin de plataforma | `apps/platform-admin` | Placeholder | Fase 8 reducida; no es panel SaaS                               |
+| App                 | Directorio            | Estado      | Responsabilidad                                                                |
+| ------------------- | --------------------- | ----------- | ------------------------------------------------------------------------------ |
+| API                 | `apps/api`            | Activa      | REST `/api/v1`, auth, catálogo, carrito, checkout, envíos, pedidos             |
+| Storefront          | `apps/storefront`     | Activo      | Home, catálogo, producto, carrito, checkout y pedido                           |
+| Admin del negocio   | `apps/admin`          | Activo      | Login, resumen, pedidos, catálogo, inventario, importación, envíos y auditoría |
+| Admin de plataforma | `apps/platform-admin` | Placeholder | Fase 8 reducida; no es panel SaaS                                              |
 
-El admin **no** gestiona pedidos, clientes, tarifas de envío ni abandonados. El
-storefront no procesa pagos. Ambos frontends usan el proxy `/api` de Vite en
-desarrollo y cookies de sesión del mismo origen.
+El admin consulta pedidos y ejecuta las acciones habilitadas por el backend
+(B7.3a/B7.3b), pero **no** gestiona clientes, pagos reales ni abandonados. El
+storefront no procesa pagos.
+Ambos frontends usan el proxy `/api` de Vite en desarrollo y cookies de sesión
+del mismo origen.
 
 ```text
 apps/storefront  Vite :5173 ─┐
@@ -60,23 +75,25 @@ apps/admin       Vite :5174 ─┤
                              │
                  Prisma 7 + adapter-pg
                              ▼
-                    PostgreSQL 16 :5433
+                    PostgreSQL 16 :5432
 ```
 
 ## 4. Superficie HTTP
 
 La API no tiene contrato OpenAPI (B1.8 pendiente). Grupos implementados:
 
-| Grupo              | Prefijo aproximado                                                                  | Auth                        | Uso                                                  |
-| ------------------ | ----------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------- |
-| Health             | `/health`                                                                           | No                          | Estado de proceso y DB                               |
-| Auth               | `/auth`                                                                             | Mixta                       | Registro, login, logout, `me`                        |
-| Tenants/stores     | `/tenants`                                                                          | Sesión + rol                | Membresías, tienda propia                            |
-| Catálogo admin     | `/tenants/:tenantId/categories`, `/products`, `/variants`, `/inventory`, `/imports` | Sesión + tenant             | CRUD, stock, imágenes, CSV                           |
-| Storefront público | `/public/stores/:storeSlug`                                                         | No                          | Tienda, categorías, productos, validación de carrito |
-| Carrito público    | `/public/stores/:storeSlug/cart`                                                    | Cookie de invitado o sesión | Carrito persistido y fusión                          |
-| Checkout           | `/public/stores/:storeSlug/checkout`                                                | Cookie de checkout          | Pasos, resumen de envío y confirmación               |
-| Pedidos            | `/public/stores/:storeSlug/orders`                                                  | Dueño (token/sesión)        | Consulta y cancelación de PENDING                    |
+| Grupo              | Prefijo aproximado                                                                  | Auth                        | Uso                                                        |
+| ------------------ | ----------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------- |
+| Health             | `/health`                                                                           | No                          | Estado de proceso y DB                                     |
+| Auth               | `/auth`                                                                             | Mixta                       | Registro, login, logout, `me`                              |
+| Tenants/stores     | `/tenants`                                                                          | Sesión + rol                | Membresías, tienda propia                                  |
+| Catálogo admin     | `/tenants/:tenantId/categories`, `/products`, `/variants`, `/inventory`, `/imports` | Sesión + tenant             | CRUD, stock, imágenes, CSV                                 |
+| Envíos admin       | `/tenants/:tenantId/stores/:storeId/shipping`                                       | Sesión + OWNER/ADMIN        | Retiro, zonas/tarifas; envío gratis deshabilitado          |
+| Pedidos admin      | `/tenants/:tenantId/orders`                                                         | Sesión + rol                | Listado/detalle y acciones OWNER/ADMIN; STAFF solo lectura |
+| Storefront público | `/public/stores/:storeSlug`                                                         | No                          | Tienda, categorías, productos, validación de carrito       |
+| Carrito público    | `/public/stores/:storeSlug/cart`                                                    | Cookie de invitado o sesión | Carrito persistido y fusión                                |
+| Checkout           | `/public/stores/:storeSlug/checkout`                                                | Cookie de checkout          | Pasos, resumen de envío y confirmación                     |
+| Pedidos            | `/public/stores/:storeSlug/orders`                                                  | Dueño (token/sesión)        | Consulta y cancelación de PENDING                          |
 
 Las mutaciones de sesión exigen CSRF; las de invitado usan token/cookie
 `HttpOnly` rotativo. Los errores se normalizan sin exponer detalles internos.
@@ -99,27 +116,23 @@ Las mutaciones de sesión exigen CSRF; las de invitado usan token/cookie
 
 ### 5.1 Modelo actual
 
-Tablas públicas presentes con las 8 migraciones aplicadas (13 tablas de dominio
-
-- `_prisma_migrations` = 14):
+El schema define **25 tablas públicas** (24 de dominio +
+`_prisma_migrations`) con la migración nueva. DEV y TEST todavía tienen 23
+porque `20261021130000_shipping_zones` no se aplicó allí:
 
 `Tenant`, `User`, `Membership`, `Store`, `Category`, `Product`,
 `ProductVariant`, `ProductImage`, `ProductCategory`, `InventoryMovement`,
-`ProductImport`, `Session`, `AuditLog`.
-
-Con las 7 migraciones pendientes se agregan 9 tablas y se alcanzan 23 tablas
-públicas (22 de dominio):
-
-`StoreShippingConfig`, `Cart`, `AbandonToken`, `CartItem`, `CheckoutSession`,
-`Order`, `OrderItem`, `OrderEvent`, `StockReservation`.
+`ProductImport`, `Session`, `AuditLog`, `Cart`, `CartItem`, `CheckoutSession`,
+`Order`, `OrderItem`, `OrderEvent`, `StockReservation`, `StoreShippingConfig`,
+`ShippingZone`, `ShippingZoneMethod`, `AbandonToken`.
 
 Enums actuales: `Role`, `TenantStatus`, `StoreStatus`, `ProductStatus`,
-`MovementType`, `ImportStatus`. Las migraciones pendientes agregan estados de
-carrito, checkout, pedido, pago y reserva.
+`MovementType`, `ImportStatus`, `CartStatus`, `CheckoutStatus`, `CheckoutStep`,
+`OrderStatus`, `PaymentStatus`, `ReservationStatus`, `FulfillmentType`.
 
 **No implementado todavía:** `Customer`, `Address`, `Payment`, `Refund`,
-`Shipment`, `ShippingZone`, `ShippingMethod`, `RecoveryAttempt`,
-`NotificationLog`, `Coupon`, `Promotion`, `PaymentEvent`, `Subscription`.
+`Shipment`, `ShippingProvider`, `RecoveryAttempt`, `NotificationLog`, `Coupon`,
+`Promotion`, `PaymentEvent`, `Subscription`.
 
 ### 5.2 Decisiones de modelo relevantes
 
@@ -135,8 +148,12 @@ carrito, checkout, pedido, pago y reserva.
 - **Reserva:** `StockReservation` es la fuente de verdad del hold; la
   expiración/cancelación libera stock y pasa el pedido a `CANCELLED`
   (D36).
-- **Envío:** `StoreShippingConfig` guarda tarifas por tienda. En esta etapa
-  solo se lee; no hay endpoint administrativo y la tabla está vacía (D37).
+- **Envío:** `StoreShippingConfig` guarda retiro y conserva los campos
+  históricos de envío gratis, deshabilitado por política comercial (D39);
+  `ShippingZone`/`ShippingZoneMethod` definen cobertura y tarifas manuales por
+  tienda. La administración está en `/envios` y en la API de `shipping`;
+  `FulfillmentType` distingue retiro de entrega (D38). Sin zonas activas no se
+  inventan tarifas de entrega; el retiro sigue disponible.
 - **Abandono:** `AbandonToken` se guarda hasheado, vence a las 24 h y solo se
   consume una vez; no hay endpoints ni scheduler (B5.3).
 - El diseño original con `Customer`, `Address`, `Payment` y `Shipment` sigue
@@ -164,30 +181,78 @@ sobrescritura silenciosa.
 ### 6.3 Checkout
 
 1. CONTACT: contacto del comprador.
-2. ADDRESS: dirección de entrega.
-3. SHIPPING: método seleccionado y tarifa calculada en servidor.
-4. PAYMENT: método de pago (sin cobro).
+2. ADDRESS: retiro (sin dirección) o entrega (dirección validada).
+3. SHIPPING: cotización server-side de retiro o de la zona de entrega y
+   selección de un método disponible.
+4. PAYMENT: efectivo o transferencia; Mercado Pago se rechaza mientras no
+   exista cobro online.
 5. REVIEW: subtotal, envío y total recalculados; se persiste la baseline de
    envío.
 
-La confirmación crea el pedido en una transacción, valida la baseline de envío
-y reserva stock. Si la tarifa o el método cambian, exige volver a REVIEW
-(`SHIPPING_CHANGED`). En producción, sin configuración de envío, responde
-`SHIPPING_UNAVAILABLE` (503).
+La confirmación crea el pedido en una transacción, valida la baseline, recotiza
+contra la configuración vigente y reserva stock. Si la tarifa o el método
+cambian, exige volver a REVIEW (`SHIPPING_CHANGED`). Con la migración aplicada,
+sin zonas de entrega el retiro sigue disponible y la entrega responde
+`SHIPPING_UNAVAILABLE` (503). El código nuevo no debe desplegarse contra
+DEV/TEST antes de aplicar `20261021130000_shipping_zones`.
 
-### 6.4 Pedido y reserva
+### 6.4 Pedido, reserva y acciones administrativas
 
 - `Order` nace `PENDING` con snapshot inmutable de nombres, SKU y precios.
-- `StockReservation` descuenta stock al confirmar y libera al expirar o
+- `StockReservation` descuenta stock al crear el pedido y libera al expirar o
   cancelar; no hay job periódico, la expiración es perezosa.
 - El dueño puede consultar y cancelar un pedido PENDING.
-- No hay transiciones a pago aprobado, preparación, envío ni entrega.
+- **Acciones administrativas (B7.3b):** solo OWNER/ADMIN con CSRF. La
+  cancelación exige `PENDING` sin pago `APPROVED`, libera reservas
+  `ACTIVE→RELEASED` y registra `order.cancelled`. Los estados avanzan de a uno
+  (`PENDING→CONFIRMED→PREPARING→SHIPPED→DELIVERED`) con bloqueo `FOR UPDATE`;
+  al confirmar, las reservas pasan a `CONSUMED` sin mover stock. Confirmar una
+  transferencia exige `paymentMethod='transfer'` con pedido/pago `PENDING` y
+  deja pago `APPROVED` + pedido `CONFIRMED`; rechazarla exige motivo y deja el
+  pedido `PENDING` con pago `REJECTED`. No hay pagos reales, reembolsos ni
+  liberación automática al rechazar.
+- **Confirmación genérica (B7.3b-R1):** el endpoint de estado solo permite
+  `PENDING → CONFIRMED` con efectivo (cobro al retirar) o con `paymentStatus`
+  ya `APPROVED`; no sustituye la confirmación de transferencias ni una futura
+  verificación de Mercado Pago. Un pago pendiente de otro medio no consume
+  reservas ni confirma el pedido.
+- **Integridad del hold (B7.3b-R1):** confirmar exige al menos una reserva
+  `ACTIVE`. `expireOrderReservationsLocked` corre con el pedido bloqueado por
+  `FOR UPDATE`, libera solo reservas vencidas y cancela el pedido si no queda
+  ninguna activa. La confirmación consume exactamente las activas; si hubo
+  expiración, la transacción conserva la liberación y responde
+  `409 ORDER_RESERVATION_EXPIRED`. Sin reservas responde
+  `422 RESERVATION_REQUIRED`. Un vencimiento parcial bloquea la confirmación
+  pero no cancela el pedido si aún quedan reservas vigentes.
+- **Resumen del panel:** `GET /tenants/:tenantId/orders/summary` devuelve
+  conteos por estado y pago del tenant y los últimos 5 pedidos. No calcula
+  importes de venta, conversión ni tasas: esas métricas requieren una
+  definición comercial que todavía no existe.
+- **Búsqueda y exportación (B7.3c/B7.3d):** el listado acepta `search`
+  (nombre, email o teléfono del JSON de contacto) y un período `from`/`to` en
+  ISO-8601 con offset, calculado por el navegador según su huso. La exportación
+  `GET /tenants/:tenantId/orders/export` reutiliza los mismos filtros y roles,
+  devuelve CSV UTF-8 con BOM, fecha ISO y códigos canónicos de estado; se corta
+  en 5.000 filas e informa el truncamiento por cabeceras. Todas las respuestas
+  de pedidos llevan `Cache-Control: no-store`. No agrega importes ni métricas
+  que el panel no muestre. Cada exportación deja un evento `order.exported` en
+  `AuditLog` sin conservar el archivo ni la búsqueda.
 
 ### 6.5 Recupero de abandonados
 
 Existen `AbandonToken` y servicios de generación/consumo y de transición a
 `ABANDONED`. **No** hay endpoints públicos, tarea programada, email,
 `RecoveryAttempt`, `NotificationLog` ni panel. El flujo no está operativo.
+
+### 6.6 Auditoría visible
+
+`GET /tenants/:tenantId/audit` expone `AuditLog` en solo lectura para
+OWNER/ADMIN, con filtro exacto por acción y período ISO, orden descendente y
+paginación estable por `createdAt` + `id`. Solo devuelve eventos con el
+`tenantId` autenticado: los registros globales de autenticación, sin tenant, no
+se muestran. La respuesta incluye actor, entidad, IP y metadatos, por lo que
+lleva `Cache-Control: no-store`. No hay retención, exportación ni alertas de
+auditoría; esas políticas siguen pendientes.
 
 ## 7. Seguridad
 
@@ -209,6 +274,8 @@ Los controles y pendientes están en `docs/SECURITY.md`. Resumen:
   imágenes en desarrollo; producción requiere un proveedor de objetos.
 - **PostgreSQL:** Docker Compose local.
 - **CI:** GitHub Actions con Postgres de test.
+- **Envíos manuales:** configuración y cotización propias por zonas/retiro;
+  sin API de transportista ni seguimiento.
 
 ### Diseñadas, no implementadas
 
@@ -217,8 +284,8 @@ Los controles y pendientes están en `docs/SECURITY.md`. Resumen:
   código de cobro.
 - **Notificaciones:** `NotificationPort`/`LogNotification` previstos (D21);
   sin proveedor de email.
-- **Envíos:** cálculo fijo/retiro y administración de tarifas (D37/B7.2);
-  no hay `ShippingProvider` ni UI.
+- **Logística:** no hay `ShippingProvider`, etiquetas, seguimiento ni
+  integración con transportistas.
 - **Promociones y cupones:** solo diseño de roadmap.
 
 ## 9. Infraestructura y operación
@@ -228,8 +295,9 @@ Los controles y pendientes están en `docs/SECURITY.md`. Resumen:
 - `.env` no versionado; `.env.example` documenta valores locales.
 - Logs JSON con pino y middleware de errores centralizado; sin PII ni secretos.
 - CI: install → generación de Prisma → migraciones de test → typecheck → tests.
-- Backups locales con `pg_dump`; restauración aislada verificada el
-  2026-10-21. Falta copia externa, retención y prueba de recuperación ante
+- Backups locales con `pg_dump`: pre-migración restaurado y verificado, y
+  backups post-migración DEV/TEST verificados por TOC el 2026-10-21. Falta
+  restaurar los nuevos, copia externa, retención y prueba de recuperación ante
   fallo de migración (Fase 9).
 - No hay despliegue de producción, monitoreo ni tareas programadas.
 
@@ -242,24 +310,26 @@ Los controles y pendientes están en `docs/SECURITY.md`. Resumen:
 - **E2E HTTP:** script de los recorridos principales, 22/22 en la última
   ejecución registrada (2026-10-16); no es E2E de navegador.
 - **E2E de navegador:** pendiente.
-- La suite API completa (163/163 al 2026-10-16) no se ejecutó después de
-  B5.2c/B5.3. Los tests nuevos con mocks (30/30) no sustituyen integración.
+- La suite API completa reportó **204/204**, admin **24/24** y storefront
+  **58/58** el 2026-10-21. La API se ejecutó contra una base temporal aislada
+  con **16/16** migraciones; DEV/TEST no se migraron. Los tests de integración
+  no sustituyen el E2E de navegador.
 - Datos deterministas y base de test fail-closed; nunca pruebas destructivas
   sobre desarrollo.
 
 ## 11. Desviaciones respecto del diseño original
 
-| Diseño original (D15–D21)                   | Implementación actual                                 |
-| ------------------------------------------- | ----------------------------------------------------- |
-| `Customer` y `Address` normalizados         | `ownerKey` + `contactJson`/`addressJson`; sin modelos |
-| `Cart.checkoutStep`                         | `CheckoutSession.currentStep`                         |
-| `Order` creado al iniciar el pago           | `Order PENDING` creado desde REVIEW; no hay pago      |
-| `Payment`/`Refund`/`PaymentEvent`           | No existen; `paymentStatus` queda PENDING             |
-| `Shipment`/`ShippingMethod`/zonas           | `StoreShippingConfig` de solo lectura; sin UI         |
-| `CartRecoveryToken`                         | `AbandonToken` (hash, 24 h)                           |
-| `RecoveryAttempt`/`NotificationLog`         | No existen; recupero incompleto                       |
-| `CONVERTED` como estado de carrito/checkout | `COMPLETED` en checkout; carrito `CONVERTED`          |
-| Panel admin con pedidos/configuración       | Solo catálogo, inventario e importación               |
+| Diseño original (D15–D21)                   | Implementación actual                                          |
+| ------------------------------------------- | -------------------------------------------------------------- |
+| `Customer` y `Address` normalizados         | `ownerKey` + `contactJson`/`addressJson`; sin modelos          |
+| `Cart.checkoutStep`                         | `CheckoutSession.currentStep`                                  |
+| `Order` creado al iniciar el pago           | `Order PENDING` creado desde REVIEW; no hay pago               |
+| `Payment`/`Refund`/`PaymentEvent`           | No existen; `paymentStatus` queda PENDING                      |
+| `Shipment`/`ShippingMethod`/zonas           | Zonas y métodos manuales + retiro; sin transportista           |
+| `CartRecoveryToken`                         | `AbandonToken` (hash, 24 h)                                    |
+| `RecoveryAttempt`/`NotificationLog`         | No existen; recupero incompleto                                |
+| `CONVERTED` como estado de carrito/checkout | `COMPLETED` en checkout; carrito `CONVERTED`                   |
+| Panel admin con pedidos/configuración       | Catálogo, inventario, importación, envíos y lectura de pedidos |
 
 Las decisiones históricas se conservan en `docs/DECISIONS.md`; este documento
 no las reescribe.

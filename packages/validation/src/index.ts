@@ -81,12 +81,104 @@ export const storeUpdateSchema = z
 
 export type StoreUpdateInput = z.infer<typeof storeUpdateSchema>;
 
+// Provincias argentinas: código oficial de una letra (ISO 3166-2:AR) y
+// nombre visible. Las zonas se guardan por código; el checkout acepta tanto
+// el código como el nombre para no romper direcciones ya guardadas.
+export const argentinaProvinces = [
+  { code: 'C', name: 'Ciudad Autónoma de Buenos Aires' },
+  { code: 'B', name: 'Buenos Aires' },
+  { code: 'K', name: 'Catamarca' },
+  { code: 'H', name: 'Chaco' },
+  { code: 'U', name: 'Chubut' },
+  { code: 'X', name: 'Córdoba' },
+  { code: 'W', name: 'Corrientes' },
+  { code: 'E', name: 'Entre Ríos' },
+  { code: 'P', name: 'Formosa' },
+  { code: 'Y', name: 'Jujuy' },
+  { code: 'L', name: 'La Pampa' },
+  { code: 'F', name: 'La Rioja' },
+  { code: 'M', name: 'Mendoza' },
+  { code: 'N', name: 'Misiones' },
+  { code: 'Q', name: 'Neuquén' },
+  { code: 'R', name: 'Río Negro' },
+  { code: 'A', name: 'Salta' },
+  { code: 'J', name: 'San Juan' },
+  { code: 'D', name: 'San Luis' },
+  { code: 'Z', name: 'Santa Cruz' },
+  { code: 'S', name: 'Santa Fe' },
+  { code: 'G', name: 'Santiago del Estero' },
+  { code: 'V', name: 'Tierra del Fuego' },
+  { code: 'T', name: 'Tucumán' },
+] as const;
+
+export type ArgentinaProvinceCode = (typeof argentinaProvinces)[number]['code'];
+
+export const argentinaProvinceCodeSchema = z.enum(
+  argentinaProvinces.map((province) => province.code) as [
+    ArgentinaProvinceCode,
+    ...ArgentinaProvinceCode[],
+  ],
+);
+
+function normalizeLookup(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+const provinceAliases = new Map<string, ArgentinaProvinceCode>();
+for (const province of argentinaProvinces) {
+  provinceAliases.set(normalizeLookup(province.code), province.code);
+  provinceAliases.set(normalizeLookup(province.name), province.code);
+}
+provinceAliases.set('CABA', 'C');
+provinceAliases.set('CAPITAL FEDERAL', 'C');
+provinceAliases.set('CIUDAD DE BUENOS AIRES', 'C');
+provinceAliases.set('TIERRA DEL FUEGO ANTARTIDA E ISLAS DEL ATLANTICO SUR', 'V');
+
+export function normalizeProvinceCode(value: string): ArgentinaProvinceCode | null {
+  const normalized = normalizeLookup(value);
+  if (!normalized) {
+    return null;
+  }
+  const direct = provinceAliases.get(normalized);
+  if (direct) {
+    return direct;
+  }
+  const withoutPrefix = normalized.replace(/^PROVINCIA (DE |DEL )?/, '');
+  return provinceAliases.get(withoutPrefix) ?? null;
+}
+
+export function normalizeCityKey(value: string): string {
+  return normalizeLookup(value);
+}
+
+export function normalizePostalCodeDigits(value: string): string {
+  return value.replace(/\D/g, '');
+}
+
+export function normalizePostalCodePrefix(value: string): string {
+  return normalizePostalCodeDigits(value).slice(0, 4);
+}
+
 export const membershipCreateSchema = z.object({
   email: emailSchema,
   role: z.enum(['OWNER', 'ADMIN', 'STAFF']),
 });
 
 export type MembershipCreateInput = z.infer<typeof membershipCreateSchema>;
+
+// Cambio de rol desde el panel: la propiedad (OWNER) no se transfiere por este
+// flujo. Si el negocio necesita transferirla, requiere una decisión explícita.
+export const membershipRoleUpdateSchema = z.object({
+  role: z.enum(['ADMIN', 'STAFF']),
+});
+
+export type MembershipRoleUpdateInput = z.infer<typeof membershipRoleUpdateSchema>;
 
 // IDs opacos: formato no validado aquí (el 404 ante inexistente es la
 // respuesta); evita acoplar a un formato de cuid concreto.
@@ -297,14 +389,57 @@ export const checkoutAddressSchema = z.object({
 
 export type CheckoutAddressInput = z.infer<typeof checkoutAddressSchema>;
 
+// La cotización solo necesita estos tres campos. Se comparte con el checkout
+// para que una dirección completa siga siendo válida y el panel pueda probar
+// una cobertura sin inventar calle ni altura.
+export const shippingQuoteAddressSchema = checkoutAddressSchema.pick({
+  city: true,
+  province: true,
+  postalCode: true,
+});
+
+export type ShippingQuoteAddressInput = z.infer<typeof shippingQuoteAddressSchema>;
+
+export const fulfillmentTypeSchema = z.enum(['pickup', 'delivery']);
+
+export type FulfillmentType = z.infer<typeof fulfillmentTypeSchema>;
+
+export const deliveryMethodSchema = z.enum(['local_delivery', 'standard_shipping']);
+
+export type DeliveryMethod = z.infer<typeof deliveryMethodSchema>;
+
 export const shippingMethodSchema = z.enum(['pickup', 'local_delivery', 'standard_shipping']);
 
 export type ShippingMethod = z.infer<typeof shippingMethodSchema>;
 
-// Selección sin procesamiento (el cobro real llega en Fase 6).
-export const paymentMethodSchema = z.enum(['mercadopago', 'cash', 'transfer']);
+// Mercado Pago está deshabilitado: no existe integración de cobro todavía y
+// no debe poder seleccionarse ni forzarse por API. El pago real llega en Fase 6.
+export const paymentMethodSchema = z.enum(['cash', 'transfer']);
 
 export type PaymentMethod = z.infer<typeof paymentMethodSchema>;
+
+export const checkoutPickupStepSchema = z.object({
+  fulfillment: z.literal('pickup'),
+});
+
+export const checkoutDeliveryStepSchema = checkoutAddressSchema.extend({
+  fulfillment: z.literal('delivery'),
+});
+
+// Compatibilidad con sesiones/CM que enviaban solo la dirección: se interpreta
+// como entrega a domicilio y nunca como pickup.
+const legacyDeliveryStepSchema = checkoutAddressSchema.transform((address) => ({
+  ...address,
+  fulfillment: 'delivery' as const,
+}));
+
+export const checkoutAddressStepSchema = z.union([
+  checkoutPickupStepSchema,
+  checkoutDeliveryStepSchema,
+  legacyDeliveryStepSchema,
+]);
+
+export type CheckoutAddressStepInput = z.infer<typeof checkoutAddressStepSchema>;
 
 export const checkoutStepSchema = z.enum(['CONTACT', 'ADDRESS', 'SHIPPING', 'PAYMENT', 'REVIEW']);
 
@@ -312,7 +447,7 @@ export type CheckoutStep = z.infer<typeof checkoutStepSchema>;
 
 const checkoutStepDataSchemas = {
   CONTACT: checkoutContactSchema,
-  ADDRESS: checkoutAddressSchema,
+  ADDRESS: checkoutAddressStepSchema,
   SHIPPING: z.object({ method: shippingMethodSchema }),
   PAYMENT: z.object({ method: paymentMethodSchema }),
   REVIEW: z.object({}),
@@ -347,6 +482,236 @@ export const orderNumberSchema = z.object({
 });
 
 export type OrderNumberInput = z.infer<typeof orderNumberSchema>;
+
+// Administración de pedidos (B7.3a): lectura paginada y acotada al tenant.
+// El número es secuencial por tenant; no se aceptan importes ni filtros
+// arbitrarios desde el cliente.
+export const orderStatusSchema = z.enum([
+  'PENDING',
+  'CONFIRMED',
+  'PREPARING',
+  'SHIPPED',
+  'DELIVERED',
+  'CANCELLED',
+  'REFUNDED',
+]);
+
+export type OrderStatusValue = z.infer<typeof orderStatusSchema>;
+
+export const paymentStatusSchema = z.enum([
+  'PENDING',
+  'APPROVED',
+  'REJECTED',
+  'CANCELLED',
+  'REFUNDED',
+]);
+
+export type PaymentStatusValue = z.infer<typeof paymentStatusSchema>;
+
+// Búsqueda de cliente y período (B7.3c). Las fechas se reciben como ISO-8601
+// con offset para que el rango dependa del huso del navegador y no del
+// servidor. El cliente calcula el inicio y el fin del día local.
+const adminOrderSearchSchema = z
+  .string()
+  .trim()
+  .min(2, 'La búsqueda debe tener al menos 2 caracteres')
+  .max(100, 'La búsqueda es demasiado larga');
+
+const isoDateFilterSchema = z
+  .string()
+  .trim()
+  .datetime({
+    offset: true,
+    message: 'La fecha debe ser ISO-8601 con offset (por ejemplo 2026-11-18T00:00:00.000Z)',
+  })
+  .transform((value) => new Date(value));
+
+const adminOrderFilters = {
+  status: orderStatusSchema.optional(),
+  paymentStatus: paymentStatusSchema.optional(),
+  number: z.coerce.number().int().positive().optional(),
+  search: adminOrderSearchSchema.optional(),
+  from: isoDateFilterSchema.optional(),
+  to: isoDateFilterSchema.optional(),
+} as const;
+
+function refineDateRange(value: { from?: Date; to?: Date }, ctx: z.RefinementCtx) {
+  if (value.from && value.to && value.from.getTime() > value.to.getTime()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['from'],
+      message: 'La fecha desde no puede ser posterior a la fecha hasta',
+    });
+  }
+}
+
+// Filtros reutilizados por el listado y por la exportación CSV (B7.3d).
+const adminOrderFilterSchema = z.object(adminOrderFilters).superRefine(refineDateRange);
+
+export type AdminOrderFilterQuery = z.infer<typeof adminOrderFilterSchema>;
+export { adminOrderFilterSchema };
+
+const adminOrderQuerySchema = paginationSchema
+  .extend(adminOrderFilters)
+  .superRefine(refineDateRange);
+
+export type AdminOrderQuery = z.infer<typeof adminOrderQuerySchema>;
+export { adminOrderQuerySchema };
+
+// Auditoría visible del comercio (B8.1). La acción se filtra de forma exacta y
+// el período usa el mismo contrato ISO con offset que los pedidos.
+const auditLogQuerySchema = paginationSchema
+  .extend({
+    action: z.string().trim().min(1).max(100).optional(),
+    from: isoDateFilterSchema.optional(),
+    to: isoDateFilterSchema.optional(),
+  })
+  .superRefine(refineDateRange);
+
+export type AuditLogQuery = z.infer<typeof auditLogQuerySchema>;
+export { auditLogQuerySchema };
+
+// Acciones administrativas (B7.3b). Los estados objetivo excluyen PENDING,
+// CANCELLED y REFUNDED: no se puede volver atrás ni inventar estados.
+const adminOrderReasonSchema = z
+  .string()
+  .trim()
+  .min(3, 'Indicá un motivo de al menos 3 caracteres')
+  .max(300, 'El motivo es demasiado largo');
+
+export const adminOrderCancelSchema = z.object({ reason: adminOrderReasonSchema });
+
+export type AdminOrderCancelInput = z.infer<typeof adminOrderCancelSchema>;
+
+export const adminOrderStatusTargetSchema = z.enum([
+  'CONFIRMED',
+  'PREPARING',
+  'SHIPPED',
+  'DELIVERED',
+]);
+
+export type AdminOrderStatusTarget = z.infer<typeof adminOrderStatusTargetSchema>;
+
+export const adminOrderStatusChangeSchema = z.object({
+  status: adminOrderStatusTargetSchema,
+  reason: z.string().trim().max(300).optional(),
+});
+
+export type AdminOrderStatusChangeInput = z.infer<typeof adminOrderStatusChangeSchema>;
+
+export const adminOrderTransferRejectSchema = z.object({ reason: adminOrderReasonSchema });
+
+export type AdminOrderTransferRejectInput = z.infer<typeof adminOrderTransferRejectSchema>;
+
+const nullableText = (max: number) =>
+  z
+    .union([z.string().trim().max(max), z.null()])
+    .transform((value) => (value && value.length > 0 ? value : null));
+
+const postalCodePrefixSchema = z
+  .union([
+    z
+      .string()
+      .trim()
+      .regex(/^\d{0,4}$/, 'Usá hasta 4 dígitos'),
+    z.null(),
+  ])
+  .transform((value) => normalizePostalCodePrefix(value ?? ''));
+
+const shippingZoneMethodInputSchema = z
+  .object({
+    method: deliveryMethodSchema,
+    price: moneySchema.nullable(),
+    isActive: z.boolean(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.isActive && value.price === null) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Una tarifa activa necesita un importe',
+        path: ['price'],
+      });
+    }
+    if (value.price !== null && Number(value.price) <= 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'La tarifa debe ser mayor a 0',
+        path: ['price'],
+      });
+    }
+  });
+
+export const FREE_SHIPPING_DISABLED_MESSAGE =
+  'El envío gratis no está disponible por política comercial.';
+
+export const shippingSettingsSchema = z
+  .object({
+    pickupAddress: nullableText(200),
+    pickupHours: nullableText(200),
+    freeShippingEnabled: z.boolean(),
+    freeShippingThreshold: moneySchema.nullable(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.freeShippingEnabled) {
+      ctx.addIssue({
+        code: 'custom',
+        message: FREE_SHIPPING_DISABLED_MESSAGE,
+        path: ['freeShippingEnabled'],
+      });
+    }
+  })
+  .transform((value) => ({
+    ...value,
+    freeShippingEnabled: false as const,
+    freeShippingThreshold: null,
+  }));
+
+export type ShippingSettingsInput = z.infer<typeof shippingSettingsSchema>;
+
+// Prueba de cobertura del panel: reutiliza exactamente la dirección que exige
+// el checkout (provincia, ciudad y código postal), sin persistir nada.
+export const shippingCoveragePreviewSchema = shippingQuoteAddressSchema;
+
+export type ShippingCoveragePreviewInput = z.infer<typeof shippingCoveragePreviewSchema>;
+
+export const shippingZoneInputSchema = z
+  .object({
+    name: nameSchema,
+    provinceCode: argentinaProvinceCodeSchema,
+    city: nullableText(120),
+    postalCodePrefix: postalCodePrefixSchema,
+    isActive: z.boolean(),
+    methods: z.array(shippingZoneMethodInputSchema).max(2),
+  })
+  .superRefine((value, ctx) => {
+    if (value.city !== null && normalizeCityKey(value.city) === '') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'La ciudad no es válida',
+        path: ['city'],
+      });
+    }
+    const methods = new Set<string>();
+    for (const [index, method] of value.methods.entries()) {
+      if (methods.has(method.method)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'El método está repetido en la zona',
+          path: ['methods', index, 'method'],
+        });
+      }
+      methods.add(method.method);
+    }
+    if (value.isActive && !value.methods.some((method) => method.isActive)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Una zona activa necesita al menos un método con tarifa',
+        path: ['isActive'],
+      });
+    }
+  });
+
+export type ShippingZoneInput = z.infer<typeof shippingZoneInputSchema>;
 
 // Celdas CSV: se normalizan (trim, '' → undefined) antes de validar.
 // Se rechazan fórmulas y saltos de línea (riesgo al re-exportar CSV).

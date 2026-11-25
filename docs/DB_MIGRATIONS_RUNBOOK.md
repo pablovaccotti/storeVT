@@ -1,10 +1,31 @@
-# Runbook de migraciones pendientes — StoreVT
+# Runbook de migraciones — StoreVT
 
-Fecha de preparación: 2026-10-21.
-Estado: **migraciones no aplicadas; backup creado, restaurado y verificado en
-una base descartable**. Ver `docs/DB_BACKUP_20261021_101934.md` y
-`docs/DB_RESTORE_TEST_20261021_102719.md`.
-Base objetivo: `ecommerce_saas_dev` (PostgreSQL 16.15, contenedor
+> **Estado actual (2026-11-25, envíos por zonas):** DEV y la TEST compartida
+> conservan **15/15 migraciones aplicadas, 0 pendientes, 0 fallidas y 23 tablas
+> públicas**. El TEST aislado de `docker-compose.test.yml` (5433) quedó
+> **16/16 y 25 tablas** con la migración 16 aplicada y verificada (preflight
+> 13/13 y suites HTTP 22/22). La migración 16 está preparada en el índice Git
+> **sin commit**; este documento no autoriza aplicarla a DEV ni a la TEST
+> compartida.
+> `20261021120000_shipping_abandon_review` está versionada (commit `13b39de`) y
+> aplicada. `20261021130000_shipping_zones` está en el índice **sin commit** y
+> **pendiente** en DEV/TEST compartida; el código nuevo depende de esa
+> migración y no debe desplegarse allí antes de aplicarla. Backups
+> post-migración verificados por TOC/conteos, **no restaurados**:
+> `docs/DB_BACKUP_20261021_221923.md`.
+>
+> Las secciones 1–4 y 7 conservan la evidencia y el plan; los valores históricos
+> están marcados como pre-migración. La sección 2.8 describe la migración
+> pendiente y las secciones 5–6 se actualizaron para el nuevo estado. Para
+> cambios de esquema se requiere una migración nueva y una ventana autorizada;
+> no reutilizar este plan para `migrate dev` ni `db push`.
+
+Fecha de preparación original: 2026-10-21.
+Estado histórico al preparar la ventana 9–15: **migraciones no aplicadas; backup
+creado, restaurado y verificado en una base descartable**. Ver
+`docs/DB_BACKUP_20261021_101934.md` y `docs/DB_RESTORE_TEST_20261021_102719.md`.
+Ese restore no corresponde a los backups actuales ni al estado 15/15.
+Base objetivo original: `ecommerce_saas_dev` (PostgreSQL 16.15, contenedor
 `tienda-saas-db-1`).
 
 > Este documento es un procedimiento para una futura ventana autorizada. No
@@ -12,20 +33,24 @@ Base objetivo: `ecommerce_saas_dev` (PostgreSQL 16.15, contenedor
 > explícita. No usar `prisma migrate dev`, `reset`, `db push`, seeds ni SQL de
 > escritura.
 
-## 1. Estado verificado
+## 1. Estado verificado al preparar (pre-migración)
+
+> Los valores de esta sección son históricos. El estado actual está en el
+> bloque superior y en la sección 5.
 
 ### Repositorio
 
 - Rama: `master`.
-- Hay cambios locales sin commit de código, tests y documentación (la revisión
-  documental del 2026-10-21 actualizó README y documentos de `docs/`), además
-  de varios artefactos sin seguimiento. Ejecutar `git status` antes de la
-  ventana para obtener el conteo vigente.
-- Las seis migraciones pendientes antiguas están versionadas.
-- `20261021120000_shipping_abandon_review` está **sin seguimiento** (`??`).
+- Al preparar había cambios locales sin commit de código, tests y documentación
+  (la revisión documental del 2026-10-21 actualizó README y documentos de
+  `docs/`), además de varios artefactos sin seguimiento. Luego se commitearon el
+  código y las migraciones; HEAD actual: `756258d`.
+- Las seis migraciones antes pendientes ya estaban versionadas.
+- `20261021120000_shipping_abandon_review` estaba **sin seguimiento** (`??`);
+  luego fue versionada en el commit `13b39de` y aplicada.
 - No se modificaron archivos de migraciones ya aplicadas.
-- Checksums locales de las ocho migraciones aplicadas coinciden con la columna
-  `checksum` de `_prisma_migrations`.
+- Checksums locales de las ocho migraciones aplicadas entonces coincidían con
+  la columna `checksum` de `_prisma_migrations`.
 
 ### Herramientas
 
@@ -60,32 +85,37 @@ Base objetivo: `ecommerce_saas_dev` (PostgreSQL 16.15, contenedor
   prohibido. La equivalencia SQL/schema se revisó de forma estática, no con
   `migrate diff`.
 
-### Estado de la base
+### Estado de la base al preparar
 
-- `prisma migrate status`: 15 migraciones encontradas; 7 pendientes.
-- `_prisma_migrations`: 8 filas aplicadas, todas con `finished_at`, sin
-  `rolled_back_at`, sin logs y sin filas fallidas.
-- La base mide aproximadamente `9255 kB`.
-- Hay 14 tablas públicas, incluyendo `_prisma_migrations`.
+- `prisma migrate status` (pre): 15 migraciones encontradas; 8 aplicadas y 7
+  pendientes. **Actual: 15/15, 0 pendientes.**
+- `_prisma_migrations` (pre): 8 filas aplicadas, todas con `finished_at`, sin
+  `rolled_back_at`, sin logs y sin filas fallidas. **Actual: 15 en DEV y 15 en
+  TEST, 0 sin terminar y 0 revertidas.**
+- La base medía aproximadamente `9255 kB` al preparar.
+- Había 14 tablas públicas, incluyendo `_prisma_migrations`. **Actual: 23 en
+  cada base.**
 - Datos actuales relevantes: 1 tenant, 1 store, 2 usuarios, 50 productos,
   58 variantes, 0 variantes con stock negativo y 50 movimientos de inventario
   (`INBOUND`). Corrección 2026-10-21: el valor 0 era un error de conteo; la base
   actual y el informe de restauración registran 50.
-- `tenants.orderSequence` no existe todavía.
-- `MovementType` solo tiene `INBOUND`, `OUTBOUND`, `ADJUSTMENT`.
-- No existen los tipos nuevos `CartStatus`, `CheckoutStatus`, `CheckoutStep`,
-  `OrderStatus`, `PaymentStatus` ni `ReservationStatus`.
-- No existen `carts`, `cart_items`, `checkout_sessions`, `orders`,
+- `tenants.orderSequence` no existía. **Actual: existe.**
+- `MovementType` solo tenía `INBOUND`, `OUTBOUND`, `ADJUSTMENT`. **Actual:
+  incluye `RESERVE` y `RELEASE`.**
+- No existían los tipos nuevos `CartStatus`, `CheckoutStatus`, `CheckoutStep`,
+  `OrderStatus`, `PaymentStatus` ni `ReservationStatus`. **Actual: existen.**
+- No existían `carts`, `cart_items`, `checkout_sessions`, `orders`,
   `order_items`, `order_events`, `stock_reservations`,
-  `store_shipping_configs` ni `abandon_tokens`.
-- No existen las columnas `reviewSubtotal`, `reviewShippingTotal` ni
-  `reviewShippingMethod`.
-- No existen los índices ni checks de las migraciones pendientes.
+  `store_shipping_configs` ni `abandon_tokens`. **Actual: las 9 existen.**
+- No existían las columnas `reviewSubtotal`, `reviewShippingTotal` ni
+  `reviewShippingMethod`. **Actual: existen.**
+- No existían los índices ni checks de las migraciones entonces pendientes.
+  **Actual: están creados.**
 - Al momento de la inspección, la única conexión activa a `ecommerce_saas_dev`
   era la propia inspección. Esto no garantiza que no se conecten procesos
   después.
 
-### Migraciones aplicadas comprobadas por `_prisma_migrations`
+### Migraciones aplicadas al preparar (8)
 
 1. `20261014220843_init_foundation`
 2. `20261014224139_auth_sessions_audit`
@@ -96,7 +126,7 @@ Base objetivo: `ecommerce_saas_dev` (PostgreSQL 16.15, contenedor
 7. `20261015003448_inventory_movements`
 8. `20261015012933_catalog_imports`
 
-### Migraciones pendientes en orden
+### Migraciones que estaban pendientes (aplicadas el 2026-10-21)
 
 1. `20261015190000_cart_persisted`
 2. `20261015210000_cart_single_active`
@@ -106,10 +136,11 @@ Base objetivo: `ecommerce_saas_dev` (PostgreSQL 16.15, contenedor
 6. `20261015250000_stock_reservation`
 7. `20261021120000_shipping_abandon_review`
 
-Todas las pendientes son posteriores a la última aplicada. No hay migraciones
-pendientes con timestamp anterior a una aplicada.
+Al preparar, todas eran posteriores a la última aplicada y no había ninguna con
+timestamp anterior a una aplicada. **Fueron aplicadas en DEV y TEST el
+2026-10-21; ya no hay pendientes.**
 
-### Hashes de los SQL pendientes
+### Hashes de los SQL que estaban pendientes
 
 ```
 20261015190000_cart_persisted 84945f8425b51ece4ac7bc37a08a13094156633999c6d8ad93b9151160a4a8f9
@@ -121,7 +152,7 @@ pendientes con timestamp anterior a una aplicada.
 20261021120000_shipping_abandon_review 20db1ab3f7e7eb9bd4845351a45aff96cb423f29fe3337cd5049fa1dfb25cd88
 ```
 
-## 2. Auditoría de las siete migraciones
+## 2. Auditoría histórica de las siete migraciones (ya aplicadas)
 
 ### 2.1 `20261015190000_cart_persisted`
 
@@ -279,11 +310,57 @@ Riesgos:
 - `reviewShippingMethod` no tiene CHECK; la aplicación valida los métodos.
 - `updatedAt` no tiene default: una inserción manual de configuración debe
   proveerlo; el flujo normal debe usar Prisma/endpoint administrativo.
-- El archivo de esta migración está sin seguimiento en Git. No aplicarlo sin
-  congelar/versionar el artefacto o registrar su hash y obtener aprobación.
+- Al preparar, el archivo de esta migración estaba sin seguimiento en Git.
+  Luego fue versionado en `13b39de` y aplicado; el hash quedó registrado.
 
 Verificación: tablas, columnas, checks, índices, FKs, cero filas de
 configuración, cobertura de tiendas y ausencia de sesiones REVIEW incompletas.
+
+> **Superada por 2.8:** las tarifas planas y los defaults provisionales
+> `0/5000/10000` ya no existen en el schema. La migración 16 reemplaza esas
+> columnas; leer 2.7 solo como historial.
+
+### 2.8 `20261021130000_shipping_zones`
+
+Estado: **pendiente en DEV/TEST**; aplicada y validada solo en una base temporal
+aislada. SHA-256 actual del archivo en el árbol de trabajo:
+`3605cadbcc8d7e891389b037d3c41c2df87b8dcc30778f15dd6be72cfaae1ae1`.
+
+El valor documentado anteriormente,
+`53e6a4b0bfbebb6dd8955f404c54456358a180907ed16b451abf61395b37fb00`, no
+coincidía con el archivo actual. Se registra la discrepancia y se usa el hash
+real para el preflight; no se modificó la migración para forzar el valor
+anterior ni se asume que ese valor fuera correcto.
+
+Crea/modifica:
+
+- reemplaza las tarifas planas de `store_shipping_configs` por
+  `pickupAddress`, `pickupHours`, `freeShippingEnabled` y
+  `freeShippingThreshold`, con check de umbral positivo si el envío gratis
+  estuviera habilitado a nivel SQL; la aplicación rechaza habilitarlo por D39;
+- crea `shipping_zones` (provincia, localidad/clave, prefijo postal 0–4 dígitos,
+  activa, unicidad por tienda/provincia/localidad/prefijo y FKs);
+- crea `shipping_zone_methods` (`local_delivery`/`standard_shipping`, precio
+  nullable solo para inactivos, tarifa almacenada `> 0`, activo solo con
+  precio, unicidad por zona/método);
+- crea el enum `FulfillmentType` (`PICKUP`/`DELIVERY`) y agrega
+  `fulfillmentType` nullable a `checkout_sessions` y `orders`.
+
+Dependencias: `stores`, `checkout_sessions` y `orders` de las migraciones 3–6.
+
+Riesgos:
+
+- Elimina las columnas de tarifas planas; no hay backfill de zonas ni
+  configuración. La tienda queda sin entrega hasta cargar zonas/tarifas reales;
+  retiro sigue disponible.
+- No hay defaults comerciales. No insertar filas con tarifas provisionales.
+- Las zonas/métodos nuevos quedan vacíos. La verificación debe confirmar 0
+  filas y 0 métodos huérfanos.
+- `fulfillmentType` es nullable para sesiones/pedidos previos; no inventar un
+  valor retroactivo. El código interpreta `NULL` con dirección como delivery y
+  `NULL` sin dirección como fulfillment desconocido; no hay backfill.
+- Validación local: API 204/204, admin 24/24, storefront 58/58, typecheck y
+  build OK. No sustituye la ventana ni el E2E de navegador.
 
 ### Orden y dependencias globales
 
@@ -296,6 +373,8 @@ carts/cart_items
           -> stock_reservations + checks de stock
               -> reviewShippingTotal/reviewShippingMethod
                   + store_shipping_configs/abandon_tokens
+                      -> shipping_zones -> shipping_zone_methods
+                      -> fulfillmentType en checkout_sessions/orders
 ```
 
 No se detectaron objetos duplicados entre migraciones, nombres de constraints
@@ -364,11 +443,12 @@ Get-Item .\backups\ecommerce_saas_dev_<ts>.dump |
 Get-FileHash -Algorithm SHA256 .\backups\ecommerce_saas_dev_<ts>.dump
 ```
 
-Antes de migrar, el TOC debe incluir las 14 tablas públicas actuales,
-incluyendo `_prisma_migrations`, y las tablas con datos actuales (`products`,
+En la ventana pre-migración, el TOC debía incluir las 14 tablas públicas de
+entonces, incluyendo `_prisma_migrations`, y las tablas con datos (`products`,
 `product_variants`, `tenants`, `stores`, `users`, etc.). Contar tablas del TOC
 no alcanza por sí solo; también deben aparecer los `TABLE DATA` de las tablas
-relevantes.
+relevantes. Los backups post-migración **pre-16** actuales tienen 23/23 tablas y
+23/23 entradas `TABLE DATA`; ver `docs/DB_BACKUP_20261021_221923.md`.
 
 ### Prueba de restauración sin tocar desarrollo
 
@@ -395,11 +475,13 @@ docker exec tienda-saas-db-1 psql -U postgres -d $verify -P pager=off -c `
 docker exec tienda-saas-db-1 dropdb -U postgres $verify
 ```
 
-La restauración correcta esperada del estado actual es: 8 migraciones, 58
-variantes y 0 variantes con stock negativo. Si esos números cambian antes del
-backup, ajustar la validación a la evidencia del momento.
+La restauración correcta esperada del backup **pre-migración** era: 8
+migraciones, 58 variantes y 0 variantes con stock negativo. El estado actual es
+15/15 migraciones, 50 productos, 58 variantes y 0 stock negativo; si esos
+números cambian antes de un backup nuevo, ajustar la validación a la evidencia
+del momento.
 
-### 3.1 Restauración verificada (2026-10-21)
+### 3.1 Restauración verificada del backup pre-migración (2026-10-21)
 
 La prueba se ejecutó con autorización explícita y terminó correctamente:
 
@@ -420,9 +502,10 @@ Esta evidencia demuestra que el archivo es restaurable en una base nueva. No
 demuestra recuperación ante un fallo durante la aplicación de migraciones; para
 la ventana real se debe repetir el backup si la base cambió.
 
-### 3.2 Vigencia del backup para la próxima ventana (2026-10-21)
+### 3.2 Vigencia del backup pre-migración (histórico, 2026-10-21)
 
-Comprobación de solo lectura realizada antes de autorizar una migración:
+Comprobación de solo lectura realizada antes de autorizar la ventana 9–15. Hoy
+es evidencia histórica y no representa el estado 15/15:
 
 - Los conteos de las 14 tablas y las 8 migraciones coinciden con el informe de
   restauración y con los datos observados en `ecommerce_saas_dev`.
@@ -435,16 +518,61 @@ Comprobación de solo lectura realizada antes de autorizar una migración:
 - Limitación: no se comparó fila por fila ni se probó una escritura. Si hubo
   cambios sin timestamp, o si el estado cambia antes de la ventana, este backup
   deja de ser suficiente.
-- Conclusión: el backup del `2026-10-21` sigue representando el estado
-  observado en `ecommerce_saas_dev`. No se generó un backup nuevo, no se
-  restauró y no se escribió en ninguna base. Antes de aplicar, repetir conteos y
-  marcas de tiempo; si cambió algo, pedir autorización para un backup nuevo y
-  no reutilizar este.
+- Conclusión histórica: en ese momento el backup del `2026-10-21` representaba
+  el estado observado en `ecommerce_saas_dev`. No se generó un backup nuevo, no
+  se restauró y no se escribió en ninguna base. Hoy es anterior a las
+  migraciones 9–15 y no sirve como rollback del estado actual; antes de la
+  ventana 16 hay que crear y verificar un backup nuevo.
+
+### 3.3 Procedimiento futuro de verificación de backups (no ejecutado)
+
+Este procedimiento es obligatorio antes de autorizar la migración 16. **No se
+ejecutó en esta preparación**. No restaurar ahora, no tocar DEV/TEST y no
+afirmar que los backups actuales están probados. La versión ejecutable para el
+entorno TEST aislado está en `docs/TEST_ENV_MIGRATION_16.md` y
+`scripts/test-db-backup-verify.ps1`.
+
+1. **Backup nuevo y coherente.** Con la aplicación detenida y sin escrituras,
+   generar un dump de la base que se va a migrar (DEV y, por separado, TEST si
+   corresponde), con timestamp, y registrar ruta, tamaño, fecha y SHA-256.
+2. **Verificación del archivo.** Ejecutar `pg_restore -l` y comprobar que el TOC
+   incluye `_prisma_migrations` y las **23 tablas** pre-16, con sus entradas
+   `TABLE DATA` relevantes. Un TOC válido no demuestra restaurabilidad.
+3. **Base descartable aislada.** Crear una base temporal con nombre único, por
+   ejemplo `storevt_restore_verify_YYYYMMDD_HHMMSS`, en la misma instancia y
+   nunca reutilizar DEV/TEST.
+4. **Restauración de prueba.** Copiar el dump al contenedor y ejecutar
+   `pg_restore --exit-on-error --single-transaction --no-owner --no-privileges`
+   contra la base temporal. Código de salida distinto de 0 aborta la
+   verificación.
+5. **Comprobaciones de solo lectura.** Confirmar 23 tablas, 15/15 migraciones,
+   `_prisma_migrations` sin filas fallidas/revertidas y cero stock negativo.
+   Para DEV, los conteos de referencia son 1 tenant, 1 store, 2 usuarios,
+   50 productos, 58 variantes, 50 movimientos, 1 carrito y 0 configuraciones/
+   zonas/pedidos/checkouts/reservas/abandon tokens. Para TEST, 0 tenants,
+   0 stores, 1 usuario, 0 productos, 0 variantes, 0 movimientos y 0
+   configuraciones/zonas/pedidos/checkouts/reservas/abandon tokens. Comparar con
+   el preflight del momento; si cambió la base, repetir el backup.
+6. **Limpieza controlada.** Eliminar **solo** la base temporal creada, después
+   de confirmar que es la correcta, y verificar que ya no existe. No eliminar
+   dumps ni tocar las bases originales.
+7. **Registro y decisión.** Documentar fecha, base, archivo, SHA-256, versión de
+   PostgreSQL, resultado del restore, conteos y limpieza. Sin este registro, el
+   backup no se considera verificado para rollback.
+8. **Qué demuestra y qué no.** Demuestra que el archivo se puede restaurar en una
+   base nueva en el estado pre-16. No demuestra que la migración 16 vaya a
+   funcionar ni que exista un rollback automático: la migración no tiene `down`
+   y restaurar el backup revierte todo cambio posterior. Tras un restore habría
+   que volver a desplegar código compatible con 15/15.
+9. **Copia externa.** Sigue pendiente. Si se define, verificar también el
+   archivo copiado y no asumir que una copia remota es restaurable.
 
 ### Recuperación y límites
 
 - Si una migración falla, detenerse. No ejecutar `migrate resolve`, no borrar
   ni editar filas de `_prisma_migrations` y no reintentar a ciegas.
+- La migración 16 no tiene `down`. La única recuperación es restaurar un backup
+  verificado; no existe rollback automático de Prisma.
 - La opción más segura es restaurar el dump previamente verificado en una base
   nueva y repuntar la aplicación con aprobación, o restaurar sobre desarrollo
   solo como operación destructiva explícitamente aprobada.
@@ -454,20 +582,32 @@ Comprobación de solo lectura realizada antes de autorizar una migración:
 - Si primeras migraciones quedaron aplicadas y una posterior falló, el backup
   devuelve el estado anterior completo. Una corrección hacia adelante requeriría
   una migración nueva revisada y aprobada, no una edición manual del historial.
+- Después de restaurar el estado pre-16 hay que volver a desplegar el código
+  compatible con 15/15; el código nuevo no arranca contra el esquema anterior.
+- Los backups actuales pre-16 fueron verificados por TOC y conteos, pero **no
+  restaurados**. Hasta completar la sección 3.3 no se puede afirmar que el
+  rollback esté disponible.
 - El backup es lógico (base), no incluye `.env`, uploads ni secretos.
 
-## 4. Plan de aplicación
+## 4. Plan histórico de aplicación (ya ejecutado)
+
+> Las siete migraciones se aplicaron en TEST a las 18:47:50 UTC y en DEV a las
+> 19:02:31–32 UTC del 2026-10-21. Esta sección se conserva para auditoría. No
+> ejecutarla de nuevo: DEV y TEST están en 15/15.
 
 No ejecutar esta sección sin autorización. No combinar con seeds, tarifas,
 backfill ni cambios de código.
 
-1. **Congelar y aprobar el artefacto.** Resolver el estado de Git: código y
-   migración nueva sin commit. Decidir si se versiona o se registra el hash
-   exacto; no aplicar una migración que después no se pueda reproducir.
+1. **Congelar y aprobar el artefacto.** Al preparar, había código y migraciones
+   sin commit. Se resolvió para las migraciones 9–15: fueron versionadas en
+   `13b39de` y el código quedó en commits posteriores. La migración 16 sigue sin
+   commit. No aplicar una migración que no se pueda reproducir.
 2. **Preflight de destino.** Confirmar que `DATABASE_URL` apunta a
    `ecommerce_saas_dev` (sin imprimir credenciales), que no hay
    `SHADOW_DATABASE_URL`, que el contenedor está `healthy` y que
-   `prisma migrate status` sigue mostrando 8 aplicadas/7 pendientes.
+   `prisma migrate status` muestra el estado esperado. En la ventana histórica
+   era 8 aplicadas/7 pendientes; para una migración futura será 15/15 más la
+   nueva pendiente.
 3. **Preflight de datos.** Repetir: 0 variantes con stock negativo, 50
    movimientos de inventario (`INBOUND`) al 2026-10-21, tablas nuevas ausentes,
    1 tenant/1 store.
@@ -475,10 +615,11 @@ backfill ni cambios de código.
    No debe haber conexiones ajenas a la ventana:
    `SELECT pid FROM pg_stat_activity WHERE datname='ecommerce_saas_dev' AND pid <> pg_backend_pid();`
    debe devolver 0 filas.
-5. **Backup.** Ya existe un backup verificado y restaurado en una base
-   descartable. Si la base cambió desde el 2026-10-21, repetir el procedimiento
-   de la sección 3 y verificar TOC, tamaño, checksum y restauración antes de
-   aplicar. No continuar sin un backup íntegro.
+5. **Backup.** En la ventana histórica se usó el backup pre-migración
+   restaurado en una base descartable. Hoy existen backups post-migración
+   DEV/TEST verificados por TOC (sección superior). Antes de una migración
+   futura, generar uno nuevo y verificar TOC, tamaño, checksum y restauración.
+   No continuar sin un backup íntegro.
 6. **Aplicar.** Desde la raíz del repo y con la configuración apuntando a
    desarrollo:
 
@@ -493,7 +634,7 @@ backfill ni cambios de código.
 7. **Detenerse ante el primer error.** No reintentar, no resolver a mano, no
    editar `_prisma_migrations`. Preservar logs y pasar a recuperación.
 8. **Verificación de historial.** `prisma migrate status` debe informar 0
-   pendientes; `_prisma_migrations` debe tener 15 filas aplicadas, 0 fallidas y
+   pendientes; `_prisma_migrations` debe tener 16 filas aplicadas, 0 fallidas y
    0 revertidas.
 9. **Verificación de esquema.** Ejecutar las consultas de la sección 5:
    tablas, columnas, enums, FKs, índices, checks, stock y cobertura de envíos.
@@ -507,18 +648,66 @@ backfill ni cambios de código.
     `migrate deploy`, conteos y cualquier incidencia. Recién después evaluar
     tarifas reales/configuración y el cobro de Fase 6, como tareas separadas.
 
+### Orden obligatorio para la migración 16 (no ejecutado)
+
+Este orden reemplaza cualquier secuencia abreviada. No ejecutarlo sin
+autorización expresa.
+
+1. **Aprobar y versionar el artefacto.** La migración 16 y el código compatible
+   deben estar revisados y en un commit reproducible. No aplicar desde un árbol
+   con la migración sin seguimiento.
+2. **Preflight de destino.** Confirmar base autorizada, 15/15 aplicadas y la 16
+   pendiente, checksums de las 15 aplicadas, 23 tablas, esquema pre-16 y cero
+   stock negativo. Confirmar que no hay procesos ni conexiones ajenas.
+3. **Detener la aplicación.** API, workers, tareas y cualquier escritura. La
+   migración es destructiva y no admite convivencia con el código viejo.
+4. **Backup nuevo y verificación.** Crear el dump, registrar SHA-256, validar
+   TOC y ejecutar la restauración de prueba de la sección 3.3 en una base
+   descartable. No continuar sin un backup restaurado y documentado.
+5. **Aplicar la migración.** Desde la raíz, con la configuración de la base
+   autorizada y sin seeds:
+   `npx prisma migrate deploy`.
+6. **Verificar historial y esquema.** Confirmar 16/16, 0 pendientes/fallidas,
+   25 tablas y ejecutar las secciones 5.0–5.13. Ante cualquier diferencia,
+   abortar y pasar a recuperación.
+7. **Regenerar y verificar el cliente.** Si el despliegue lo requiere, ejecutar
+   `npx prisma generate` y `npx prisma validate`; no escribe en la base.
+8. **Iniciar código compatible.** Recién después de la verificación, levantar la
+   API y la administración con el código nuevo. No iniciar el código nuevo
+   contra el esquema 15/15.
+9. **Smoke tests.** Ejecutar 5.14 y 5.15 con datos de prueba autorizados o una
+   base descartable. No crear fixtures automáticos en DEV/TEST.
+10. **Datos comerciales.** No cargar tarifas, zonas ni umbrales de envío gratis
+    como parte de la migración. Hacerlo después, como decisión comercial
+    separada y con validación manual.
+11. **Cerrar o revertir.** Registrar hora, commit, checksum, resultados y
+    conteos. Si falla, detenerse, restaurar el backup verificado en una base
+    nueva o según aprobación destructiva, y volver al código compatible con
+    15/15.
+12. **Repetir en TEST.** Si TEST se migra, hacerlo con su propio backup,
+    verificación y ventana; no asumir que DEV y TEST son equivalentes.
+
 ### Condiciones de aborto
 
-- `migrate status` no coincide con 15/7 antes de empezar.
+- `migrate status` no coincide con el preflight: 16 encontradas, 15 aplicadas y
+  la 16 pendiente antes de aplicar.
 - Checksum local de una migración aplicada no coincide con
   `_prisma_migrations`.
-- Falta el backup verificado o el TOC no contiene las tablas esperadas.
+- Falta el backup verificado o el TOC no contiene las 23 tablas pre-16 y sus
+  `TABLE DATA` relevantes.
+- El backup no fue restaurado en una base descartable conforme a la sección
+  3.3, o la limpieza/registro no están documentados.
 - Hay conexiones activas o la aplicación no se pudo detener.
 - Alguna variante tiene stock negativo.
 - El destino de `DATABASE_URL` no es la base autorizada.
 - Aparece una fila fallida en `_prisma_migrations`, un error de lock, una
   constraint que no valida o un conteo distinto al esperado.
+- La verificación post-migración no da 16/16, 25/25, cero filas fallidas y el
+  esquema/checks descritos en la sección 5.
 - El estado de Git de la migración nueva no está aprobado/registrado.
+- Se intenta iniciar el código nuevo antes de completar la migración y la
+  verificación, o se mezclan seeds/tarifas con la ventana.
+- Falla un smoke test crítico de API, administración, retiro o delivery.
 
 ## 5. Verificación posterior de solo lectura
 
@@ -527,7 +716,9 @@ Ejecutar después de una aplicación autorizada. Todas las consultas son
 
 ### 5.0 Inventario global de tablas
 
-Se esperan **23 tablas públicas**: las 14 existentes más las 9 nuevas.
+Se esperan **25 tablas públicas**: las 24 tablas de dominio de
+`prisma/schema.prisma` más `_prisma_migrations`. Antes de la migración 16 hay 23;
+las dos nuevas previstas son `shipping_zones` y `shipping_zone_methods`.
 
 ```sql
 WITH expected(name) AS (
@@ -536,8 +727,9 @@ WITH expected(name) AS (
     ('carts'), ('categories'), ('checkout_sessions'), ('inventory_movements'),
     ('memberships'), ('order_events'), ('order_items'), ('orders'),
     ('product_categories'), ('product_images'), ('product_imports'),
-    ('product_variants'), ('products'), ('sessions'), ('stock_reservations'),
-    ('store_shipping_configs'), ('stores'), ('tenants'), ('users')
+    ('product_variants'), ('products'), ('sessions'), ('shipping_zone_methods'),
+    ('shipping_zones'), ('stock_reservations'), ('store_shipping_configs'),
+    ('stores'), ('tenants'), ('users')
 )
 SELECT count(*) AS expected,
        count(*) FILTER (WHERE to_regclass('public.' || name) IS NOT NULL) AS present,
@@ -546,33 +738,67 @@ SELECT count(*) AS expected,
 FROM expected;
 ```
 
-Esperado: `23 | 23 | {}`. Si `missing` no está vacío, no continuar.
+Esperado después de la migración 16: `25 | 25 | {}`. Antes de aplicarla debe
+devolver `25 | 23 | {shipping_zone_methods,shipping_zones}`. Si `missing`
+contiene algo más, no continuar.
 
 ### 5.1 Objetos esperados
 
 ```sql
 SELECT x AS object, to_regclass('public.' || x) AS regclass
 FROM unnest(ARRAY[
-  'carts','cart_items','checkout_sessions','orders','order_items',
-  'order_events','stock_reservations','store_shipping_configs','abandon_tokens'
+  '_prisma_migrations','abandon_tokens','audit_log','cart_items','carts',
+  'categories','checkout_sessions','inventory_movements','memberships',
+  'order_events','order_items','orders','product_categories','product_images',
+  'product_imports','product_variants','products','sessions',
+  'shipping_zone_methods','shipping_zones','stock_reservations',
+  'store_shipping_configs','stores','tenants','users'
 ]) AS x
 ORDER BY x;
 ```
 
-Todas las filas deben tener `regclass` no nulo.
+Las 25 filas deben tener `regclass` no nulo después de migrar. Las dos tablas
+nuevas de la migración 16 son `shipping_zone_methods` y `shipping_zones`.
 
-### 5.2 Columnas de revisión de envío
+### 5.2 Columnas de configuración, revisión y fulfillment
 
 ```sql
-SELECT column_name, data_type, numeric_precision, numeric_scale, is_nullable
+SELECT table_name, column_name, data_type, udt_name, numeric_precision,
+       numeric_scale, is_nullable, column_default
 FROM information_schema.columns
 WHERE table_schema = 'public'
-  AND table_name = 'checkout_sessions'
-  AND column_name IN ('reviewSubtotal','reviewShippingTotal','reviewShippingMethod')
+  AND (
+    (table_name = 'store_shipping_configs'
+      AND column_name IN (
+        'pickupAddress','pickupHours','freeShippingEnabled',
+        'freeShippingThreshold'
+      ))
+    OR (table_name = 'checkout_sessions'
+      AND column_name IN (
+        'reviewSubtotal','reviewShippingTotal','reviewShippingMethod',
+        'fulfillmentType'
+      ))
+    OR (table_name = 'orders' AND column_name = 'fulfillmentType')
+  )
+ORDER BY table_name, column_name;
+
+SELECT table_name, column_name
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name = 'store_shipping_configs'
+  AND column_name IN (
+    'pickupTotal','localDeliveryTotal','standardShippingTotal'
+  )
 ORDER BY column_name;
 ```
 
-Esperado: los dos importes `numeric(12,2)` nullable; el método `text` nullable.
+Esperado en `store_shipping_configs`: `pickupAddress` y `pickupHours` `text`
+nullable; `freeShippingEnabled` `boolean` no nulo; `freeShippingThreshold`
+`numeric(12,2)` nullable. En `checkout_sessions` y `orders`, `fulfillmentType`
+debe ser el enum `FulfillmentType`, nullable. Los dos importes de revisión deben
+ser `numeric(12,2)` nullable y `reviewShippingMethod` `text` nullable. La segunda
+consulta debe devolver **0 filas**: las columnas planas anteriores fueron
+eliminadas por la migración 16.
 
 ### 5.3 Enums
 
@@ -583,13 +809,15 @@ JOIN pg_enum e ON e.enumtypid = t.oid
 JOIN pg_namespace n ON n.oid = t.typnamespace
 WHERE n.nspname = 'public'
   AND t.typname IN ('CartStatus','CheckoutStatus','CheckoutStep','OrderStatus',
-                    'PaymentStatus','ReservationStatus','MovementType')
+                    'PaymentStatus','ReservationStatus','MovementType',
+                    'FulfillmentType')
 GROUP BY t.typname
 ORDER BY t.typname;
 ```
 
-Esperado: los enums nuevos con sus valores y `MovementType` incluyendo
-`RESERVE` y `RELEASE` una sola vez.
+Esperado: los enums existentes con sus valores, `MovementType` incluyendo
+`RESERVE` y `RELEASE` una sola vez, y `FulfillmentType` con exactamente
+`PICKUP` y `DELIVERY`.
 
 ### 5.4 FKs
 
@@ -601,13 +829,16 @@ WHERE connamespace = 'public'::regnamespace
   AND contype = 'f'
   AND conrelid::regclass::text IN (
     'carts','cart_items','checkout_sessions','orders','order_items',
-    'order_events','stock_reservations','store_shipping_configs','abandon_tokens'
+    'order_events','shipping_zone_methods','shipping_zones',
+    'stock_reservations','store_shipping_configs','abandon_tokens'
   )
 ORDER BY source_table, conname;
 ```
 
-Revisar `CASCADE`/`RESTRICT` según cada relación. No deben faltar FKs ni existir
-duplicados.
+Revisar `CASCADE`/`RESTRICT` según cada relación. En particular,
+`shipping_zones.storeId` referencia `stores` y `shipping_zone_methods.zoneId`
+referencia `shipping_zones`; ambas deben estar presentes. No deben faltar FKs ni
+existir duplicados.
 
 ### 5.5 Índices
 
@@ -617,7 +848,8 @@ FROM pg_indexes
 WHERE schemaname = 'public'
   AND tablename IN (
     'carts','cart_items','checkout_sessions','orders','order_items',
-    'order_events','stock_reservations','store_shipping_configs','abandon_tokens'
+    'order_events','shipping_zone_methods','shipping_zones',
+    'stock_reservations','store_shipping_configs','abandon_tokens'
   )
 ORDER BY tablename, indexname;
 ```
@@ -629,6 +861,10 @@ Comprobar especialmente:
 - `store_shipping_configs_storeId_key` único;
 - `abandon_tokens_tokenHash_key` único;
 - `stock_reservations_orderId_variantId_key` único;
+- `shipping_zones_scope_key` único por
+  `(storeId, provinceCode, cityKey, postalCodePrefix)`;
+- `shipping_zones_tenant_store_idx` y `shipping_zones_store_active_idx`;
+- `shipping_zone_methods_zoneId_method_key` único por `(zoneId, method)`;
 - ausencia del viejo `carts_storeId_ownerKey_status_key`.
 
 ### 5.6 Checks
@@ -642,10 +878,24 @@ WHERE connamespace = 'public'::regnamespace
   AND conname IN (
     'product_variants_stock_non_negative',
     'stock_reservations_quantity_positive',
-    'store_shipping_configs_totals_non_negative'
+    'store_shipping_configs_free_shipping_check',
+    'shipping_zones_province_check',
+    'shipping_zones_postal_prefix_check',
+    'shipping_zone_methods_method_check',
+    'shipping_zone_methods_price_check',
+    'shipping_zone_methods_active_price_check'
   )
 ORDER BY conname;
+
+SELECT count(*) AS obsolete_checks
+FROM pg_constraint
+WHERE connamespace = 'public'::regnamespace
+  AND conname = 'store_shipping_configs_totals_non_negative';
 ```
+
+Esperado: las ocho constraints presentes y `obsolete_checks = 0`. La constraint
+`store_shipping_configs_totals_non_negative` fue eliminada por la migración 16
+junto con las columnas planas; no debe seguir existiendo.
 
 ### 5.7 Stock
 
@@ -669,8 +919,10 @@ SELECT count(*) AS total,
 FROM _prisma_migrations;
 ```
 
-Esperado: `15 | 15 | 0 | 0`. Además, `npx prisma migrate status` debe informar
-15 migraciones aplicadas y **0 pendientes**. Si hay filas fallidas:
+Esperado después de la migración 16: `16 | 16 | 0 | 0`. Además,
+`npx prisma migrate status` debe informar 16 migraciones aplicadas y
+**0 pendientes**. Antes de aplicarla, el valor esperado es `15 | 15 | 0 | 0` y
+la 16 debe figurar como pendiente. Si hay filas fallidas:
 
 ```sql
 SELECT migration_name, started_at, finished_at, rolled_back_at,
@@ -686,7 +938,8 @@ No borrar ni editar esas filas.
 ```sql
 SELECT s.id, s.slug,
        (c.id IS NOT NULL) AS has_config,
-       c."pickupTotal", c."localDeliveryTotal", c."standardShippingTotal"
+       c."pickupAddress", c."pickupHours",
+       c."freeShippingEnabled", c."freeShippingThreshold"
 FROM stores s
 LEFT JOIN store_shipping_configs c ON c."storeId" = s.id
 ORDER BY s.slug;
@@ -696,15 +949,24 @@ FROM store_shipping_configs c
 LEFT JOIN stores s ON s.id = c."storeId"
 WHERE s.id IS NULL;
 
-SELECT count(*) AS config_rows
-FROM store_shipping_configs;
+SELECT count(*) AS config_rows FROM store_shipping_configs;
+SELECT count(*) AS zones FROM shipping_zones;
+SELECT count(*) AS zone_methods FROM shipping_zone_methods;
+
+SELECT count(*) AS orphan_zones
+FROM shipping_zones z
+LEFT JOIN stores s ON s.id = z."storeId"
+WHERE s.id IS NULL;
 ```
 
-Con el estado actual, la tienda existente aparecerá con `has_config = false` y
-`config_rows = 0`; no crear filas durante la verificación. En desarrollo/pruebas
-la aplicación usa defaults provisionales; en producción no hay checkout hasta
-configurar una fila. No interpretar `0/5000/10000` como tarifas comerciales
-confirmadas.
+Inmediatamente después de migrar, con los datos actuales, la tienda existente
+aparecerá con `has_config = false`, `config_rows = 0`, `zones = 0` y
+`zone_methods = 0`; no crear filas durante la verificación. No interpretar
+valores provisionales como tarifas comerciales, no inventar tarifas y no crear
+fixtures en DEV/TEST. El retiro puede operar sin configuración; la entrega
+requiere zonas y métodos activos con precio. La tarifa local, la tarifa estándar
+y la base de cálculo siguen siendo una decisión comercial pendiente; el envío
+gratis está deshabilitado por D39 y no se configura.
 
 ### 5.10 Baselines de checkout
 
@@ -720,7 +982,7 @@ WHERE "currentStep" = 'REVIEW';
 ```
 
 Inmediatamente después de migrar, con la base actual, ambas cifras deben ser 0
-porque la tabla se crea vacía. Si otra base tuviera sesiones previas, las
+porque `checkout_sessions` está vacía. Si otra base tuviera sesiones previas, las
 incompletas deben volver a REVIEW.
 
 ### 5.11 Tenant y tablas nuevas
@@ -736,11 +998,17 @@ SELECT
   (SELECT count(*) FROM orders) AS orders,
   (SELECT count(*) FROM stock_reservations) AS reservations,
   (SELECT count(*) FROM store_shipping_configs) AS shipping_configs,
+  (SELECT count(*) FROM shipping_zones) AS shipping_zones,
+  (SELECT count(*) FROM shipping_zone_methods) AS shipping_zone_methods,
   (SELECT count(*) FROM abandon_tokens) AS abandon_tokens;
 ```
 
-Inmediatamente tras migrar, las tablas nuevas deben estar vacías. No usar estos
-conteos como validación si ya se permitió tráfico.
+Inmediatamente tras migrar, `store_shipping_configs`, `shipping_zones` y
+`shipping_zone_methods` deben estar vacías porque la migración no hace backfill.
+Con los datos actuales, DEV puede conservar su carrito existente y debe seguir
+con 0 checkouts, pedidos, reservas y abandon tokens; TEST debe seguir con 0 en
+todas esas tablas. No esperar que `carts` esté en 0 ni usar estos conteos como
+validación si ya se permitió tráfico.
 
 ### 5.12 Tienda y catálogo preservados
 
@@ -764,40 +1032,108 @@ WHERE datname IN ('ecommerce_saas_dev', 'ecommerce_saas_test')
 ORDER BY datname;
 ```
 
-Deben existir ambas bases. Esta consulta es de solo lectura y no se debe
-conectar a `ecommerce_saas_test`, migrarla, limpiarla ni ejecutar la suite de
-integración durante la ventana sin autorización y sin verificar su destino. La
-existencia de la base no demuestra que su esquema esté actualizado.
+Ambas bases existen. Al cierre de esta preparación (2026-10-22) DEV y TEST
+siguen con **15/15 migraciones, 0 pendientes y 23 tablas**. El schema versionado
+tiene 16 migraciones y 25 tablas; la 16
+(`20261021130000_shipping_zones`) está pendiente en DEV/TEST, se validó solo en
+una base temporal aislada y sigue **sin commit**. No afirmar que DEV/TEST ya
+tienen el esquema nuevo: después de una ventana autorizada deben quedar en 16/16
+y 25 tablas, y TEST debe verificarse por separado. TEST está vacío salvo un
+usuario; no crear fixtures ni datos comerciales en bases compartidas. Esta
+consulta es de solo lectura; no limpiar ni ejecutar pruebas destructivas. La
+suite API reportó 204/204 en la base aislada; no se re-ejecutó contra DEV/TEST.
 
-## 6. Bloqueantes y decisiones pendientes
+> **2026-11-25 (segunda ventana):** el TEST aislado de
+> `docker-compose.test.yml` (puerto 5433) fue respaldado en
+> `ecommerce_saas_test_pre16_20261125_134857.dump` (71.856 bytes, SHA-256
+> `1875766779379ED510AC9D851690632F20049395F14B847DC1E262447EAE8BD6`),
+> restaurado en una base descartable y migrado con `prisma migrate deploy`
+> (código 0). El preflight post-16 pasó 13/13 (16/16, 25 tablas) y las suites
+> `shipping-admin.test.ts` + `tenants.test.ts` pasaron 22/22. La TEST compartida
+> de 5432 y DEV no se modificaron y siguen en 15/15. La migración 16 está en el
+> índice Git **sin commit**. Ver `docs/TEST_ENV_MIGRATION_16.md`.
 
-1. **Migración nueva sin seguimiento en Git.** No aplicar hasta decidir cómo se
-   versiona/registra.
-2. **Código actual sin commit y dependiente del esquema nuevo.** Iniciar la API
-   antes de migrar puede fallar por tablas/columnas ausentes. El orden de
-   despliegue debe ser migración primero y luego código, dentro de una ventana
-   controlada.
-3. **Backup verificado.** El respaldo del 2026-10-21 fue restaurado con éxito
-   en una base descartable y la base temporal fue eliminada. Al 2026-10-21 no
-   se detectaron escrituras posteriores (sección 3.2). Si la base cambia antes
-   de la ventana, el backup debe repetirse.
-4. **Restauración probada.** La prueba cubrió las 14 tablas y los conteos del
-   estado actual; no cubre un fallo ocurrido durante `migrate deploy`.
-5. **Sin `SHADOW_DATABASE_URL`.** No se puede ejecutar `migrate diff`; no crear
-   una shadow DB para este fin.
-6. **Sin filas de configuración de envío.** La migración no las crea. En
-   producción, sin configuración, el checkout responde 503. Las tarifas
-   `0/5000/10000` son provisionales de desarrollo/pruebas, no una decisión
-   comercial.
-7. **Sin endpoint/UI de configuración de envíos.** Crear la fila real requiere
-   una tarea separada y autorizada (B7.2).
-8. **`reviewShippingMethod` sin CHECK.** La integridad depende de la validación
+### 5.14 Smoke tests de API y administración (previstos)
+
+Estos controles deben ejecutarse después de migrar y de desplegar el código
+compatible. No se ejecutaron en esta preparación. Usar una base descartable
+aislada o datos de prueba expresamente autorizados; no crear fixtures
+automáticos en DEV/TEST.
+
+- **Salud y arranque:** la API responde en health y arranca con el cliente Prisma
+  generado; no hay errores de tablas/columnas faltantes.
+- **Administración:** sesión autenticada con rol autorizado; `/envios` carga la
+  configuración de la tienda y permite guardar retiro, zonas y métodos. El
+  envío gratis no se ofrece ni se configura (D39).
+- **Aislamiento de tenant:** un usuario de otro tenant no puede leer ni modificar
+  la configuración, zonas o métodos ajenos.
+- **Retiro:** con retiro habilitado, el checkout ofrece `PICKUP`, no cobra envío
+  y persiste `fulfillmentType = PICKUP`.
+- **Delivery sin zona:** sin zona/método activo, la cotización responde
+  `503 SHIPPING_UNAVAILABLE`; no se inventa una tarifa.
+- **Delivery con zona:** una zona activa con método y precio cotiza el importe
+  guardado, el checkout lo recalcula en servidor y persiste
+  `fulfillmentType = DELIVERY`.
+- **Envío gratis:** la API debe rechazar `freeShippingEnabled: true` con
+  `VALIDATION_ERROR`; no se prueban umbrales ni se espera envío 0 por subtotal.
+- **Pago:** con delivery y Mercado Pago no habilitado, la API rechaza el medio
+  con `PAYMENT_METHOD_UNAVAILABLE`; no se simula un pago.
+- **Errores:** una zona/método inactivo, precio inválido o dirección fuera de
+  cobertura devuelve un error controlado, sin fuga de detalles internos.
+
+### 5.15 Smoke tests de navegador (previstos)
+
+No hay E2E de navegador ejecutado. Antes de considerar la ventana cerrada,
+recorrer en un navegador real:
+
+1. Admin: iniciar sesión, abrir `/envios`, guardar retiro y una zona con método
+   local y estándar.
+2. Storefront: agregar un producto, iniciar checkout, elegir retiro, confirmar
+   que no se cobra envío y completar el pedido.
+3. Storefront: repetir con delivery dentro de la zona, verificar la tarifa y el
+   total; probar una dirección fuera de cobertura.
+4. Verificar el pedido en admin y que el fulfillment mostrado coincida con la
+   elección.
+5. Verificar que la administración no ofrece envío gratis y que la API rechaza
+   habilitarlo, sin probar umbrales.
+
+Registrar navegador, URL, tienda y resultado. Si no se ejecutan, dejar
+constancia explícita y mantener el estado pendiente.
+
+## 6. Bloqueantes y pendientes actuales
+
+1. **Migración de envíos pendiente y sin commit.** No aplicar
+   `20261021130000_shipping_zones` sin versionarla, crear un backup nuevo,
+   verificar su restauración y abrir una ventana autorizada. Hasta entonces
+   DEV/TEST conservan el esquema anterior (15/15) y el código nuevo no debe
+   desplegarse.
+2. **Sin zonas ni tarifas reales.** La configuración, zonas y métodos nuevos no
+   se cargaron. Una vez aplicada la migración, sin entrega configurada retiro
+   sigue disponible y la API responde `503 SHIPPING_UNAVAILABLE` para delivery;
+   no usar tarifas provisionales ni crear fixtures en bases compartidas. La
+   tarifa local, la tarifa estándar y la base de cálculo requieren una decisión
+   comercial (B7.1/B7.2); el envío gratis está deshabilitado por D39. Hasta
+   migrar, DEV/TEST conservan el esquema anterior y no admiten el código nuevo.
+3. **UI/API administrativas implementadas, sin datos comerciales.** `/envios`
+   permite configurar retiro, zonas y tarifas, pero falta la decisión y carga de
+   tarifas reales (B7.1/B7.2); el envío gratis no se configura (D39).
+4. **Suite API/E2E.** API 204/204 en base aislada; admin 24/24 y storefront
+   58/58 en esa misma ventana; el E2E de navegador sigue pendiente y los smoke
+   tests de las secciones 5.14–5.15 no se ejecutaron.
+5. **Backups actuales no restaurados.** Fueron verificados por TOC, tamaño,
+   checksum y conteos, pero no restaurados; tampoco hay copia externa ni
+   retención. No afirmar que el rollback está probado: el único restore
+   histórico es de un backup anterior a 8 migraciones, no del estado 15/15.
+   Ejecutar el procedimiento de la sección 3.3 antes de autorizar la ventana.
+6. **`reviewShippingMethod` sin CHECK.** La integridad depende de la validación
    de aplicación. Decidir si se agrega una defensa SQL en una migración futura.
-9. **Suite de integración pendiente.** `ecommerce_saas_test` no fue migrada ni
-   inspeccionada en esta tarea; no ejecutar tests de integración contra
-   desarrollo.
-10. **Cobro real pendiente.** Mercado Pago/Fase 6 no forma parte de esta
-    migración; no simular pagos.
+7. **Sin `SHADOW_DATABASE_URL`.** No se puede ejecutar `migrate diff`; no crear
+   una shadow DB para este fin.
+8. **Cobro real pendiente.** Mercado Pago/Fase 6 no forma parte de esta
+   migración; el checkout solo permite efectivo/transferencia y no simula
+   pagos.
+9. **Cambios de esquema futuros.** Requieren una migración nueva, backup y
+   ventana autorizada.
 
 ## 7. Evidencia de comandos ejecutados
 
@@ -805,23 +1141,44 @@ La preparación inicial (sesión 28) fue de solo inspección. El backup y la
 restauración se ejecutaron después, con autorización expresa. Resultados
 reales:
 
-- `npx prisma migrate status`: 15 migraciones, 7 pendientes; datasource
-  `ecommerce_saas_dev` en `localhost:5432`.
+- **Post-migración (2026-10-21):** DEV y TEST con 15/15 migraciones, 0
+  pendientes, 0 fallidas y 23 tablas públicas; `_prisma_migrations` con 15
+  filas en cada base.
+- **Backups post-migración:** DEV `86.320` bytes / SHA-256
+  `b589ab5cb9a92bd9ceab1ea62450dc251e336d33ea74aaa951d5e2ec78066002`; TEST
+  `71.316` bytes / SHA-256
+  `58afa7ead9c2bc084a6f940e44a6d738f561f1ed880251824c22fab8709c44d8`;
+  TOC 23/23 tablas y 23/23 `TABLE DATA` en ambos.
+- **Suite API:** no se re-ejecutó en la tarea de backups; el resultado previo
+  reportado es 193/193.
+- **Envíos (sesión 34):** base temporal aislada con 16/16 migraciones, API
+  204/204, admin 24/24, storefront 58/58, typecheck y build completos. El
+  contenedor temporal se detuvo; DEV/TEST no se modificaron. E2E de navegador
+  no ejecutado.
+- **Pre-migración:** `npx prisma migrate status` mostraba 15 migraciones, 8
+  aplicadas y 7 pendientes; datasource `ecommerce_saas_dev` en
+  `localhost:5432`.
 - `npx prisma -v`: Prisma 7.10.0, cliente 7.10.0, Node 20.20.0.
 - `prisma validate`: schema válido.
-- Consulta a `_prisma_migrations`: 8 aplicadas, todas finalizadas, sin rollback
-  ni logs.
-- Checksums SHA-256 de las 8 migraciones aplicadas: coinciden todas.
+- Consulta a `_prisma_migrations` (pre): 8 aplicadas, todas finalizadas, sin
+  rollback ni logs.
+- Checksums SHA-256 de las 8 migraciones aplicadas entonces: coincidían todas.
 - `docker exec ... psql`: base `ecommerce_saas_dev`, servidor `16.15`.
 - `pg_dump --version` / `pg_restore --version` / `psql --version` dentro del
   contenedor: `16.15`.
-- Consultas `information_schema`/`pg_catalog`: objetos pendientes ausentes;
-  `tenants.orderSequence` ausente; enums nuevos ausentes.
+- Consultas `information_schema`/`pg_catalog` (pre): objetos pendientes
+  ausentes; `tenants.orderSequence` ausente; enums nuevos ausentes. **Actual
+  pre-16: los 23 objetos y los enums de las migraciones 9–15 están presentes;
+  las tablas, el enum `FulfillmentType` y las columnas de la 16 siguen
+  ausentes.**
 - Conteos: 1 tenant, 1 store, 2 usuarios, 50 productos, 58 variantes, 0 stock
   negativo y 50 movimientos de inventario (`INBOUND`). Corrección 2026-10-21:
   el informe de restauración y la base actual registran 50.
 - `pg_stat_activity`: sin conexiones ajenas a la inspección en el momento.
-- `git status`: árbol sucio; migración nueva sin seguimiento.
+- `git status` (pre): árbol sucio; migración nueva sin seguimiento. **Actual:
+  HEAD `756258d`; la migración 15 está en el commit `13b39de`; la migración 16
+  sigue sin seguimiento. Quedan el cambio previo de `.gitignore`, los artefactos
+  locales y la documentación de envíos sin commit.**
 - En la sesión 28 no se ejecutaron `migrate deploy/dev/reset`, `db push`,
   seeds, backfills, backups ni SQL de escritura.
 - En la sesión 30 se creó y eliminó exclusivamente
@@ -848,13 +1205,29 @@ reales:
 - Corrección documental (sesión 31): se reemplazó “0 movimientos de
   inventario” por “50 movimientos `INBOUND`” en esta bitácora y en el runbook,
   con la fecha y el contexto de la corrección.
-- No se aplicaron migraciones ni se modificó ninguna fila de
-  `_prisma_migrations` en `ecommerce_saas_dev` o `ecommerce_saas_test`.
+- En las sesiones 28–31 no se aplicaron migraciones ni se modificó ninguna fila
+  de `_prisma_migrations`. La ventana posterior aplicó las 7 pendientes en TEST
+  (18:47:50 UTC) y DEV (19:02:31–32 UTC); no se restauraron dumps ni se
+  borraron backups.
+- **Preparación de la migración 16 (sesión 35, 2026-10-22):** inventario de
+  archivos y recuento estático de 24 modelos + `_prisma_migrations` = 25 tablas;
+  runbook corregido a 16/16, 25 tablas, objetos/checks nuevos, orden de ventana,
+  rollback por backup, smoke tests y procedimiento 3.3 de verificación de
+  backups. No se aplicó la migración, no se creó ni restauró ningún backup, no
+  se ejecutaron pruebas ni SQL de escritura y no se hizo stage/commit. DEV/TEST
+  siguen en 15/15 y 23 tablas; la 16 sigue sin seguimiento.
 
-## 8. Próximo paso único recomendado
+## 8. Próximo paso recomendado
 
-Revisar y aprobar el estado de Git del código y de
-`20261021120000_shipping_abandon_review`; después autorizar una ventana de
-mantenimiento y aplicar las siete migraciones con `npx prisma migrate deploy`,
-seguidas de la verificación de la sección 5. No configurar tarifas ni ejecutar
-seeds en la misma ventana.
+La migración 16 ya fue aplicada y verificada en el **TEST aislado de 5433**
+(16/16, preflight 13/13, suites HTTP 22/22) y está preparada en el índice Git
+sin commit. Para DEV y la TEST compartida sigue en **NO-GO**: antes de una
+ventana autorizada hay que commitear la migración y el código compatible,
+crear un backup nuevo y completar su restauración de prueba (sección 3.3), y
+definir las tarifas reales con una decisión comercial; el envío gratis sigue
+deshabilitado
+por D39. Después, ejecutar el orden
+obligatorio de la sección 4, los smoke tests de 5.14–5.15 y el E2E de navegador.
+Para un cambio de esquema futuro, crear una migración nueva, un backup nuevo y
+una ventana autorizada; no reutilizar el plan histórico ni ejecutar seeds junto
+con la migración.

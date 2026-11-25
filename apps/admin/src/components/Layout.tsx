@@ -1,16 +1,21 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.js';
 
-const LINKS = [
+const LINKS: Array<{ to: string; label: string; end?: boolean; manageOnly?: boolean }> = [
   { to: '/', label: 'Resumen', end: true },
+  { to: '/pedidos', label: 'Pedidos' },
   { to: '/productos', label: 'Productos' },
   { to: '/categorias', label: 'Categorías' },
   { to: '/inventario', label: 'Inventario' },
+  { to: '/envios', label: 'Envíos' },
   { to: '/importacion', label: 'Importación' },
+  // La auditoría expone IPs y actores: solo dueños y administradores.
+  { to: '/auditoria', label: 'Auditoría', manageOnly: true },
+  { to: '/equipo', label: 'Equipo', manageOnly: true },
 ];
 
 export function Layout() {
-  const { user, tenants, activeTenant, selectTenant, logout } = useAuth();
+  const { user, tenants, activeTenant, selectTenant, logout, canManage } = useAuth();
   const navigate = useNavigate();
 
   const handleLogout = async () => {
@@ -54,7 +59,7 @@ export function Layout() {
         </div>
         <nav aria-label="Administración" className="mx-auto max-w-6xl px-4">
           <ul className="flex flex-wrap gap-1 pb-2">
-            {LINKS.map((link) => (
+            {LINKS.filter((link) => !link.manageOnly || canManage).map((link) => (
               <li key={link.to}>
                 <NavLink
                   to={link.to}

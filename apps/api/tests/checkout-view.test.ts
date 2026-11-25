@@ -24,6 +24,7 @@ function session(overrides: Partial<CheckoutRow> = {}): CheckoutRow {
     currentStep: 'REVIEW',
     contactJson: null,
     addressJson: null,
+    fulfillmentType: null,
     shippingMethod: 'local_delivery',
     paymentMethod: 'cash',
     reviewSubtotal: { toString: () => '89000.00' },

@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type {
   MembershipCreateInput,
+  MembershipRoleUpdateInput,
   StoreCreateInput,
   StoreUpdateInput,
   TenantCreateInput,
@@ -128,4 +129,115 @@ export async function addMember(
     }
     throw err;
   }
+}
+
+function serializeMembership(membership: {
+  id: string;
+  role: string;
+  user: { id: string; email: string; name: string | null };
+}) {
+  return {
+    id: membership.id,
+    role: membership.role,
+    user: membership.user,
+  };
+}
+
+export async function listMembers(tenants: TenantsRepository, tenantId: string) {
+  const memberships = await tenants.listMemberships(tenantId);
+  return memberships.map(serializeMembership);
+}
+
+function protectedOwner(): never {
+  throw new AppError(
+    422,
+    'MEMBERSHIP_OWNER_PROTECTED',
+    'La propiedad del comercio no se modifica desde la gestión de equipo',
+  );
+}
+
+function selfChange(): never {
+  throw new AppError(
+    422,
+    'MEMBERSHIP_SELF_CHANGE',
+    'No podés cambiar tu propia membresía desde el equipo',
+  );
+}
+
+// Cambio de rol de un miembro. Solo se admiten ADMIN/STAFF (validado en el
+// borde) y nunca se toca la membresía OWNER: la transferencia de propiedad
+// requiere un flujo explícito que todavía no está definido.
+export async function changeMemberRole(
+  tenants: TenantsRepository,
+  identity: IdentityRepository,
+  tenantId: string,
+  actorUserId: string,
+  membershipId: string,
+  input: MembershipRoleUpdateInput,
+  ctx: RequestContext,
+) {
+  const target = await tenants.findMembership(tenantId, membershipId);
+  if (!target) {
+    throw new AppError(404, 'NOT_FOUND', 'Recurso no encontrado');
+  }
+  if (target.role === 'OWNER') {
+    protectedOwner();
+  }
+  if (target.userId === actorUserId) {
+    selfChange();
+  }
+  const changed = await tenants.updateMembershipRole(tenantId, membershipId, input.role);
+  if (changed !== 1) {
+    throw new AppError(409, 'MEMBERSHIP_CONFLICT', 'La membresía cambió; volvé a intentar');
+  }
+  const membership = await tenants.findMembershipWithUser(tenantId, membershipId);
+  if (!membership) {
+    throw new AppError(404, 'NOT_FOUND', 'Recurso no encontrado');
+  }
+  await safeAudit(identity, {
+    action: 'membership.role_changed',
+    actorUserId,
+    tenantId,
+    entity: 'Membership',
+    entityId: membershipId,
+    metadata: { previousRole: target.role, role: input.role },
+    ipAddress: ctx.ip,
+  });
+  return serializeMembership(membership);
+}
+
+// Baja de un miembro. El OWNER no se elimina por este flujo para no dejar el
+// comercio sin propietario. La fila se borra con alcance por tenant.
+export async function removeMember(
+  tenants: TenantsRepository,
+  identity: IdentityRepository,
+  tenantId: string,
+  actorUserId: string,
+  membershipId: string,
+  ctx: RequestContext,
+) {
+  const target = await tenants.findMembership(tenantId, membershipId);
+  if (!target) {
+    throw new AppError(404, 'NOT_FOUND', 'Recurso no encontrado');
+  }
+  if (target.role === 'OWNER') {
+    protectedOwner();
+  }
+  if (target.userId === actorUserId) {
+    selfChange();
+  }
+  const deleted = await tenants.deleteMembership(tenantId, membershipId);
+  if (deleted !== 1) {
+    throw new AppError(409, 'MEMBERSHIP_CONFLICT', 'La membresía cambió; volvé a intentar');
+  }
+  await safeAudit(identity, {
+    action: 'membership.revoked',
+    actorUserId,
+    tenantId,
+    entity: 'Membership',
+    entityId: membershipId,
+    metadata: { role: target.role, userId: target.userId },
+    ipAddress: ctx.ip,
+  });
+  return { ok: true as const };
 }

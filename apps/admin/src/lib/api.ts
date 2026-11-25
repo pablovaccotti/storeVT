@@ -30,6 +30,19 @@ interface RequestOptions {
   csrf?: boolean;
 }
 
+async function toApiError(res: Response): Promise<ApiError> {
+  const data: unknown = await res.json().catch(() => null);
+  const error =
+    typeof data === 'object' && data !== null && 'error' in data
+      ? (data as { error?: { code?: unknown; message?: unknown } }).error
+      : undefined;
+  return new ApiError(
+    res.status,
+    typeof error?.code === 'string' ? error.code : 'REQUEST_FAILED',
+    typeof error?.message === 'string' ? error.message : `Error ${res.status}`,
+  );
+}
+
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = {};
   let body: BodyInit | undefined;
@@ -59,18 +72,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   if (res.status === 204) {
     return undefined as T;
   }
-  const data: unknown = await res.json().catch(() => null);
   if (!res.ok) {
-    const error =
-      typeof data === 'object' && data !== null && 'error' in data
-        ? (data as { error?: { code?: unknown; message?: unknown } }).error
-        : undefined;
-    throw new ApiError(
-      res.status,
-      typeof error?.code === 'string' ? error.code : 'REQUEST_FAILED',
-      typeof error?.message === 'string' ? error.message : `Error ${res.status}`,
-    );
+    throw await toApiError(res);
   }
+  const data: unknown = await res.json().catch(() => null);
   if (typeof data === 'object' && data !== null && 'data' in data) {
     return (data as { data: T }).data;
   }
@@ -85,8 +90,44 @@ export const apiPost = <T>(path: string, body?: unknown, csrf = true): Promise<T
 export const apiPatch = <T>(path: string, body?: unknown): Promise<T> =>
   request<T>(path, { method: 'PATCH', body, csrf: true });
 
+export const apiPut = <T>(path: string, body?: unknown): Promise<T> =>
+  request<T>(path, { method: 'PUT', body, csrf: true });
+
 export const apiDelete = <T>(path: string): Promise<T> =>
   request<T>(path, { method: 'DELETE', csrf: true });
 
 export const apiUpload = <T>(path: string, form: FormData): Promise<T> =>
   request<T>(path, { method: 'POST', form, csrf: true });
+
+export interface DownloadResult {
+  blob: Blob;
+  filename: string | null;
+  truncated: boolean;
+  rows: number | null;
+}
+
+// Descarga binaria (exportaciones). Conserva el manejo de errores JSON de la
+// API y lee solo metadatos no sensibles de las cabeceras.
+export async function apiDownload(path: string): Promise<DownloadResult> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${API_PREFIX}${path}`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError(0, 'NETWORK_ERROR', 'Sin conexión con el servidor');
+  }
+  if (!res.ok) {
+    throw await toApiError(res);
+  }
+  const disposition = res.headers.get('content-disposition') ?? '';
+  const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? null;
+  const rowsHeader = res.headers.get('x-export-rows');
+  return {
+    blob: await res.blob(),
+    filename,
+    truncated: res.headers.get('x-export-truncated') === 'true',
+    rows: rowsHeader && /^\d+$/.test(rowsHeader) ? Number(rowsHeader) : null,
+  };
+}

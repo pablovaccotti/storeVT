@@ -1,4 +1,10 @@
-import type { CheckoutStatus, CheckoutStep, Prisma, PrismaClient } from '@prisma/client';
+import type {
+  CheckoutStatus,
+  CheckoutStep,
+  FulfillmentType,
+  Prisma,
+  PrismaClient,
+} from '@prisma/client';
 
 // Acceso a datos de CheckoutSession (B5.1). El alcance por tienda/carrito/
 // dueño lo impone el servicio; aquí solo operaciones por claves exactas.
@@ -12,6 +18,7 @@ export type CheckoutRow = {
   tokenHash: string;
   status: CheckoutStatus;
   currentStep: CheckoutStep;
+  fulfillmentType: FulfillmentType | null;
   contactJson: unknown;
   addressJson: unknown;
   shippingMethod: string | null;
@@ -48,6 +55,7 @@ const checkoutSelect = {
   tokenHash: true,
   status: true,
   currentStep: true,
+  fulfillmentType: true,
   contactJson: true,
   addressJson: true,
   shippingMethod: true,
@@ -71,6 +79,9 @@ export function createCheckoutRepository(db: PrismaClient) {
         select: checkoutSelect,
       });
     },
+    findById(id: string): Promise<CheckoutRow | null> {
+      return db.checkoutSession.findUnique({ where: { id }, select: checkoutSelect });
+    },
     findByTokenHash(tokenHash: string): Promise<CheckoutRow | null> {
       return db.checkoutSession.findUnique({ where: { tokenHash }, select: checkoutSelect });
     },
@@ -93,8 +104,21 @@ export function createCheckoutRepository(db: PrismaClient) {
         select: checkoutSelect,
       });
     },
-    setStatus(id: string, status: CheckoutStatus): Promise<CheckoutRow> {
-      return db.checkoutSession.update({ where: { id }, data: { status }, select: checkoutSelect });
+    transitionStatus(
+      id: string,
+      from: CheckoutStatus,
+      to: CheckoutStatus,
+    ): Promise<CheckoutRow | null> {
+      return db.$transaction(async (tx) => {
+        const changed = await tx.checkoutSession.updateMany({
+          where: { id, status: from },
+          data: { status: to },
+        });
+        if (changed.count === 0) {
+          return null;
+        }
+        return tx.checkoutSession.findUnique({ where: { id }, select: checkoutSelect });
+      });
     },
     setReview(id: string, input: CheckoutReviewInput): Promise<CheckoutRow> {
       return db.checkoutSession.update({

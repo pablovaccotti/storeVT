@@ -16,27 +16,80 @@ const STEP_LABELS: Record<string, string> = {
   REVIEW: 'Resumen',
 };
 
-const SHIPPING_OPTIONS = [
-  { value: 'pickup', label: 'Retiro en local' },
-  { value: 'local_delivery', label: 'Entrega local' },
-  { value: 'standard_shipping', label: 'Envío estándar' },
-];
+const SHIPPING_LABELS: Record<string, string> = {
+  pickup: 'Retiro en local',
+  local_delivery: 'Entrega local',
+  standard_shipping: 'Envío estándar',
+};
 
 const PAYMENT_OPTIONS = [
-  { value: 'mercadopago', label: 'Mercado Pago (próximamente)' },
   { value: 'cash', label: 'Efectivo al retirar' },
   { value: 'transfer', label: 'Transferencia' },
 ];
 
 function shippingLabel(method: string | null): string {
-  return SHIPPING_OPTIONS.find((option) => option.value === method)?.label ?? 'Sin método';
+  return (method && SHIPPING_LABELS[method]) ?? 'Sin método';
 }
 
-function blocksShippingConfirmation(err: unknown): boolean {
-  return (
-    err instanceof ApiError &&
-    (err.code === 'SHIPPING_CHANGED' || err.code === 'SHIPPING_UNAVAILABLE')
-  );
+function savedAddressOf(session: CheckoutView['session']): Record<string, string> {
+  return typeof session.address === 'object' && session.address !== null
+    ? (session.address as Record<string, string>)
+    : {};
+}
+
+type ShippingRecoveryAction = 'review' | 'address' | 'shipping';
+
+interface ShippingIssue {
+  action: ShippingRecoveryAction;
+  actionLabel: string;
+  message: string;
+}
+
+const SHIPPING_ISSUES: Record<string, ShippingIssue> = {
+  SHIPPING_CHANGED: {
+    action: 'review',
+    actionLabel: 'Verificar resumen',
+    message: 'La tarifa o el método de envío cambió: verificá el resumen antes de confirmar.',
+  },
+  SHIPPING_UNAVAILABLE: {
+    action: 'address',
+    actionLabel: 'Revisar entrega',
+    message:
+      'No hay una tarifa de envío confirmada para esta tienda: revisá la entrega o elegí retiro en local.',
+  },
+  SHIPPING_METHOD_INVALID: {
+    action: 'shipping',
+    actionLabel: 'Elegir otro método',
+    message: 'El método de envío no es válido: elegí uno disponible.',
+  },
+  SHIPPING_ADDRESS_REQUIRED: {
+    action: 'address',
+    actionLabel: 'Completar dirección',
+    message: 'Completá la dirección de entrega para cotizar el envío.',
+  },
+  SHIPPING_NOT_COVERED: {
+    action: 'address',
+    actionLabel: 'Cambiar dirección o retirar',
+    message:
+      'La dirección no está dentro de una zona de entrega habilitada. Podés cambiarla o elegir retiro en local.',
+  },
+};
+
+function shippingIssueOf(err: unknown): ShippingIssue | null {
+  if (!(err instanceof ApiError)) {
+    return null;
+  }
+  return SHIPPING_ISSUES[err.code] ?? null;
+}
+
+function shippingIssueHint(action: ShippingRecoveryAction): string {
+  if (action === 'address') {
+    return 'Corregí la entrega para poder confirmar la compra.';
+  }
+  if (action === 'shipping') {
+    return 'Elegí un método de envío disponible para poder confirmar la compra.';
+  }
+  return 'La tarifa de envío cambió. Verificá el resumen nuevamente para poder confirmar.';
 }
 
 function errorMessage(err: unknown): string {
@@ -58,14 +111,12 @@ function errorMessage(err: unknown): string {
   if (err instanceof ApiError && err.code === 'CHECKOUT_EXPIRED') {
     return 'La compra expiró: volvé a empezarla.';
   }
-  if (err instanceof ApiError && err.code === 'SHIPPING_CHANGED') {
-    return 'La tarifa o el método de envío cambió: verificá el resumen antes de confirmar.';
+  const shippingIssue = shippingIssueOf(err);
+  if (shippingIssue) {
+    return shippingIssue.message;
   }
-  if (err instanceof ApiError && err.code === 'SHIPPING_UNAVAILABLE') {
-    return 'No hay una tarifa de envío confirmada para esta tienda: no se puede confirmar la compra.';
-  }
-  if (err instanceof ApiError && err.code === 'SHIPPING_METHOD_INVALID') {
-    return 'El método de envío no es válido: elegí uno disponible.';
+  if (err instanceof ApiError && err.code === 'PAYMENT_METHOD_UNAVAILABLE') {
+    return 'Mercado Pago no está disponible: elegí efectivo o transferencia.';
   }
   if (err instanceof ApiError && err.code === 'ORDER_NOT_CANCELLABLE') {
     return 'Este pedido ya no se puede cancelar.';
@@ -79,7 +130,7 @@ export function CheckoutPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [shippingNeedsReview, setShippingNeedsReview] = useState(false);
+  const [shippingIssue, setShippingIssue] = useState<ShippingIssue | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
 
@@ -130,6 +181,28 @@ export function CheckoutPage() {
     });
   }, [view]);
 
+  // La selección de envío debe existir en la cotización vigente: si cambió la
+  // zona o el fulfillment, se elige el primer método disponible del servidor.
+  useEffect(() => {
+    if (!view) {
+      return;
+    }
+    const methods = view.shipping?.methods.map((method) => method.method) ?? [];
+    setForm((previous) => {
+      const next = { ...previous };
+      let changed = false;
+      if (!next['fulfillment'] && view.session.fulfillment) {
+        next['fulfillment'] = view.session.fulfillment;
+        changed = true;
+      }
+      if (methods.length > 0 && !methods.some((method) => method === next['shipping'])) {
+        next['shipping'] = methods[0] as string;
+        changed = true;
+      }
+      return changed ? next : previous;
+    });
+  }, [view]);
+
   const setField = (name: string, value: string) =>
     setForm((previous) => ({ ...previous, [name]: value }));
 
@@ -140,15 +213,14 @@ export function CheckoutPage() {
       const updated = await advanceCheckout(STORE_SLUG, step, data);
       setView(updated);
       setError(null);
-      if (step === 'REVIEW') {
-        setShippingNeedsReview(false);
-      }
+      setShippingIssue(null);
     } catch (err) {
       setError(errorMessage(err));
-      // Solo un REVIEW exitoso renueva el baseline; un fallo no debe
+      // Solo un avance exitoso renueva el baseline; un fallo no debe
       // desbloquear la confirmación si el envío seguía pendiente.
-      if (step === 'REVIEW' && blocksShippingConfirmation(err)) {
-        setShippingNeedsReview(true);
+      const issue = shippingIssueOf(err);
+      if (issue) {
+        setShippingIssue(issue);
       }
       // Relee la sesión para reflejar el estado canónico del servidor.
       try {
@@ -165,7 +237,7 @@ export function CheckoutPage() {
   // (reintento seguro ante timeout: devuelve el pedido existente). No se
   // crea otra sesión ni se limpia el carrito antes de la confirmación.
   const confirmOrder = async () => {
-    if (confirming || shippingNeedsReview || view?.session.review.total == null) {
+    if (confirming || shippingIssue || view?.session.review.total == null) {
       return;
     }
     setConfirming(true);
@@ -175,8 +247,9 @@ export function CheckoutPage() {
       navigate(`/pedido/${created.order.number}`);
     } catch (err) {
       setError(errorMessage(err));
-      if (blocksShippingConfirmation(err)) {
-        setShippingNeedsReview(true);
+      const issue = shippingIssueOf(err);
+      if (issue) {
+        setShippingIssue(issue);
       }
       try {
         setView(await getCheckout(STORE_SLUG));
@@ -210,9 +283,52 @@ export function CheckoutPage() {
     );
   }
 
-  const { session, cart } = view;
+  const { session, cart, shipping } = view;
   const stepIndex = STEPS.indexOf(session.currentStep as (typeof STEPS)[number]);
   const invalidItems = cart.items.filter((item) => !item.ok);
+
+  // Salida de SHIPPING: el servidor valida el destino y conserva la dirección
+  // ya guardada; el cliente nunca puede saltarse pasos.
+  const returnToAddress = (fulfillment?: 'pickup' | 'delivery') => {
+    const next = fulfillment ?? (session.fulfillment === 'pickup' ? 'pickup' : 'delivery');
+    if (next === 'pickup') {
+      setForm((previous) => ({ ...previous, fulfillment: 'pickup' }));
+      void submitStep('ADDRESS', { fulfillment: 'pickup' });
+      return;
+    }
+    const saved = savedAddressOf(session);
+    setForm((previous) => ({ ...previous, fulfillment: 'delivery' }));
+    void submitStep('ADDRESS', {
+      fulfillment: 'delivery',
+      street: form['street'] || saved['street'] || '',
+      number: form['number'] || saved['number'] || '',
+      floor: form['floor'] || saved['floor'] || null,
+      city: form['city'] || saved['city'] || '',
+      province: form['province'] || saved['province'] || '',
+      postalCode: form['postalCode'] || saved['postalCode'] || '',
+      notes: form['notes'] || saved['notes'] || null,
+    });
+  };
+
+  const recoverShipping = () => {
+    if (!shippingIssue) {
+      return;
+    }
+    if (shippingIssue.action === 'review') {
+      void submitStep('REVIEW', {});
+      return;
+    }
+    if (shippingIssue.action === 'address') {
+      returnToAddress();
+      return;
+    }
+    const method = form['shipping'] || shipping?.methods[0]?.method;
+    if (!method) {
+      returnToAddress();
+      return;
+    }
+    void submitStep('SHIPPING', { method });
+  };
 
   return (
     <div className="space-y-5">
@@ -296,6 +412,10 @@ export function CheckoutPage() {
               </dd>
             </div>
             <div className="flex justify-between gap-3">
+              <dt className="text-slate-300">Entrega</dt>
+              <dd>{session.fulfillment === 'pickup' ? 'Retiro en local' : 'Envío a domicilio'}</dd>
+            </div>
+            <div className="flex justify-between gap-3">
               <dt className="text-slate-300">
                 Envío ({shippingLabel(session.review.shippingMethod)})
               </dt>
@@ -362,49 +482,83 @@ export function CheckoutPage() {
 
       {session.currentStep === 'ADDRESS' && (
         <form
-          aria-label="Dirección de entrega"
+          aria-label="Entrega"
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            void submitStep('ADDRESS', {
-              street: form['street'] ?? '',
-              number: form['number'] ?? '',
-              city: form['city'] ?? '',
-              province: form['province'] ?? '',
-              postalCode: form['postalCode'] ?? '',
-            });
+            const fulfillment = form['fulfillment'] ?? 'delivery';
+            void submitStep(
+              'ADDRESS',
+              fulfillment === 'pickup'
+                ? { fulfillment: 'pickup' }
+                : {
+                    fulfillment: 'delivery',
+                    street: form['street'] ?? '',
+                    number: form['number'] ?? '',
+                    city: form['city'] ?? '',
+                    province: form['province'] ?? '',
+                    postalCode: form['postalCode'] ?? '',
+                  },
+            );
           }}
         >
-          <TextInput
-            aria-label="Calle"
-            placeholder="Calle"
-            value={form['street'] ?? ''}
-            onChange={(event) => setField('street', event.target.value)}
-          />
-          <TextInput
-            aria-label="Altura"
-            placeholder="Altura"
-            value={form['number'] ?? ''}
-            onChange={(event) => setField('number', event.target.value)}
-          />
-          <TextInput
-            aria-label="Ciudad"
-            placeholder="Ciudad"
-            value={form['city'] ?? ''}
-            onChange={(event) => setField('city', event.target.value)}
-          />
-          <TextInput
-            aria-label="Provincia"
-            placeholder="Provincia"
-            value={form['province'] ?? ''}
-            onChange={(event) => setField('province', event.target.value)}
-          />
-          <TextInput
-            aria-label="Código postal"
-            placeholder="Código postal"
-            value={form['postalCode'] ?? ''}
-            onChange={(event) => setField('postalCode', event.target.value)}
-          />
+          <SelectInput
+            aria-label="Forma de entrega"
+            value={form['fulfillment'] ?? 'delivery'}
+            onChange={(event) => setField('fulfillment', event.target.value)}
+          >
+            <option value="delivery">Envío a domicilio</option>
+            <option value="pickup">Retiro en local (sin cargo)</option>
+          </SelectInput>
+
+          {(form['fulfillment'] ?? 'delivery') === 'pickup' ? (
+            <div className="space-y-1 rounded border border-white/15 p-3 text-sm">
+              <p className="font-semibold text-[var(--sv-cyan)]">
+                {shipping?.pickup.address ?? 'Molinedo 2502, Lanús Oeste'}
+              </p>
+              <p className="text-slate-300">
+                {shipping?.pickup.hours ?? 'Lunes a sábado, de 10:00 a 17:00'}
+              </p>
+              <p className="text-xs text-[var(--sv-fog)]">
+                {shipping?.pickup.coordinationNote ??
+                  'Coordinamos la entrega por teléfono antes de despachar.'}{' '}
+                El retiro es gratuito.
+              </p>
+            </div>
+          ) : (
+            <>
+              <TextInput
+                aria-label="Calle"
+                placeholder="Calle"
+                value={form['street'] ?? ''}
+                onChange={(event) => setField('street', event.target.value)}
+              />
+              <TextInput
+                aria-label="Altura"
+                placeholder="Altura"
+                value={form['number'] ?? ''}
+                onChange={(event) => setField('number', event.target.value)}
+              />
+              <TextInput
+                aria-label="Ciudad"
+                placeholder="Ciudad"
+                value={form['city'] ?? ''}
+                onChange={(event) => setField('city', event.target.value)}
+              />
+              <TextInput
+                aria-label="Provincia"
+                placeholder="Provincia"
+                value={form['province'] ?? ''}
+                onChange={(event) => setField('province', event.target.value)}
+              />
+              <TextInput
+                aria-label="Código postal"
+                placeholder="Código postal"
+                value={form['postalCode'] ?? ''}
+                onChange={(event) => setField('postalCode', event.target.value)}
+              />
+            </>
+          )}
           <Button type="submit" disabled={saving}>
             {saving ? 'Guardando…' : 'Continuar'}
           </Button>
@@ -417,23 +571,67 @@ export function CheckoutPage() {
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            void submitStep('SHIPPING', { method: form['shipping'] ?? 'pickup' });
+            void submitStep('SHIPPING', { method: form['shipping'] ?? '' });
           }}
         >
-          <SelectInput
-            aria-label="Método de envío"
-            value={form['shipping'] ?? 'pickup'}
-            onChange={(event) => setField('shipping', event.target.value)}
-          >
-            {SHIPPING_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </SelectInput>
-          <Button type="submit" disabled={saving}>
-            {saving ? 'Guardando…' : 'Continuar'}
-          </Button>
+          {shipping?.methods.length ? (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium text-slate-300">
+                Opciones disponibles para tu compra
+              </legend>
+              {shipping.methods.map((method) => (
+                <label
+                  key={method.method}
+                  className="flex cursor-pointer items-center justify-between gap-3 rounded border border-white/15 p-3 text-sm"
+                >
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="shipping"
+                      value={method.method}
+                      checked={(form['shipping'] ?? '') === method.method}
+                      onChange={(event) => setField('shipping', event.target.value)}
+                    />
+                    <span>
+                      {method.label}
+                      {method.freeShippingApplied && (
+                        <span className="ml-2 text-xs text-[var(--sv-cyan)]">Envío gratis</span>
+                      )}
+                    </span>
+                  </span>
+                  <span>{formatARS(method.total, cart.currency)}</span>
+                </label>
+              ))}
+            </fieldset>
+          ) : (
+            <p
+              role="status"
+              className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800"
+            >
+              {shipping?.coverage === 'NOT_COVERED'
+                ? 'No hay entrega a domicilio para esa dirección. Podés volver y elegir retiro en local.'
+                : shipping?.coverage === 'ADDRESS_REQUIRED'
+                  ? 'Falta la dirección de entrega: volvé al paso anterior.'
+                  : 'La tienda todavía no tiene una tarifa de entrega operativa para esta dirección. Podés elegir retiro en local.'}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={saving || !shipping?.methods.length}>
+              {saving ? 'Guardando…' : 'Continuar'}
+            </Button>
+            <Button variant="secondary" disabled={saving} onClick={() => returnToAddress()}>
+              Volver a entrega
+            </Button>
+            {!shipping?.methods.length && (
+              <Button
+                variant="secondary"
+                disabled={saving}
+                onClick={() => returnToAddress('pickup')}
+              >
+                Elegir retiro en local
+              </Button>
+            )}
+          </div>
         </form>
       )}
 
@@ -443,12 +641,12 @@ export function CheckoutPage() {
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            void submitStep('PAYMENT', { method: form['payment'] ?? 'mercadopago' });
+            void submitStep('PAYMENT', { method: form['payment'] ?? 'cash' });
           }}
         >
           <SelectInput
             aria-label="Método de pago"
-            value={form['payment'] ?? 'mercadopago'}
+            value={form['payment'] ?? 'cash'}
             onChange={(event) => setField('payment', event.target.value)}
           >
             {PAYMENT_OPTIONS.map((option) => (
@@ -469,22 +667,29 @@ export function CheckoutPage() {
             Revisá tu compra: al confirmar se crea el pedido pendiente de pago. Todavía no se
             confirmó ninguna compra ni se realizó ningún pago.
           </p>
-          {shippingNeedsReview && (
+          {shippingIssue && (
             <p role="status" className="text-sm text-amber-300">
-              La tarifa de envío cambió. Verificá el resumen nuevamente para poder confirmar.
+              {shippingIssueHint(shippingIssue.action)}
             </p>
           )}
           <div className="flex flex-wrap gap-2">
-            <Button
-              variant="secondary"
-              disabled={saving || confirming}
-              onClick={() => void submitStep('REVIEW', {})}
-            >
-              {saving ? 'Verificando…' : 'Verificar resumen'}
-            </Button>
+            {(!shippingIssue || shippingIssue.action === 'review') && (
+              <Button
+                variant="secondary"
+                disabled={saving || confirming}
+                onClick={() => void submitStep('REVIEW', {})}
+              >
+                {saving ? 'Verificando…' : 'Verificar resumen'}
+              </Button>
+            )}
+            {shippingIssue && shippingIssue.action !== 'review' && (
+              <Button variant="secondary" disabled={saving || confirming} onClick={recoverShipping}>
+                {shippingIssue.actionLabel}
+              </Button>
+            )}
             <Button
               disabled={
-                saving || confirming || shippingNeedsReview || session.review.total === null
+                saving || confirming || shippingIssue !== null || session.review.total === null
               }
               onClick={() => void confirmOrder()}
             >

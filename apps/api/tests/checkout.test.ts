@@ -137,6 +137,7 @@ describe('checkout: creación y consulta', () => {
     const cookies = { ...cartCookies, ...parseCookies(res) };
     expect(cookies['checkout']).toMatch(/^[0-9a-f]{64}$/);
     expect(cookies['checkout']).not.toBe(cookies['cart']);
+    expect(res.headers['cache-control']).toBe('no-store');
     const raw = res.headers['set-cookie'];
     const joined = Array.isArray(raw) ? raw.join(';') : (raw ?? '');
     expect(joined).toMatch(/httponly/i);
@@ -153,6 +154,7 @@ describe('checkout: creación y consulta', () => {
       .get(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
       .set(checkoutHeader(cookies))
       .expect(200);
+    expect(seen.headers['cache-control']).toBe('no-store');
     expect(seen.body.data.session.currentStep).toBe('CONTACT');
     expect(seen.body.data.cart.subtotal).toBe('178000.00');
   });
@@ -252,8 +254,11 @@ describe('checkout: aislamiento', () => {
       .set(checkoutHeader({ ...other, checkout: 'f'.repeat(64) }))
       .expect(404);
 
-    // Sin token.
-    await request(app).get(`/api/v1/public/stores/${shopA.storeSlug}/checkout`).expect(404);
+    // Sin token: el error de la ruta también viaja sin cache.
+    const missing = await request(app)
+      .get(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .expect(404);
+    expect(missing.headers['cache-control']).toBe('no-store');
   });
 });
 
@@ -339,7 +344,64 @@ describe('checkout: pasos y validación', () => {
     expect(res.body.data.cart.subtotal).toBe('178000.00');
   });
 
-  it('registra selecciones de envío y pago sin simular cobros', async () => {
+  it('registra retiro sin dirección y pago manual sin simular cobros', async () => {
+    const { cookies } = await startGuest();
+    await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'CONTACT', data: CONTACT })
+      .expect(200);
+    const address = await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'ADDRESS', data: { fulfillment: 'pickup' } })
+      .expect(200);
+    expect(address.body.data.session).toMatchObject({ fulfillment: 'pickup', address: null });
+    const shipping = await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'SHIPPING', data: { method: 'pickup' } })
+      .expect(200);
+    expect(shipping.body.data.session).toMatchObject({ shippingMethod: 'pickup' });
+    expect(shipping.body.data.shipping).toMatchObject({
+      coverage: 'COVERED',
+      methods: [expect.objectContaining({ method: 'pickup', total: '0.00' })],
+    });
+    const payment = await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'PAYMENT', data: { method: 'cash' } })
+      .expect(200);
+    expect(payment.body.data.session).toMatchObject({ paymentMethod: 'cash' });
+    await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'SHIPPING', data: { method: 'drone' } })
+      .expect(400);
+  });
+
+  it('rechaza Mercado Pago porque todavía no existe cobro online', async () => {
+    const { cookies } = await startGuest();
+    for (const [step, data] of [
+      ['CONTACT', CONTACT],
+      ['ADDRESS', { fulfillment: 'pickup' }],
+      ['SHIPPING', { method: 'pickup' }],
+    ] as const) {
+      await request(app)
+        .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+        .set(checkoutHeader(cookies))
+        .send({ step, data })
+        .expect(200);
+    }
+    const res = await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'PAYMENT', data: { method: 'mercadopago' } })
+      .expect(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('no ofrece entrega si la tienda no tiene zonas activas', async () => {
     const { cookies } = await startGuest();
     for (const [step, data] of [
       ['CONTACT', CONTACT],
@@ -351,23 +413,85 @@ describe('checkout: pasos y validación', () => {
         .send({ step, data })
         .expect(200);
     }
-    const shipping = await request(app)
+    const res = await request(app)
       .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
       .set(checkoutHeader(cookies))
-      .send({ step: 'SHIPPING', data: { method: 'pickup' } })
-      .expect(200);
-    expect(shipping.body.data.session).toMatchObject({ shippingMethod: 'pickup' });
-    const payment = await request(app)
-      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
-      .set(checkoutHeader(cookies))
-      .send({ step: 'PAYMENT', data: { method: 'mercadopago' } })
-      .expect(200);
-    expect(payment.body.data.session).toMatchObject({ paymentMethod: 'mercadopago' });
+      .send({ step: 'SHIPPING', data: { method: 'local_delivery' } })
+      .expect(503);
+    expect(res.body.error.code).toBe('SHIPPING_UNAVAILABLE');
+  });
+
+  it('permite volver de SHIPPING a ADDRESS y completar con retiro', async () => {
+    const { cookies } = await startGuest();
+    for (const [step, data] of [
+      ['CONTACT', CONTACT],
+      ['ADDRESS', ADDRESS],
+    ] as const) {
+      await request(app)
+        .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+        .set(checkoutHeader(cookies))
+        .send({ step, data })
+        .expect(200);
+    }
     await request(app)
       .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
       .set(checkoutHeader(cookies))
-      .send({ step: 'SHIPPING', data: { method: 'drone' } })
-      .expect(400);
+      .send({ step: 'SHIPPING', data: { method: 'local_delivery' } })
+      .expect(503);
+
+    const back = await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'ADDRESS', data: { fulfillment: 'pickup' } })
+      .expect(200);
+    expect(back.body.data.session).toMatchObject({
+      currentStep: 'ADDRESS',
+      fulfillment: 'pickup',
+      address: null,
+      shippingMethod: null,
+      paymentMethod: null,
+      review: {
+        subtotal: null,
+        shippingTotal: null,
+        shippingMethod: null,
+        total: null,
+      },
+    });
+
+    for (const [step, data] of [
+      ['SHIPPING', { method: 'pickup' }],
+      ['PAYMENT', { method: 'cash' }],
+      ['REVIEW', {}],
+    ] as const) {
+      await request(app)
+        .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+        .set(checkoutHeader(cookies))
+        .send({ step, data })
+        .expect(200);
+    }
+    await request(app)
+      .post(`/api/v1/public/stores/${shopA.storeSlug}/checkout/order`)
+      .set(checkoutHeader(cookies))
+      .send({})
+      .expect(201);
+  });
+
+  it('serializa avances concurrentes sin dejar un paso obsoleto', async () => {
+    const { cookies } = await startGuest();
+    const path = `/api/v1/public/stores/${shopA.storeSlug}/checkout`;
+    const [resent, advanced] = await Promise.all([
+      request(app)
+        .patch(path)
+        .set(checkoutHeader(cookies))
+        .send({ step: 'CONTACT', data: CONTACT }),
+      request(app)
+        .patch(path)
+        .set(checkoutHeader(cookies))
+        .send({ step: 'ADDRESS', data: ADDRESS }),
+    ]);
+    expect([resent.status, advanced.status]).toEqual(expect.arrayContaining([200]));
+    const seen = await request(app).get(path).set(checkoutHeader(cookies)).expect(200);
+    expect(seen.body.data.session.currentStep).toBe('ADDRESS');
   });
 });
 

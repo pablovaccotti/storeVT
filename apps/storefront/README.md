@@ -5,8 +5,10 @@ persistido, checkout de cinco pasos y consulta del pedido. Consume los
 endpoints públicos `/api/v1/public/...`.
 
 **No procesa pagos.** La selección de pago no cobra; el pedido queda `PENDING`.
-La confirmación con envío real depende de `store_shipping_configs` y de las
-migraciones pendientes.
+El retiro está disponible sin dirección. La entrega por zonas requiere aplicar
+`20261021130000_shipping_zones` en DEV/TEST y cargar tarifas reales; el código
+actual no debe ejecutarse contra esas bases antes de migrar y no inventa costos
+de entrega.
 
 ## Rutas
 
@@ -31,8 +33,9 @@ npm run dev:store
 ```
 
 En una base nueva y autorizada las migraciones se aplican con
-`npx prisma migrate deploy`; **no** usar `migrate dev` sobre la base actual:
-tiene 8 migraciones aplicadas y 7 pendientes. Vite proxea `/api` y `/uploads`
+`npx prisma migrate deploy`; **no** usar `migrate dev` ni `db push` sobre
+DEV/TEST, que siguen en 15/15. La migración `20261021130000_shipping_zones`
+está pendiente de autorización para esas bases. Vite proxea `/api` y `/uploads`
 hacia `http://localhost:3001`.
 
 ## Variables
@@ -45,12 +48,14 @@ hacia `http://localhost:3001`.
 - El carrito se persiste en el servidor (D31): invitado por cookie `HttpOnly`
   con token hasheado o usuario por sesión. `localStorage` solo acelera la UI;
   precios, stock y totales siempre se revalidan contra la API.
-- El checkout usa `CheckoutSession` con token propio y pasos sin saltos; el
-  resumen final muestra subtotal, envío y total calculados en el servidor.
-- Si el envío cambió o no está configurado, la API responde
+- El checkout usa `CheckoutSession` con token propio y pasos sin saltos; retiro
+  no pide dirección y entrega la valida contra las zonas activas. El resumen
+  final muestra subtotal, envío y total calculados en el servidor.
+- Si el envío cambió o no tiene tarifa, la API responde
   `SHIPPING_CHANGED`/`SHIPPING_UNAVAILABLE` y la UI obliga a volver a REVIEW.
+  Sin zonas activas no se ofrece entrega; retiro sigue disponible.
 - La confirmación crea el pedido PENDING y reserva stock; todavía no hay cobro,
-  preparación, envío ni entrega.
+  preparación, despacho ni seguimiento.
 
 ## Scripts
 

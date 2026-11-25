@@ -9,3 +9,4 @@ coverage/
 pgdata/
 uploads/
 uploads-test/
+backups/

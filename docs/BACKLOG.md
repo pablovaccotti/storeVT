@@ -1,8 +1,15 @@
 # Backlog
 
-> Estado de referencia: 2026-10-21. La base de desarrollo tiene 8 migraciones
-> aplicadas y 7 pendientes. B5.2c/B5.3 están implementados en código pero no
-> verificados por integración; la migración nueva no está aplicada ni versionada.
+> Estado de referencia: 2026-10-22 (revisión pre-commit). DEV y TEST conservan
+> la última verificación de **15/15 migraciones aplicadas y 23 tablas**;
+> `20261021130000_shipping_zones` está validada solo en una base aislada
+> (16/16) y **no aplicada** a DEV/TEST. La suite de integración histórica es
+> **204/204**; el 2026-10-22 se reejecutaron las suites dirigidas
+> `reservation` **25/25** y `order` **15/15** (**40/40**) en una sola corrida
+> contra `ecommerce_saas_concurrency_test` (16/16, 25 tablas), sin reintentos.
+> La suite completa no se reejecutó. También se reejecutaron validation
+> **35/35**, API unitarias **43/43**, admin **27/27** y storefront **59/59**.
+> B5.3 sigue parcial y no hay E2E de navegador.
 
 ## Fase 1 (verificada)
 
@@ -72,16 +79,21 @@
       (B5.2a verificado 2026-10-15:
       creación PENDING idempotente desde REVIEW; B5.2b verificado
       2026-10-15: reserva física atómica + expiración perezosa +
-      cancelación del dueño; B5.2c implementado en código 2026-10-21:
-      baseline de envío calculado en servidor, `CheckoutView.review`,
-      bloqueo por `SHIPPING_CHANGED`/`SHIPPING_UNAVAILABLE` y UI de totales;
-      migración no aplicada; falta la suite de integración posterior. Las
-      transiciones de pago y envío pertenecen a Fases 6/7.)
+      cancelación del dueño; B5.2c implementado y verificado por suite API
+      204/204 el 2026-10-21 contra base aislada: baseline de envío calculado
+      en servidor, `CheckoutView.review`, bloqueo por
+      `SHIPPING_CHANGED`/`SHIPPING_UNAVAILABLE`, retiro sin dirección y UI de
+      totales. La migración nueva sigue sin aplicar a DEV/TEST. Corrección
+      pre-commit 2026-10-22: salida de `SHIPPING` a `ADDRESS` con reset de
+      downstream, lock `FOR UPDATE`, `no-store` y regla `price > 0`. La suite
+      dirigida reservas/pedidos pasó 40/40 el 2026-10-22 en base candidata;
+      faltan la suite completa y el E2E tras migrar. Las transiciones de pago y
+      envío pertenecen a Fases 6/7.)
 - [ ] B5.3 Carritos abandonados: detección por umbral, enlace seguro de
       recupero con revalidación, idempotencia de conversión. (2026-10-21:
       modelo `AbandonToken`, servicios de generación/consumo y manejo de
-      carrera `P2003` preparados; faltan endpoints, scheduler/umbral,
-      notificaciones y pruebas de integración.)
+      carrera `P2003` preparados; suite API 204/204 en base aislada; faltan
+      endpoints, scheduler/umbral, notificaciones y pruebas de navegador.)
 - [ ] B5.4 Panel de abandonados: métricas, listado, acciones de recuperación,
       `RecoveryAttempt` + `NotificationLog` con consentimiento. No iniciado;
       esos modelos todavía no existen en el schema.
@@ -98,22 +110,64 @@
 ## Fase 7 — Envíos, promociones y panel comercial
 
 - [ ] B7.1 Métodos/zona manuales, retiro local, cupones y descuentos,
-      seguimiento, `SHIPPING.md`.
+      seguimiento, `SHIPPING.md`. (2026-10-21: zonas manuales, retiro local,
+      cotización y UI storefront implementados y probados; faltan cupones,
+      descuentos y seguimiento. 2026-11-18: `docs/SHIPPING.md` documenta el
+      alcance real, la migración pendiente y las decisiones faltantes.)
 - [ ] B7.2 Configuración de pagos y envíos por comercio; plantillas y visual.
-      (2026-10-21: lectura de `StoreShippingConfig`, consumo en REVIEW y UI de
-      totales preparados; faltan migración aplicada, endpoint administrativo,
-      UI de configuración y tarifas reales.)
+      (2026-10-21: API y UI `/envios` implementadas con retiro y zonas;
+      migración validada solo en base aislada. 2026-10-22: envío gratis
+      deshabilitado por política (D39). 2026-11-23: prueba de cobertura de solo
+      lectura en `/envios` mediante `GET .../shipping/coverage`, que reutiliza
+      la cotización del checkout y no requiere migración. 2026-11-25: migración
+      16 aplicada en el TEST aislado (16/16) y prueba HTTP de envíos/equipo
+      22/22 en verde. Faltan tarifas reales, configuración de pagos y
+      plantillas/visual.)
+- [ ] B7.4 Aplicar `20261021130000_shipping_zones` en DEV/TEST con autorización
+      y runbook; luego cargar tarifas reales y ejecutar E2E de navegador.
+      (2026-11-25: aplicada y verificada solo en el TEST aislado de 5433;
+      DEV y la TEST compartida siguen en 15/15.)
 - [ ] B7.3 Panel comercial: dashboard (ventas, pedidos, conversión,
       abandonados), gestión de pedidos/clientes, alertas de stock, reportes
-      por períodos.
+      por períodos. (2026-11-18: B7.3a —listado y detalle— y B7.3b —cancelar,
+      avanzar estado, confirmar/rechazar transferencia— implementados con
+      alcance por tenant y roles OWNER/ADMIN/STAFF (STAFF solo lectura).
+      B7.3b-R1 corrigió el endpoint genérico para que solo confirme efectivo o
+      pagos ya aprobados, sin sustituir la confirmación de transferencias ni
+      habilitar Mercado Pago pendiente. La misma sesión corrigió la integridad
+      de reservas: la confirmación exige un hold activo, expira bajo el lock
+      del pedido y responde `ORDER_RESERVATION_EXPIRED` o
+      `RESERVATION_REQUIRED` en lugar de consumir reservas vencidas o
+      inexistentes. El dashboard muestra conteos reales por estado/pago y los
+      últimos 5 pedidos mediante `GET /orders/summary`, sin importes de venta
+      inventados. B7.3c agregó búsqueda por cliente (nombre/email/teléfono en
+      `contactJson`) y rango de fechas calculado en el navegador; B7.3d,
+      exportación CSV de hasta 5.000 filas con los filtros activos, escape de
+      fórmulas y `no-store`; B7.3e, filtros y página en la URL, enlaces desde
+      el dashboard y “ver historial del cliente” en el detalle. Falta ejecutar
+      la prueba de integración con PostgreSQL —incluida la exportación—;
+      Docker no estaba disponible. El resto del panel sigue pendiente.)
 
 ## Fase 8 — Administración (alcance reducido, SaaS diferido)
 
 - [ ] B8.1 Usuarios del equipo y auditoría visible; lo que pida el negocio.
+      (2026-11-18: auditoría de solo lectura en `GET /tenants/:tenantId/audit`
+      y página `/auditoria` para OWNER/ADMIN, con filtros por acción/período,
+      paginación, actor/IP/metadatos y `no-store`; OWNER/ADMIN únicamente, sin
+      retención ni exportación. 2026-11-23: gestión de equipo completa con
+      listado, alta, cambio de rol y baja; solo el OWNER muta, el ADMIN lista,
+      la membresía OWNER y la propia quedan protegidas, y se auditan
+      `membership.role_changed`/`membership.revoked`. 2026-11-25: prueba HTTP
+      de equipo/aislamiento en verde dentro de la corrida 22/22 del TEST
+      aislado. Falta definir la transferencia de propiedad y la
+      retención/exportación de auditoría.)
 
 ## Fase 9 — Lanzamiento
 
-- [ ] B9.1 Seguridad, backups probados, `SECURITY/DEPLOYMENT/TESTING/OPERATIONS.md`, checklist y E2E completos.
+- [ ] B9.1 Seguridad, backups probados y con copia externa,
+      `SECURITY/DEPLOYMENT/TESTING/OPERATIONS.md`, checklist y E2E completos.
+      (2026-10-21: backups post-migración DEV/TEST verificados por TOC; falta
+      restaurarlos y definir copia externa/retención.)
 
 ## Deuda / decisiones pendientes (requieren aprobación si afectan requisitos)
 

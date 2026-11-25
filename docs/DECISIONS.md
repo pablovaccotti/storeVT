@@ -546,7 +546,7 @@ variantId])` (agregar dos veces la misma variante suma cantidad, nunca
 ## D37 — Tarifa de envío revisada y tokens de abandono (auditoría pre-commit)
 
 - Fecha: 2026-10-21. Estado: aceptada (implementación en código; migración
-  preparada y no aplicada).
+  aplicada en DEV y TEST el 2026-10-21).
 - Contexto: REVIEW solo persistía `reviewSubtotal` y la creación del pedido
   usaba `shippingTotal = 0`; el servicio de envíos dependía de configuración
   inexistente y errores genéricos. El código de recupero de abandonados tenía
@@ -570,8 +570,9 @@ variantId])` (agregar dos veces la misma variante suma cantidad, nunca
      reclamo condicional del token y actualización del carrito por
      `id + tenantId`, solo desde `ACTIVE|ABANDONED`. Resultados explícitos
      `SUCCESS/EXPIRED/USED/INVALID`; sin `PENDING` ficticio.
-  4. La migración `20261021120000_shipping_abandon_review` queda preparada
-     como archivo, sin aplicar. El índice redundante de `tokenHash` se elimina
+  4. La migración `20261021120000_shipping_abandon_review` está versionada
+     (commit `13b39de`) y aplicada en DEV y TEST; ambas bases tienen 15/15
+     migraciones y 23 tablas. El índice redundante de `tokenHash` se elimina
      porque el `@unique` ya cubre las búsquedas.
   5. `CheckoutView` expone un objeto nullable `review` con subtotal, envío,
      método y total. El total se calcula en el servidor a partir de los
@@ -584,8 +585,163 @@ variantId])` (agregar dos veces la misma variante suma cantidad, nunca
   6. Si el carrito o el tenant desaparecen entre la lectura y el INSERT del
      token de abandono, la FK `P2003` se traduce a `404 CART_NOT_FOUND`; no se
      oculta ningún otro error.
-- Consecuencia: antes de desplegar hay que aplicar la migración y configurar
-  tarifas reales. Las sesiones REVIEW anteriores carecen de baseline de envío
-  y deben volver a REVIEW. Los tests de integración que escriben en la base de
-  pruebas quedan pendientes de una ejecución autorizada. El frontend ya muestra
-  subtotal, envío y total revisados sin realizar cálculos monetarios propios.
+- Consecuencia: la migración ya está aplicada; antes de desplegar hay que
+  configurar tarifas reales. Las sesiones REVIEW anteriores carecen de baseline
+  de envío y deben volver a REVIEW. La suite API previa reportó 193/193 y no se
+  re-ejecutó en la tarea de backups; las pruebas de navegador siguen pendientes.
+  El frontend ya muestra subtotal, envío y total revisados sin realizar cálculos
+  monetarios propios. Los backups post-migración están registrados en
+  `docs/DB_BACKUP_20261021_221923.md`.
+
+## D38 — Envíos manuales por zonas, retiro y configuración por tienda
+
+- Fecha: 2026-10-21. Estado: aceptada (implementada y validada; migración
+  **aplicada y verificada solo en el TEST aislado** el 2026-11-25, 16/16;
+  DEV y la TEST compartida siguen en 15/15).
+- Contexto: las tarifas planas no permitían expresar cobertura geográfica ni
+  retiro sin dirección. El negocio confirmó retiro gratuito en Molinedo 2502,
+  Lanús Oeste, lunes a sábado de 10:00 a 17:00, y entregas coordinadas. Faltan
+  tarifas comerciales y umbral de envío gratis.
+- Decisión:
+  1. `FulfillmentType` (`PICKUP`/`DELIVERY`) se persiste en la sesión de
+     checkout y en el pedido. Pickup no exige dirección; delivery exige la
+     dirección validada del checkout.
+  2. `StoreShippingConfig` define por tienda dirección/horario de retiro y
+     envío gratis (habilitado + umbral positivo). Los datos de retiro
+     predeterminados son solo fallback de visualización; no se inventan
+     tarifas de entrega. Sin umbral confirmado, el envío gratis no se activa.
+  3. `ShippingZone` se acota por `tenantId + storeId`, provincia argentina,
+     localidad opcional (clave normalizada) y prefijo postal opcional de hasta
+     4 dígitos. La combinación provincia/localidad/prefijo es única por tienda.
+     Una localidad no vacía que normaliza a vacío se rechaza: no puede ampliar
+     la cobertura a toda la provincia. `ShippingZoneMethod` admite
+     `local_delivery` y `standard_shipping`; una tarifa almacenada debe ser
+     estrictamente mayor a `0`, y `null` solo se admite para un método inactivo.
+     No hay backfill ni conversión silenciosa de `null`/cero a una tarifa.
+  4. La cotización es siempre server-side. Pickup vale `0.00`; delivery
+     normaliza provincia/localidad/dígitos postales, solo considera zonas y
+     métodos activos con tarifa positiva, elige la zona más específica
+     (localidad y prefijo; desempate por prefijo más largo y luego antigüedad) y
+     nunca usa importes enviados por el cliente. Sin cobertura responde
+     `NOT_COVERED`; con zona pero sin tarifa operativa, `RATES_UNAVAILABLE`.
+     El total de entrega solo puede ser `0.00` cuando se aplica explícitamente
+     el envío gratis con un umbral positivo alcanzado.
+  5. El envío gratis se aplica a los métodos de entrega cuando el subtotal de
+     mercadería alcanza el umbral. La base definitiva del cálculo (subtotal vs.
+     total con descuentos) queda pendiente de confirmación comercial.
+  6. REVIEW persiste método y total de envío; la creación del pedido recotiza
+     dentro de la transacción, exige que no falte el baseline y responde
+     `SHIPPING_CHANGED` si cambió. Mercado Pago se rechaza con
+     `PAYMENT_METHOD_UNAVAILABLE` hasta que exista cobro online real.
+  7. La administración se expone en
+     `GET/PUT /tenants/:tenantId/stores/:storeId/shipping` y
+     `POST/PUT .../shipping/zones`, con OWNER/ADMIN, alcance tenant/store, CSRF
+     y auditoría. La UI vive en `/envios`; desactivar una zona se hace por
+     actualización, no se elimina físicamente.
+- Corrección 2026-10-22 (pre-commit, migración sin aplicar): se alinearon
+  validación, servicio, check SQL y esta decisión para que delivery use
+  `price > 0`; se rechazan localidades normalizadas vacías y el envío gratis
+  exige umbral positivo. El checkout permite volver de `SHIPPING` a `ADDRESS`
+  para corregir la entrega, sin saltos hacia adelante; al retroceder limpia
+  método/total de envío, pago y baseline de revisión. El avance bloquea la
+  sesión con `FOR UPDATE` y calcula el baseline de `REVIEW` bajo ese lock. Las
+  respuestas de checkout llevan `Cache-Control: no-store`.
+- Consecuencias:
+  - `20261021130000_shipping_zones` debe autorizarse y aplicarse en DEV/TEST
+    antes de desplegar; el código nuevo depende de ella. Hasta entonces
+    DEV/TEST siguen en 15/15 y 23 tablas.
+  - Las sesiones y pedidos anteriores a la migración conservan
+    `fulfillmentType = NULL`. El código lo interpreta como `delivery` solo si
+    existe dirección; no se hace backfill ni se inventa un valor retroactivo.
+  - Aun sin zonas, retiro sigue disponible; la entrega a domicilio queda no
+    disponible o sin tarifa, sin valores simulados.
+  - Faltan tarifas reales, base del envío gratis, cupones, seguimiento,
+    proveedores logísticos, `SHIPPING.md` y E2E de navegador.
+  - Validación local histórica (sesión 34): API 204/204, admin 24/24,
+    storefront 58/58, typecheck y build completos, contra una base temporal
+    aislada en el puerto 5433.
+  - Corrección pre-commit 2026-10-22: typecheck y suites unitarias/frontend
+    reejecutados (validation 35/35, API unitarias 43/43, admin 27/27,
+    storefront 59/59). El 2026-10-22 se ejecutó una sola corrida dirigida de
+    `reservation` (25/25) y `order` (15/15), **40/40**, contra
+    `ecommerce_saas_concurrency_test` (16/16, 25 tablas). No se reejecutó la
+    suite completa 204/204 ni el E2E; DEV/TEST siguen en 15/15 y 23 tablas y la
+    migración 16 sigue sin aplicar allí.
+
+## D39 — Envío gratis deshabilitado y recuperación del checkout
+
+- Fecha: 2026-10-22. Estado: aceptada e implementada (corrige D38).
+- Contexto: la política comercial no ofrece envío gratis, pero D38 lo dejaba
+  configurable y la API/UI podían habilitarlo. Además, el checkout solo
+  reconocía dos de los cinco errores de envío y no permitía volver desde REVIEW
+  para corregir la entrega o el método.
+- Decisión:
+  1. El envío gratis queda deshabilitado por política. La validación rechaza
+     `freeShippingEnabled: true`; lectura administrativa, persistencia y
+     cotización normalizan a `false/null`. La UI de `/envios` no muestra el
+     control y envía siempre la política fija. No se eliminan filas históricas.
+  2. Se mantienen el retiro en `0.00` y las tarifas de entrega configuradas por
+     zona/método. No se crean tarifas, zonas ni datos por defecto.
+  3. El checkout reconoce `SHIPPING_CHANGED`, `SHIPPING_UNAVAILABLE`,
+     `SHIPPING_NOT_COVERED`, `SHIPPING_METHOD_INVALID` y
+     `SHIPPING_ADDRESS_REQUIRED`, bloquea la confirmación y ofrece verificar el
+     resumen, corregir la entrega o elegir otro método según el caso.
+  4. Se permite retroceder `REVIEW → ADDRESS` y `REVIEW → SHIPPING` solo para
+     corregir esos errores, además de `SHIPPING → ADDRESS`; al retroceder se
+     limpian método de pago y baseline de revisión.
+- Consecuencias: no hay migración ni cambio de schema/DB. Configuraciones
+  históricas con envío gratis habilitado se leen como deshabilitadas y la
+  cotización nunca aplica `0.00` a una entrega. Las pruebas de integración y el
+  E2E de navegador siguen pendientes.
+
+## D40 — Acciones administrativas de pedidos (B7.3b)
+
+- Fecha: 2026-11-18. Estado: aceptada e implementada; verificación de
+  integración PostgreSQL pendiente.
+- Contexto: B7.3a permitía consultar pedidos, pero no operar sobre ellos. El
+  dominio no tiene `Payment`/`Refund` ni integración de pagos; solo
+  `paymentMethod` (`cash`/`transfer`) y `paymentStatus`.
+- Decisión:
+  1. OWNER/ADMIN pueden cancelar, avanzar estados y confirmar/rechazar
+     transferencias con CSRF; STAFF conserva solo lectura.
+  2. Cancelación solo de pedidos `PENDING` sin pago `APPROVED`, con motivo
+     obligatorio. Reutiliza `releaseReservation` (`ACTIVE→RELEASED`) y registra
+     `order.cancelled`; no hay reembolsos.
+  3. Transiciones de a un paso:
+     `PENDING→CONFIRMED→PREPARING→SHIPPED→DELIVERED`. Al confirmar, las
+     reservas pasan `ACTIVE→CONSUMED` sin mover stock. Se protege con
+     `SELECT ... FOR UPDATE` y actualización condicional.
+  4. Confirmar transferencia es una constatación manual: exige
+     `paymentMethod='transfer'` y pedido/pago `PENDING`; deja pago `APPROVED` y
+     pedido `CONFIRMED` en la misma transacción. Rechazar exige motivo y deja el
+     pedido `PENDING` con pago `REJECTED`, sin liberar stock.
+  5. La trazabilidad usa `OrderEvent` con actor, estados, motivo y fecha. No se
+     crea otra infraestructura de auditoría.
+- Consecuencias: no hay migración ni cambio de schema. No se integran pagos
+  reales, webhooks ni reembolsos. La integración PostgreSQL de estas acciones
+  queda pendiente de ejecución con Docker y base aislada.
+
+## D41 — Gestión del equipo y protección de la propiedad (B8.1)
+
+- Fecha: 2026-11-23. Estado: aceptada e implementada; verificación de
+  integración PostgreSQL pendiente.
+- Contexto: el panel ya listaba y agregaba membresías, pero no permitía cambiar
+  roles ni dar de baja. El alta puede crear un `OWNER` adicional y no existe un
+  flujo de transferencia de propiedad.
+- Decisión:
+  1. Solo el OWNER muta membresías (alta, cambio de rol y baja); el ADMIN puede
+     listarlas y STAFF no accede. El backend autoriza; la UI solo oculta.
+  2. El cambio de rol acepta únicamente `ADMIN`/`STAFF`. La membresía `OWNER`
+     no se modifica ni se elimina desde este flujo (`422
+     MEMBERSHIP_OWNER_PROTECTED`), para no dejar el comercio sin propietario.
+  3. Nadie puede cambiar ni quitar su propia membresía (`422
+     MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
+  4. Toda mutación se acota por `tenantId` y verifica la cantidad de filas
+     afectadas; una membresía ajena responde 404 y una carrera responde 409.
+  5. Se auditan `membership.role_changed` y `membership.revoked` con actor,
+     tenant y rol, y todas las respuestas de equipo llevan `no-store`.
+- Consecuencias: no hay migración ni cambio de schema. La transferencia de
+  propiedad y la baja del propio OWNER quedan fuera de alcance hasta que el
+  negocio defina un flujo explícito. El alta sigue aceptando `OWNER` como antes;
+  restringirla o agregar transferencia requiere una decisión de negocio. La
+  integración PostgreSQL de PATCH/DELETE sigue pendiente.
