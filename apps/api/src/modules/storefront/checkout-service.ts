@@ -297,6 +297,7 @@ export async function getCheckoutView(
   const quote = await getShippingQuote(requireDb(), {
     storeId: store.id,
     subtotal: cart.subtotal,
+    currency: cart.currency,
     fulfillment: fulfillmentOf(resolved.session.fulfillmentType, resolved.session.addressJson),
     address: resolved.session.addressJson,
   });
@@ -365,12 +366,19 @@ export async function advanceCheckout(
 
     let reviewed: { subtotal: string; shippingTotal: string; shippingMethod: string } | undefined;
     if (input.step === 'SHIPPING' || input.step === 'REVIEW') {
-      const quote = await getShippingQuote(tx, {
-        storeId: store.id,
-        subtotal: cart.subtotal,
-        fulfillment: fulfillmentOf(session.fulfillmentType, session.addressJson),
-        address: session.addressJson,
-      });
+      const quote = await getShippingQuote(
+        tx,
+        {
+          storeId: store.id,
+          subtotal: cart.subtotal,
+          currency: cart.currency,
+          fulfillment: fulfillmentOf(session.fulfillmentType, session.addressJson),
+          address: session.addressJson,
+        },
+        // La fila del checkout está bloqueada: no se hace I/O de red. La
+        // resolución geográfica ya quedó en caché al responder el paso previo.
+        { geoCacheOnly: true },
+      );
       if (input.step === 'SHIPPING') {
         const parsed = checkoutStepDataSchemas.SHIPPING.safeParse(input.data);
         if (!parsed.success) {
@@ -426,6 +434,7 @@ export async function advanceCheckout(
   const quote = await getShippingQuote(db, {
     storeId: store.id,
     subtotal: freshCart.subtotal,
+    currency: freshCart.currency,
     fulfillment: fulfillmentOf(updated.fulfillmentType, updated.addressJson),
     address: updated.addressJson,
   });

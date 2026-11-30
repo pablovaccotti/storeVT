@@ -4,7 +4,13 @@ import { previewShippingCoverage } from '../src/modules/shipping/service.js';
 import type { ShippingRepository } from '../src/modules/shipping/repository.js';
 import type { ShippingQuote } from '../src/modules/storefront/shipping-config.service.js';
 
-const ADDRESS = { province: 'B', city: 'Lanús Oeste', postalCode: '1824' };
+const ADDRESS = {
+  street: 'Calle Falsa',
+  number: '123',
+  province: 'B',
+  city: 'Lanús Oeste',
+  postalCode: '1824',
+};
 
 function quote(overrides: Partial<ShippingQuote> = {}): ShippingQuote {
   return {
@@ -54,6 +60,9 @@ describe('previewShippingCoverage', () => {
           zoneId: 'zone-1',
         },
       ],
+      distanceMeters: null,
+      manualQuote: null,
+      unavailableReason: null,
     });
   });
 
@@ -69,7 +78,62 @@ describe('previewShippingCoverage', () => {
 
     const result = await previewShippingCoverage(repo, 'tenant-1', 'store-1', ADDRESS);
 
-    expect(result).toEqual({ coverage: 'NOT_COVERED', methods: [] });
+    expect(result).toEqual({
+      coverage: 'NOT_COVERED',
+      methods: [],
+      distanceMeters: null,
+      manualQuote: null,
+      unavailableReason: null,
+    });
+  });
+
+  it('devuelve motivo y distancia solo en la cotización manual', async () => {
+    const { repo } = repository({
+      quoteForAddress: vi.fn().mockResolvedValue(
+        quote({
+          coverage: 'MANUAL_QUOTE_REQUIRED',
+          methods: [],
+          manualQuote: {
+            reason: 'OUT_OF_RANGE',
+            distanceMeters: 50_001,
+            whatsappUrl: null,
+            message: 'Fuera del radio: 50.001 m (50,001 km)',
+          },
+        }),
+      ),
+    });
+
+    const result = await previewShippingCoverage(repo, 'tenant-1', 'store-1', ADDRESS);
+
+    expect(result).toMatchObject({
+      coverage: 'MANUAL_QUOTE_REQUIRED',
+      methods: [],
+      manualQuote: {
+        reason: 'OUT_OF_RANGE',
+        distanceMeters: 50_001,
+      },
+    });
+  });
+
+  it('informa el motivo de indisponibilidad sin inventar distancia', async () => {
+    const { repo } = repository({
+      quoteForAddress: vi.fn().mockResolvedValue(
+        quote({
+          coverage: 'RATES_UNAVAILABLE',
+          methods: [],
+          unavailableReason: 'PROVIDER_UNAVAILABLE',
+        }),
+      ),
+    });
+
+    const result = await previewShippingCoverage(repo, 'tenant-1', 'store-1', ADDRESS);
+
+    expect(result).toMatchObject({
+      coverage: 'RATES_UNAVAILABLE',
+      methods: [],
+      manualQuote: null,
+      unavailableReason: 'PROVIDER_UNAVAILABLE',
+    });
   });
 
   it('no cotiza si la tienda no pertenece al tenant', async () => {

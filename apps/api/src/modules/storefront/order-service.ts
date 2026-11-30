@@ -399,19 +399,26 @@ export async function createOrder(
           'El método de envío es obligatorio: confirmá la selección en REVIEW',
         );
       }
-      const quote = await getShippingQuote(tx, {
-        storeId: store.id,
-        subtotal: (subtotalCents / 100).toFixed(2),
-        fulfillment:
-          session.fulfillmentType === 'PICKUP'
-            ? 'pickup'
-            : session.fulfillmentType === 'DELIVERY'
-              ? 'delivery'
-              : session.addressJson === null || session.addressJson === undefined
-                ? null
-                : 'delivery',
-        address: session.addressJson,
-      });
+      const quote = await getShippingQuote(
+        tx,
+        {
+          storeId: store.id,
+          subtotal: (subtotalCents / 100).toFixed(2),
+          currency: cartRow.currency,
+          fulfillment:
+            session.fulfillmentType === 'PICKUP'
+              ? 'pickup'
+              : session.fulfillmentType === 'DELIVERY'
+                ? 'delivery'
+                : session.addressJson === null || session.addressJson === undefined
+                  ? null
+                  : 'delivery',
+          address: session.addressJson,
+        },
+        // Sin I/O de red dentro de la transacción: la cotización por distancia
+        // debe estar en caché desde REVIEW o se falla de forma segura.
+        { geoCacheOnly: true },
+      );
       requireShippingMethod(quote, shippingMethod);
       const currentShippingCents = Math.round(Number(shippingTotalOf(quote, shippingMethod)) * 100);
       assertShippingReviewMatches(session, shippingMethod, currentShippingCents / 100);

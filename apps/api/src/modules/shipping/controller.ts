@@ -6,7 +6,7 @@ import {
 } from '@tienda-saas/validation';
 import { AppError, asyncHandler } from '../../lib/errors.js';
 import { requireDb } from '../../lib/prisma.js';
-import { parseBody, parseQuery, requestContext } from '../../lib/validation.js';
+import { parseBody, requestContext } from '../../lib/validation.js';
 import { createIdentityRepository } from '../identity/repository.js';
 import { createShippingRepository } from './repository.js';
 import {
@@ -60,7 +60,9 @@ export const getHandler = asyncHandler(async (req: Request, res: Response) => {
 export const coverageHandler = asyncHandler(async (req: Request, res: Response) => {
   const tenant = requireTenantContext(req);
   const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
-  const input = parseQuery(shippingCoveragePreviewSchema, req.query);
+  // La dirección viaja en el cuerpo (POST): calle y altura no quedan en la URL
+  // ni en los logs HTTP (B9/M11).
+  const input = parseBody(shippingCoveragePreviewSchema, req.body);
   const { shipping } = repos();
   const coverage = await previewShippingCoverage(shipping, tenant.tenantId, storeId, input);
   res.status(200).json({ data: coverage });

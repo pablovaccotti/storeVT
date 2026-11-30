@@ -288,12 +288,23 @@ export interface ShippingQuoteMethod {
   zoneId: string | null;
 }
 
+export interface ShippingManualQuote {
+  reason: string;
+  distanceMeters: number | null;
+  whatsappUrl: string | null;
+  message: string;
+}
+
 export interface ShippingQuote {
   fulfillment: QuoteFulfillment;
-  coverage: 'ADDRESS_REQUIRED' | 'COVERED' | 'NOT_COVERED' | 'RATES_UNAVAILABLE';
+  coverage:
+    'ADDRESS_REQUIRED' | 'COVERED' | 'NOT_COVERED' | 'RATES_UNAVAILABLE' | 'MANUAL_QUOTE_REQUIRED';
   methods: ShippingQuoteMethod[];
   pickup: { address: string; hours: string; coordinationNote: string };
   freeShipping: { enabled: boolean; threshold: string | null; applied: boolean };
+  distanceMeters?: number | null;
+  manualQuote?: ShippingManualQuote | null;
+  unavailableReason?: string | null;
 }
 
 export interface CheckoutSessionInfo {

@@ -51,7 +51,13 @@ export function createShippingRepository(db: PrismaClient) {
     // probar una dirección desde el panel sin escribir nada.
     quoteForAddress(
       storeId: string,
-      address: { province: string; city: string; postalCode: string },
+      address: {
+        province: string;
+        city: string;
+        postalCode: string;
+        street?: string;
+        number?: string;
+      },
     ) {
       return getShippingQuote(db, {
         storeId,

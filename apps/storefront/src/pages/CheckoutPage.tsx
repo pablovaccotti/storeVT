@@ -73,6 +73,11 @@ const SHIPPING_ISSUES: Record<string, ShippingIssue> = {
     message:
       'La dirección no está dentro de una zona de entrega habilitada. Podés cambiarla o elegir retiro en local.',
   },
+  SHIPPING_MANUAL_QUOTE_REQUIRED: {
+    action: 'address',
+    actionLabel: 'Coordinar por WhatsApp',
+    message: 'La dirección requiere coordinar el envío por WhatsApp antes de confirmar la compra.',
+  },
 };
 
 function shippingIssueOf(err: unknown): ShippingIssue | null {
@@ -603,6 +608,31 @@ export function CheckoutPage() {
                 </label>
               ))}
             </fieldset>
+          ) : shipping?.coverage === 'MANUAL_QUOTE_REQUIRED' ? (
+            <div
+              role="status"
+              className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800"
+            >
+              <p>
+                {shipping.manualQuote?.message ??
+                  'La dirección requiere coordinar el envío por WhatsApp antes de confirmar la compra.'}
+              </p>
+              {shipping.manualQuote?.whatsappUrl ? (
+                <a
+                  className="inline-block underline"
+                  href={shipping.manualQuote.whatsappUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Coordinar envío por WhatsApp
+                </a>
+              ) : (
+                <p>
+                  Escribinos por WhatsApp para coordinar el envío. También podés elegir retiro en
+                  local.
+                </p>
+              )}
+            </div>
           ) : (
             <p
               role="status"

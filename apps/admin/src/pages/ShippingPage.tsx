@@ -30,10 +30,20 @@ const DELIVERY_METHODS: Array<{ method: ShippingZoneMethod['method']; label: str
 ];
 
 const COVERAGE_LABELS: Record<ShippingCoverageStatus, string> = {
-  COVERED: 'La dirección está cubierta por una zona activa.',
+  COVERED: 'La dirección está cubierta automáticamente.',
   ADDRESS_REQUIRED: 'Completá provincia, ciudad y código postal para probar la cobertura.',
   NOT_COVERED: 'Ninguna zona activa cubre esa dirección.',
-  RATES_UNAVAILABLE: 'No hay tarifas activas para esa dirección.',
+  RATES_UNAVAILABLE: 'La cobertura no está disponible en este momento.',
+  MANUAL_QUOTE_REQUIRED: 'La dirección requiere una cotización manual.',
+};
+
+const MANUAL_REASON_LABELS: Record<string, string> = {
+  OUT_OF_RANGE: 'Fuera del radio de entrega',
+  LOW_PRECISION: 'Ubicación imprecisa',
+  AMBIGUOUS_ADDRESS: 'Dirección ambigua',
+  ADDRESS_INCOMPLETE: 'Dirección incompleta',
+  PROVIDER_UNAVAILABLE: 'Proveedor no disponible',
+  CONFIG_MISSING: 'Configuración incompleta',
 };
 
 interface ZoneDraft {
@@ -124,6 +134,8 @@ export function ShippingPage() {
   const [error, setError] = useState<string | null>(null);
   const [coverageDraft, setCoverageDraft] = useState({
     provinceCode: 'B',
+    street: '',
+    number: '',
     city: '',
     postalCode: '',
   });
@@ -203,7 +215,7 @@ export function ShippingPage() {
     setEditingId(null);
     setDraft(zoneDraft());
     coverageSequence.current += 1;
-    setCoverageDraft({ provinceCode: 'B', city: '', postalCode: '' });
+    setCoverageDraft({ provinceCode: 'B', street: '', number: '', city: '', postalCode: '' });
     setCoverage(null);
     setCoverageLoading(false);
     setCoverageError(null);
@@ -348,11 +360,18 @@ export function ShippingPage() {
     if (!tenantId || !storeId || !activeLoaded) {
       return;
     }
+    const street = coverageDraft.street.trim();
+    const number = coverageDraft.number.trim();
     const city = coverageDraft.city.trim();
     const postalCode = coverageDraft.postalCode.trim();
     if (city === '' || postalCode.length < 3) {
       setCoverage(null);
       setCoverageError('Ingresá una ciudad y un código postal de al menos 3 caracteres.');
+      return;
+    }
+    if ((street === '') !== (number === '')) {
+      setCoverage(null);
+      setCoverageError('Para probar la cobertura por distancia ingresá calle y altura juntas.');
       return;
     }
     const targetStoreId = storeId;
@@ -365,6 +384,7 @@ export function ShippingPage() {
         province: coverageDraft.provinceCode,
         city,
         postalCode,
+        ...(street !== '' ? { street, number } : {}),
       });
       if (
         sequence !== coverageSequence.current ||
@@ -431,7 +451,13 @@ export function ShippingPage() {
               setNotice(null);
               setError(null);
               coverageSequence.current += 1;
-              setCoverageDraft({ provinceCode: 'B', city: '', postalCode: '' });
+              setCoverageDraft({
+                provinceCode: 'B',
+                street: '',
+                number: '',
+                city: '',
+                postalCode: '',
+              });
               setCoverage(null);
               setCoverageLoading(false);
               setCoverageError(null);
@@ -675,7 +701,7 @@ export function ShippingPage() {
               Verificá con qué zona y tarifa se cotiza una dirección. La prueba usa las mismas
               reglas del checkout y no guarda datos.
             </p>
-            <div className="mt-3 grid gap-4 md:grid-cols-4">
+            <div className="mt-3 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               <Field label="Provincia">
                 <SelectInput
                   value={coverageDraft.provinceCode}
@@ -689,6 +715,24 @@ export function ShippingPage() {
                     </option>
                   ))}
                 </SelectInput>
+              </Field>
+              <Field label="Calle (opcional)">
+                <TextInput
+                  value={coverageDraft.street}
+                  maxLength={120}
+                  onChange={(event) =>
+                    setCoverageDraft({ ...coverageDraft, street: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Altura (opcional)">
+                <TextInput
+                  value={coverageDraft.number}
+                  maxLength={20}
+                  onChange={(event) =>
+                    setCoverageDraft({ ...coverageDraft, number: event.target.value })
+                  }
+                />
               </Field>
               <Field label="Ciudad o localidad">
                 <TextInput
@@ -715,6 +759,10 @@ export function ShippingPage() {
                 </Button>
               </div>
             </div>
+            <p className="mt-2 text-xs text-slate-500">
+              Con calle y altura se prueba la cobertura automática por distancia. Sin ellas solo se
+              verifican las zonas explícitas y la respuesta puede requerir cotización manual.
+            </p>
 
             {coverageError && (
               <p role="alert" className="mt-3 text-sm text-red-600">
@@ -737,6 +785,43 @@ export function ShippingPage() {
                       );
                     })}
                   </ul>
+                )}
+                {coverage.coverage === 'COVERED' && coverage.distanceMeters !== null && (
+                  <p className="mt-2 text-slate-700">
+                    Distancia por ruta: {coverage.distanceMeters.toLocaleString('es-AR')} m
+                  </p>
+                )}
+                {coverage.coverage === 'MANUAL_QUOTE_REQUIRED' && coverage.manualQuote && (
+                  <div className="mt-2 space-y-1 text-slate-700">
+                    <p>
+                      Motivo:{' '}
+                      {MANUAL_REASON_LABELS[coverage.manualQuote.reason] ??
+                        coverage.manualQuote.reason}
+                    </p>
+                    {coverage.manualQuote.distanceMeters !== null && (
+                      <p>
+                        Distancia por ruta:{' '}
+                        {coverage.manualQuote.distanceMeters.toLocaleString('es-AR')} m
+                      </p>
+                    )}
+                    <p>{coverage.manualQuote.message}</p>
+                    {coverage.manualQuote.whatsappUrl && (
+                      <a
+                        className="inline-block underline"
+                        href={coverage.manualQuote.whatsappUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Coordinar por WhatsApp
+                      </a>
+                    )}
+                  </div>
+                )}
+                {coverage.coverage === 'RATES_UNAVAILABLE' && coverage.unavailableReason && (
+                  <p className="mt-2 text-slate-700">
+                    Motivo:{' '}
+                    {MANUAL_REASON_LABELS[coverage.unavailableReason] ?? coverage.unavailableReason}
+                  </p>
                 )}
               </div>
             )}

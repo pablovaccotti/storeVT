@@ -668,9 +668,14 @@ export const shippingSettingsSchema = z
 
 export type ShippingSettingsInput = z.infer<typeof shippingSettingsSchema>;
 
-// Prueba de cobertura del panel: reutiliza exactamente la dirección que exige
-// el checkout (provincia, ciudad y código postal), sin persistir nada.
-export const shippingCoveragePreviewSchema = shippingQuoteAddressSchema;
+// Prueba de cobertura del panel: exige la dirección mínima de la cotización
+// (provincia, ciudad y código postal) y acepta calle/altura opcionales para
+// probar también la cobertura automática por distancia. Si la dirección queda
+// incompleta, la respuesta es manual y nunca se inventa una cobertura.
+export const shippingCoveragePreviewSchema = shippingQuoteAddressSchema.extend({
+  street: z.string().trim().max(120).optional(),
+  number: z.string().trim().max(20).optional(),
+});
 
 export type ShippingCoveragePreviewInput = z.infer<typeof shippingCoveragePreviewSchema>;
 

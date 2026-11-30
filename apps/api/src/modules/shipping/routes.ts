@@ -12,10 +12,13 @@ const admin = [noStore, requireAuth, requireTenant, requireRole('OWNER', 'ADMIN'
 
 shippingRouter.get('/tenants/:tenantId/stores/:storeId/shipping', ...admin, controller.getHandler);
 
-// Prueba de cobertura para una dirección (solo lectura, sin CSRF).
-shippingRouter.get(
+// Prueba de cobertura para una dirección completa. Es solo lectura, pero usa
+// POST con cuerpo para no exponer calle, altura ni dirección en la URL/logs.
+// Se exige CSRF por ser un POST autenticado del panel.
+shippingRouter.post(
   '/tenants/:tenantId/stores/:storeId/shipping/coverage',
   ...admin,
+  requireCsrf,
   controller.coverageHandler,
 );
 

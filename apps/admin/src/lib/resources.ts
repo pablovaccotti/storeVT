@@ -184,7 +184,15 @@ export interface ShippingZoneBody {
 }
 
 export type ShippingCoverageStatus =
-  'ADDRESS_REQUIRED' | 'COVERED' | 'NOT_COVERED' | 'RATES_UNAVAILABLE';
+  'ADDRESS_REQUIRED' | 'COVERED' | 'NOT_COVERED' | 'RATES_UNAVAILABLE' | 'MANUAL_QUOTE_REQUIRED';
+
+export type ShippingManualQuoteReason =
+  | 'OUT_OF_RANGE'
+  | 'LOW_PRECISION'
+  | 'AMBIGUOUS_ADDRESS'
+  | 'ADDRESS_INCOMPLETE'
+  | 'PROVIDER_UNAVAILABLE'
+  | 'CONFIG_MISSING';
 
 export interface ShippingCoverage {
   coverage: ShippingCoverageStatus;
@@ -194,6 +202,14 @@ export interface ShippingCoverage {
     total: string;
     zoneId: string | null;
   }>;
+  distanceMeters: number | null;
+  manualQuote: {
+    reason: ShippingManualQuoteReason;
+    distanceMeters: number | null;
+    whatsappUrl: string | null;
+    message: string;
+  } | null;
+  unavailableReason: ShippingManualQuoteReason | null;
 }
 
 // Pedidos (B7.3a): lectura administrativa por tenant.
@@ -337,15 +353,21 @@ export const getShipping = (tenantId: string, storeId: string): Promise<Shipping
 export const getShippingCoverage = (
   tenantId: string,
   storeId: string,
-  address: { province: string; city: string; postalCode: string },
+  address: {
+    province: string;
+    city: string;
+    postalCode: string;
+    street?: string;
+    number?: string;
+  },
 ): Promise<ShippingCoverage> =>
-  apiGet(
-    `/tenants/${tenantId}/stores/${storeId}/shipping/coverage${toQuery({
-      province: address.province,
-      city: address.city,
-      postalCode: address.postalCode,
-    })}`,
-  );
+  apiPost(`/tenants/${tenantId}/stores/${storeId}/shipping/coverage`, {
+    province: address.province,
+    city: address.city,
+    postalCode: address.postalCode,
+    ...(address.street ? { street: address.street } : {}),
+    ...(address.number ? { number: address.number } : {}),
+  });
 
 export const updateShippingSettings = (
   tenantId: string,

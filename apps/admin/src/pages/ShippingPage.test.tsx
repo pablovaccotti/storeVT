@@ -167,6 +167,9 @@ describe('ShippingPage', () => {
           zoneId: 'zone-1',
         },
       ],
+      distanceMeters: null,
+      manualQuote: null,
+      unavailableReason: null,
     };
     vi.mocked(api.getShipping).mockResolvedValue(admin);
     vi.mocked(api.getShippingCoverage).mockResolvedValue(coverage);
@@ -183,6 +186,61 @@ describe('ShippingPage', () => {
       city: 'Lanús Oeste',
       postalCode: '1824',
     });
+  });
+
+  it('envía calle y altura y muestra motivo y distancia de la cotización manual', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getShipping).mockResolvedValue(shippingAdmin('Tienda 1'));
+    vi.mocked(api.getShippingCoverage).mockResolvedValue({
+      coverage: 'MANUAL_QUOTE_REQUIRED',
+      methods: [],
+      distanceMeters: 50_001,
+      manualQuote: {
+        reason: 'OUT_OF_RANGE',
+        distanceMeters: 50_001,
+        whatsappUrl: 'https://wa.me/5491100000000',
+        message: 'La distancia por ruta es de 50.001 m (50,001 km).',
+      },
+      unavailableReason: null,
+    });
+    renderPage();
+
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    await user.type(screen.getByLabelText('Calle (opcional)'), 'Calle Falsa');
+    await user.type(screen.getByLabelText('Altura (opcional)'), '123');
+    await user.type(screen.getByLabelText('Ciudad o localidad'), 'Quilmes');
+    await user.type(screen.getByLabelText('Código postal'), '1878');
+    await user.click(screen.getByRole('button', { name: 'Probar' }));
+
+    expect(await screen.findByText(/Fuera del radio de entrega/)).toBeInTheDocument();
+    expect(screen.getByText(/50\.001 m \(50,001 km\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Motivo: Fuera del radio de entrega/)).toBeInTheDocument();
+    expect(api.getShippingCoverage).toHaveBeenCalledWith('t1', 's1', {
+      province: 'B',
+      city: 'Quilmes',
+      postalCode: '1878',
+      street: 'Calle Falsa',
+      number: '123',
+    });
+  });
+
+  it('no consulta la cobertura si se ingresa calle sin altura', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getShipping).mockResolvedValue(shippingAdmin('Tienda 1'));
+    renderPage();
+
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    await user.type(screen.getByLabelText('Calle (opcional)'), 'Calle Falsa');
+    await user.type(screen.getByLabelText('Ciudad o localidad'), 'Quilmes');
+    await user.type(screen.getByLabelText('Código postal'), '1878');
+    await user.click(screen.getByRole('button', { name: 'Probar' }));
+
+    expect(
+      await screen.findByText(
+        'Para probar la cobertura por distancia ingresá calle y altura juntas.',
+      ),
+    ).toBeInTheDocument();
+    expect(api.getShippingCoverage).not.toHaveBeenCalled();
   });
 
   it('no consulta la cobertura sin ciudad o código postal suficiente', async () => {

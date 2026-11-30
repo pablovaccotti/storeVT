@@ -111,6 +111,12 @@ export async function previewShippingCoverage(
       total: method.total,
       zoneId: method.zoneId,
     })),
+    // Motivo y distancia solo cuando corresponden: la cotización manual los
+    // calcula el backend y la indisponibilidad conserva su causa. No se
+    // devuelve ninguna distancia para una dirección inválida o no resuelta.
+    distanceMeters: quote.distanceMeters ?? null,
+    manualQuote: quote.manualQuote ?? null,
+    unavailableReason: quote.unavailableReason ?? null,
   };
 }
 

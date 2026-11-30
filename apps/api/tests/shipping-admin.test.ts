@@ -1,6 +1,7 @@
 import request from 'supertest';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
+import { resetGeoResolver, setGeoResolverForTests } from '../src/modules/geo/index.js';
 import {
   authedHeaders,
   cleanCatalogTables,
@@ -84,6 +85,11 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await cleanCatalogTables();
+});
+
+afterEach(() => {
+  resetGeoResolver();
+  vi.unstubAllEnvs();
 });
 
 describe('admin de envíos', () => {
@@ -171,9 +177,15 @@ describe('admin de envíos', () => {
     const zoneId = created.body.data.zone.id as string;
 
     const covered = await request(app)
-      .get(`${shippingPath(shopA)}/coverage`)
-      .query({ province: 'B', city: 'Lanús Oeste', postalCode: '1824' })
-      .set(authedHeaders(shopA.cookies))
+      .post(`${shippingPath(shopA)}/coverage`)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({
+        street: 'Calle Falsa',
+        number: '123',
+        province: 'B',
+        city: 'Lanús Oeste',
+        postalCode: '1824',
+      })
       .expect(200);
     expect(covered.headers['cache-control']).toBe('no-store');
     expect(covered.body.data).toEqual({
@@ -192,20 +204,96 @@ describe('admin de envíos', () => {
           zoneId,
         },
       ],
+      distanceMeters: null,
+      manualQuote: null,
+      unavailableReason: null,
     });
 
     const notCovered = await request(app)
-      .get(`${shippingPath(shopA)}/coverage`)
-      .query({ province: 'B', city: 'La Plata', postalCode: '1900' })
-      .set(authedHeaders(shopA.cookies))
+      .post(`${shippingPath(shopA)}/coverage`)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({ province: 'B', city: 'La Plata', postalCode: '1900' })
       .expect(200);
-    expect(notCovered.body.data).toEqual({ coverage: 'NOT_COVERED', methods: [] });
+    expect(notCovered.body.data).toEqual({
+      coverage: 'NOT_COVERED',
+      methods: [],
+      distanceMeters: null,
+      manualQuote: null,
+      unavailableReason: null,
+    });
 
     const listed = await request(app)
       .get(shippingPath(shopA))
       .set(authedHeaders(shopA.cookies))
       .expect(200);
     expect(listed.body.data.zones).toHaveLength(1);
+  });
+
+  it('prueba una dirección completa y devuelve motivo y distancia manual', async () => {
+    vi.stubEnv('SHIPPING_LANUS_PRICE', '5000');
+    vi.stubEnv('SHIPPING_DISTANCE_PRICE', '8000');
+    vi.stubEnv('SHIPPING_WHATSAPP_NUMBER', '5491100000000');
+    vi.stubEnv('SHIPPING_MAX_ROUTE_METERS', '50000');
+    setGeoResolverForTests({
+      resolve: async () => ({
+        status: 'RESOLVED',
+        reason: null,
+        isLanusPartido: false,
+        distanceMeters: 50_001,
+        geocode: null,
+      }),
+    });
+
+    const res = await request(app)
+      .post(`${shippingPath(shopA)}/coverage`)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({
+        street: 'Calle Falsa',
+        number: '123',
+        province: 'B',
+        city: 'Quilmes',
+        postalCode: '1878',
+      })
+      .expect(200);
+
+    expect(res.body.data).toMatchObject({
+      coverage: 'MANUAL_QUOTE_REQUIRED',
+      methods: [],
+      manualQuote: {
+        reason: 'OUT_OF_RANGE',
+        distanceMeters: 50_001,
+      },
+    });
+    expect(res.body.data.manualQuote.message).toContain('50.001 m');
+    expect(res.body.data.manualQuote.message).not.toContain('50,0 km');
+  });
+
+  it('no inventa cobertura automática si la dirección está incompleta', async () => {
+    vi.stubEnv('SHIPPING_LANUS_PRICE', '5000');
+    vi.stubEnv('SHIPPING_DISTANCE_PRICE', '8000');
+    vi.stubEnv('SHIPPING_WHATSAPP_NUMBER', '');
+    setGeoResolverForTests({
+      resolve: async () => ({
+        status: 'UNRELIABLE',
+        reason: 'ADDRESS_INCOMPLETE',
+        isLanusPartido: false,
+        distanceMeters: null,
+        geocode: null,
+      }),
+    });
+
+    const res = await request(app)
+      .post(`${shippingPath(shopA)}/coverage`)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({ province: 'B', city: 'Quilmes', postalCode: '1878' })
+      .expect(200);
+
+    expect(res.body.data).toMatchObject({
+      coverage: 'MANUAL_QUOTE_REQUIRED',
+      methods: [],
+      manualQuote: { reason: 'ADDRESS_INCOMPLETE', distanceMeters: null },
+    });
+    expect(res.body.data.manualQuote.message).toContain('calle o la altura');
   });
 
   it('actualiza una zona existente', async () => {
@@ -298,9 +386,9 @@ describe('admin de envíos', () => {
 
     await request(app).get(shippingPath(shopA)).set(authedHeaders(staffCookies)).expect(403);
     await request(app)
-      .get(`${shippingPath(shopA)}/coverage`)
-      .query({ province: 'B', city: 'Lanús Oeste', postalCode: '1824' })
-      .set(authedHeaders(staffCookies))
+      .post(`${shippingPath(shopA)}/coverage`)
+      .set(authedHeaders(staffCookies, true))
+      .send({ province: 'B', city: 'Lanús Oeste', postalCode: '1824' })
       .expect(403);
     await request(app)
       .put(shippingPath(shopA))
@@ -311,18 +399,25 @@ describe('admin de envíos', () => {
 
   it('valida la dirección mínima de la cobertura', async () => {
     const incomplete = await request(app)
-      .get(`${shippingPath(shopA)}/coverage`)
-      .query({ province: 'B' })
-      .set(authedHeaders(shopA.cookies))
+      .post(`${shippingPath(shopA)}/coverage`)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({ province: 'B' })
       .expect(400);
     expect(incomplete.body.error.code).toBe('VALIDATION_ERROR');
 
     const shortPostalCode = await request(app)
-      .get(`${shippingPath(shopA)}/coverage`)
-      .query({ province: 'B', city: 'Lanús Oeste', postalCode: '12' })
-      .set(authedHeaders(shopA.cookies))
+      .post(`${shippingPath(shopA)}/coverage`)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({ province: 'B', city: 'Lanús Oeste', postalCode: '12' })
       .expect(400);
     expect(shortPostalCode.body.error.code).toBe('VALIDATION_ERROR');
+
+    // POST autenticado sin CSRF: no se procesa la dirección.
+    await request(app)
+      .post(`${shippingPath(shopA)}/coverage`)
+      .set(authedHeaders(shopA.cookies))
+      .send({ province: 'B', city: 'Lanús Oeste', postalCode: '1824' })
+      .expect(403);
   });
 
   it('no cotiza zonas inactivas ni métodos sin tarifa activa', async () => {
@@ -337,11 +432,17 @@ describe('admin de envíos', () => {
       .expect(201);
 
     const coverage = await request(app)
-      .get(`${shippingPath(shopA)}/coverage`)
-      .query({ province: 'B', city: 'Lanús Oeste', postalCode: '1824' })
-      .set(authedHeaders(shopA.cookies))
+      .post(`${shippingPath(shopA)}/coverage`)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({ province: 'B', city: 'Lanús Oeste', postalCode: '1824' })
       .expect(200);
-    expect(coverage.body.data).toEqual({ coverage: 'RATES_UNAVAILABLE', methods: [] });
+    expect(coverage.body.data).toEqual({
+      coverage: 'RATES_UNAVAILABLE',
+      methods: [],
+      distanceMeters: null,
+      manualQuote: null,
+      unavailableReason: null,
+    });
   });
 
   it('no permite editar una zona de otra tienda ni de otro tenant', async () => {

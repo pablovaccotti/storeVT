@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { getEnv } from './config/env.js';
 import { getLogger } from './lib/logger.js';
 import { createApp } from './app.js';
+import { geoConfigSummary, readGeoConfig } from './modules/geo/config.js';
 
 // El .env se resuelve desde la ubicación de este archivo (raíz del repo),
 // no desde el directorio de trabajo: `npm run -w` ejecuta con cwd del
@@ -18,5 +19,14 @@ const env = getEnv();
 const app = createApp();
 
 app.listen(env.PORT, () => {
-  getLogger().info({ port: env.PORT, prefix: env.API_PREFIX }, 'API en marcha');
+  // Resumen sanitizado: informa si la cobertura por distancia está configurada
+  // sin registrar claves, coordenadas ni direcciones (B9/M8).
+  getLogger().info(
+    {
+      port: env.PORT,
+      prefix: env.API_PREFIX,
+      geo: geoConfigSummary(readGeoConfig()),
+    },
+    'API en marcha',
+  );
 });
