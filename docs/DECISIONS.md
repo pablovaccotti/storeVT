@@ -745,3 +745,52 @@ variantId])` (agregar dos veces la misma variante suma cantidad, nunca
   negocio defina un flujo explícito. El alta sigue aceptando `OWNER` como antes;
   restringirla o agregar transferencia requiere una decisión de negocio. La
   integración PostgreSQL de PATCH/DELETE sigue pendiente.
+
+## D42 — Motor geográfico Geoapify y política de cobertura por distancia
+
+- Fecha: 2026-11-28. Estado: aceptada e implementada con flag apagado; sin
+  migraciones ni activación comercial.
+- Contexto: la cobertura por distancia de 50 km necesita un proveedor externo,
+  configuración validada, caché y controles de resiliencia. La revisión técnica
+  detectó riesgo de degradar todas las tiendas ante una configuración
+  incompleta (M7) y varios defectos de caché, timeout, mensajes y probador
+  administrativo.
+- Decisión:
+  1. **Proveedor**: Geoapify para geocodificación y ruteo vehicular, detrás de
+     las interfaces `GeocodingProvider`/`RoutingProvider`; el dominio de
+     checkout no conoce al proveedor. Se puede sustituir sin cambiar precios,
+     pedidos ni esquema.
+  2. **Aislamiento multi-tenant (M7)**: la cobertura por distancia solo aplica
+     a `SHIPPING_DISTANCE_STORE_ID`. Si falta esa tienda con el flag activo, el
+     arranque falla con un error de configuración sanitizado y las demás tiendas
+     conservan su comportamiento por zonas; nunca se degrada a `CONFIG_MISSING`
+     global ni se responde 503 por una configuración ajena.
+  3. **Configuración (M8)**: validación Zod estricta de coordenadas, tiempos,
+     reintentos, TTL, capacidad, confianza, distancia, tarifas, WhatsApp, tienda
+     y clave. Con el flag activo se exigen tienda, origen, clave y al menos una
+     tarifa. Los errores de arranque solo nombran variables, nunca valores ni la
+     API Key. No hay defaults silenciosos para valores inválidos.
+  4. **Caché (M6)**: en memoria, TTL/LRU, clave por tienda y dirección
+     normalizada. `RESOLVED` usa el TTL normal; `UNRELIABLE` (baja precisión o
+     ambigüedad) usa un TTL corto (5 min por defecto). Los fallos transitorios
+     del proveedor no se cachean. Límite de memoria y evicción LRU.
+  5. **Resiliencia (M9)**: deadline total compartido por geocodificación y
+     ruteo, timeout por solicitud, reintentos acotados con backoff y jitter,
+     respeto de `Retry-After`, circuit breaker por instancia de proveedor,
+     límite de concurrencia y presupuesto diario. Los errores quedan tipados y
+     no exponen URL, clave ni cuerpo del proveedor.
+  6. **Regla comercial**: las zonas explícitas tienen prioridad; el retiro es
+     ARS 0; dentro del radio se aplica la tarifa configurada; fuera del radio o
+     con datos insuficientes se deriva a cotización manual por WhatsApp. El
+     backend recalcula siempre; el cliente no envía distancia, cobertura ni
+     precio. La cobertura por distancia solo se expresa en ARS.
+  7. **Prueba administrativa (M11)**: POST con cuerpo para enviar calle y
+     altura, sin PII en query ni logs; permisos OWNER/ADMIN y alcance por tienda.
+     Devuelve cobertura, motivo y distancia cuando corresponde.
+  8. **Hook de pruebas (B6)**: `setGeoResolverForTests` solo existe en
+     `test`/`development`; no puede sustituir el resolutor en producción.
+- Consecuencias: no hay migración ni cambio de schema; la caché es local a una
+  instancia y el flag sigue apagado. La activación comercial requiere tarifas,
+  coordenadas, número de WhatsApp, clave y atribución aprobadas, además de E2E
+  en base aislada. Persistencia multi-instancia y auditoría geográfica quedan
+  como propuesta futura en `docs/SHIPPING_DISTANCE.md`.

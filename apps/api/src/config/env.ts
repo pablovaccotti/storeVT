@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { assertGeoConfigReady, readGeoConfig } from '../modules/geo/config.js';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -19,6 +20,28 @@ const envSchema = z.object({
   CHECKOUT_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   RESERVATION_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(30),
   RESERVATION_TTL_MANUAL_MINUTES: z.coerce.number().int().min(1).max(10080).default(60),
+  // Cobertura por distancia (opcional). Se interpretan en
+  // `modules/geo/config.ts`; se declaran aquí para que el arranque falle si
+  // el esquema general cambia y para dejar documentadas las variables.
+  SHIPPING_DISTANCE_ENABLED: z.string().default('false'),
+  SHIPPING_DISTANCE_STORE_ID: z.string().default(''),
+  SHIPPING_ORIGIN_LAT: z.string().default(''),
+  SHIPPING_ORIGIN_LNG: z.string().default(''),
+  SHIPPING_LANUS_PRICE: z.string().default(''),
+  SHIPPING_DISTANCE_PRICE: z.string().default(''),
+  SHIPPING_MAX_ROUTE_METERS: z.string().default('50000'),
+  SHIPPING_WHATSAPP_NUMBER: z.string().default(''),
+  GEOAPIFY_API_KEY: z.string().default(''),
+  GEOAPIFY_TIMEOUT_MS: z.string().default('3000'),
+  GEOAPIFY_MAX_RETRIES: z.string().default('1'),
+  GEOAPIFY_RETRY_DELAY_MS: z.string().default('200'),
+  GEOAPIFY_MIN_CONFIDENCE: z.string().default('0.8'),
+  GEOAPIFY_TOTAL_DEADLINE_MS: z.string().default('8000'),
+  GEOAPIFY_MAX_CONCURRENT: z.string().default('5'),
+  GEOAPIFY_DAILY_CREDIT_BUDGET: z.string().default('3000'),
+  SHIPPING_GEO_CACHE_TTL_MS: z.string().default('86400000'),
+  SHIPPING_GEO_UNRELIABLE_CACHE_TTL_MS: z.string().default('300000'),
+  SHIPPING_GEO_CACHE_MAX_ENTRIES: z.string().default('500'),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -28,6 +51,10 @@ let cached: Env | null = null;
 export function getEnv(): Env {
   if (!cached) {
     cached = envSchema.parse(process.env);
+    // Validación de arranque de la configuración geográfica (M7/M8): un valor
+    // inválido o una combinación incompleta con el flag activo detiene el
+    // proceso con un mensaje sanitizado, antes de aceptar solicitudes.
+    assertGeoConfigReady(readGeoConfig(process.env));
   }
   return cached;
 }
