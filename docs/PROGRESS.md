@@ -1,5 +1,113 @@
 # Bitácora de progreso
 
+## 2026-11-25 (sesión 50) — Migración 16 aplicada en DEV y smoke tests
+
+### Alcance autorizado
+
+- Ventana completa de DEV autorizada por el usuario: detener aplicaciones,
+  backup y restauración de prueba, migración 16, verificación, arranque del
+  código `89aa6f5` y smoke tests.
+- Sin producción, sin TEST compartida, sin seeds, sin SQL de esquema, sin
+  cambios de credenciales ni de `.env`.
+- Sin commit nuevo: la documentación de esta sesión queda sin versionar.
+
+### Ejecutado por fase
+
+- **Fase 0 (identidad):** repositorio
+  `C:\Users\pablovt\Desktop\proyectos\tienda_shopify`, rama `master`, HEAD
+  `89aa6f565622441a635059da9947b4ce0b2e7b8f`; 0 staged, 0 unstaged y los 11
+  artefactos no rastreados intactos. Base `ecommerce_saas_dev`, usuario
+  `postgres`, sin recovery, puerto 5432; 15/15 migraciones aplicadas, 0
+  incompletas/revertidas, 1 pendiente (`20261021130000_shipping_zones`),
+  checksums 15/15 coincidentes, 23 tablas, 0 stock negativo, 0 configuraciones
+  y 3 columnas legacy. Datos: 1 tenant, 1 store, 2 usuarios, 50 productos, 58
+  variantes, 0 pedidos, 2 carritos, 0 checkouts, 50 movimientos y 91 auditorías.
+- **Fase 1 (congelamiento):** `docker compose stop admin api storefront` con
+  código 0. PostgreSQL quedó corriendo. `pg_stat_activity` sin conexiones
+  ajenas antes ni después.
+- **Fase 2 (backup):** `backups/ecommerce_saas_dev_pre16_20261125_143453.dump`,
+  86.545 bytes, SHA-256
+  `D36F5BC7F9ABDCD42D4A57CE0E5B635F05E70D10CE0BF28CB6942A82DB56B60D`. TOC
+  legible con 23 tablas, 23 entradas `TABLE DATA` y 15 filas de
+  `_prisma_migrations`.
+- **Fase 3 (restauración de prueba):** base descartable
+  `storevt_restore_verify_20261125_143453` restaurada con
+  `pg_restore --exit-on-error --single-transaction --no-owner --no-privileges`
+  (código 0). Resultado: 15/15 migraciones, 23 tablas, 0 incompletas/revertidas,
+  0 stock negativo, 0 configuraciones, 3 columnas legacy, 0 tablas de zonas y
+  conteos idénticos a DEV (`1|1|2|50|58|0|2|0|50|91`). Evidencia en
+  `backups/verify_dev_pre16_20261125_143453.txt`. La base descartable se eliminó
+  y no se reutilizó.
+- **Fase 4 (preflight):** `prisma migrate status` con 16 migraciones
+  encontradas, exactamente la 16 pendiente; checksums 15/15, esquema
+  `23|3|0|0|0|0|0` (tablas, legacy, zonas, `fulfillmentType`, enum, stock
+  negativo, configuraciones) y 0 conexiones ajenas.
+- **Fase 5 (migración):** `npx prisma migrate deploy` aplicó
+  `20261021130000_shipping_zones` con código 0 ("All migrations have been
+  successfully applied").
+- **Fase 6 (verificación):** `prisma migrate status` → "Database schema is up to
+  date!"; 16/16 aplicadas, 0 incompletas/revertidas, 25 tablas,
+  `shipping_zones` y `shipping_zone_methods` presentes, 0 columnas legacy, enum
+  `FulfillmentType` presente, `fulfillmentType` nullable en `checkout_sessions`
+  y `orders`, `freeShippingEnabled` NOT NULL con default `false`, constraint
+  legacy eliminada, 0 stock negativo, 0 zonas/métodos y datos comerciales
+  preservados (`1|1|2|50|58|0|2|0|50|91`). Checksums 16/16 coincidentes,
+  incluida la 16 con SHA-256
+  `3605CADBCC8D7E891389B037D3C41C2DF87B8DCC30778F15DD6BE72CFAAE1AE1`.
+- **Fase 7 (arranque):** `docker compose up -d api admin storefront`; los tres
+  contenedores quedaron `running|healthy` y PostgreSQL no se reinició. El
+  cliente Prisma de la imagen ya contenía `ShippingZone` y `FulfillmentType`;
+  no hizo falta regenerar ni modificar archivos.
+- **Fase 8 (smoke tests):** 30/30 comprobaciones HTTP en verde:
+  - Admin: login 200, `/auth/me` 200, tenant OWNER, tienda `tienda`, 50
+    productos, detalle de producto, 50 movimientos, alertas (8 sin stock y 8
+    bajo stock), resumen/listado de pedidos (0), auditoría y configuración de
+    envíos inicial (0 zonas).
+  - Envíos: configuración de retiro 200; envío gratis rechazado con 400; alta
+    de zona `SMOKE-*` 201; cobertura `COVERED` con `local_delivery` a
+    `1500.00`.
+  - Storefront: tienda, catálogo, ficha con variante disponible (stock 20),
+    carrito con subtotal `9999.00`.
+  - Checkout: inicio 201, contacto, dirección con `fulfillment=delivery`,
+    envío `local_delivery` (cobertura `COVERED`, `1500.00`), pago `cash`,
+    REVIEW con subtotal `9999.00`, envío `1500.00` y total `11499.00`;
+    transición inválida rechazada con 422; cancelación de checkout 200 y
+    carrito vaciado 200.
+  - No se creó pedido: el flujo disponible no permite aislarlo y limpiarlo sin
+    dejar pedidos, reservas ni movimientos persistentes. Se omitió y se informa
+    como pendiente de E2E.
+- **Limpieza de datos de prueba:** se eliminaron por ID la zona/método, la
+  configuración de envíos, el carrito y la sesión de checkout creados por las
+  pruebas. Estado final: 2 carritos (los previos), 0 checkouts, 0 zonas, 0
+  métodos, 0 configuraciones, 0 pedidos, 50 productos, 58 variantes y 0 stock
+  negativo.
+- **Datos persistentes inevitables:** `audit_log` pasó de 91 a 104 entradas por
+  los inicios de sesión y las acciones de envíos de los smoke tests. No se
+  borraron porque la auditoría es append-only. Las sesiones de login también
+  quedan registradas.
+- **Logs:** sin errores en API, admin ni storefront durante la ventana.
+
+### Estado actual
+
+- DEV: **16/16 migraciones, 25 tablas**, esquema 16 verificado, datos
+  comerciales preservados y servicios `api`, `admin` y `storefront` activos y
+  saludables con el código `89aa6f5`.
+- Commit `89aa6f5` en `master`; sin cambios staged ni unstaged relacionados con
+  la implementación. Los 11 artefactos no rastreados siguen intactos.
+- Rollback: existe backup pre-16 restaurado y verificado; la migración no tiene
+  `down.sql`, por lo que una reversión exige restaurar ese dump y volver al
+  código `5b2f943`.
+
+### Próxima tarea concreta
+
+- Versionar esta documentación en un commit posterior (no autorizado en esta
+  sesión).
+- Cargar tarifas comerciales reales, definir zonas y ejecutar el E2E de compra
+  completo, incluida la creación y confirmación de un pedido de prueba con
+  alcance de limpieza definido.
+- Aplicar la misma ventana a la TEST compartida de 5432 si se decide mantenerla
+  alineada.
+
 ## 2026-11-25 (sesión 49) — Migración 16 aplicada y verificada en TEST aislado
 
 ### Alcance autorizado

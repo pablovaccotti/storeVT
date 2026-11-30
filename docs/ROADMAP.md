@@ -31,8 +31,11 @@ ejecutadas y criterio de salida cumplido).
 > Actualización 2026-11-23: admin **73/73**, validation **49/49** y corrida
 > dirigida API **22/22**; cobertura de envíos (B7.2) y gestión de equipo (B8.1)
 > implementadas sin migración. PostgreSQL y E2E siguen pendientes.
-> Actualización 2026-11-25: migración 16 aplicada en el TEST aislado; DEV y la
-> TEST compartida siguen en 15/15 a la espera de autorización.
+> Actualización 2026-11-25: migración 16 aplicada en el TEST aislado y, tras la
+> ventana autorizada, también en **DEV (16/16, 25 tablas)** con el commit
+> `89aa6f5`; la TEST compartida sigue en 15/15. Smoke tests de DEV **30/30**
+> (admin, envíos, storefront y checkout con entrega). El E2E de navegador sigue
+> pendiente.
 >
 > **Revisión pre-commit 2026-10-22**: se corrigieron salida del checkout sin
 > tarifas, carreras de carga/guardado en admin, regla `price > 0`, ciudad
@@ -42,8 +45,8 @@ ejecutadas y criterio de salida cumplido).
 > pedidos pasó **40/40** (25 + 15) en una sola ejecución contra
 > `ecommerce_saas_concurrency_test` (16/16, 25 tablas), sin reintentos; no se
 > reejecutó la suite completa (204/204 histórica) ni el E2E. Al 2026-11-25 la
-> migración 16 está aplicada solo en el TEST aislado (16/16); DEV y la TEST
-> compartida conservan 15/15 y 23 tablas.
+> migración 16 está aplicada en el TEST aislado y en DEV (16/16); la TEST
+> compartida conserva 15/15 y 23 tablas.
 
 ## Fase 0 — Auditoría y planificación — `verificada` (2026-10-14)
 
@@ -175,10 +178,10 @@ inventario y alertas, reportes por períodos. Cálculos validados en servidor.
 
 > Parcial implementado 2026-10-21: zonas manuales, retiro sin dirección y
 > administración de configuración/tarifas (API y `/envios`). La migración
-> `20261021130000_shipping_zones` quedó aplicada y verificada el 2026-11-25
-> **solo en el TEST aislado de 5433** (16/16, preflight 13/13 y suites HTTP
-> 22/22); DEV y la TEST compartida siguen en 15/15 y el código nuevo no debe
-> desplegarse allí antes de migrar. `docs/SHIPPING.md` documenta el alcance real
+> `20261021130000_shipping_zones` quedó aplicada y verificada el 2026-11-25 en
+> el TEST aislado de 5433 y en **DEV** (16/16, 25 tablas; smoke tests 30/30);
+> la TEST compartida sigue en 15/15 y el código nuevo no debe desplegarse allí
+> antes de migrar. `docs/SHIPPING.md` documenta el alcance real
 > y las decisiones faltantes. Faltan tarifas comerciales reales, cupones,
 > seguimiento, configuración de pagos, plantillas visuales y panel comercial.
 > El envío gratis quedó deshabilitado por política comercial (D39).

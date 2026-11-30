@@ -1,10 +1,10 @@
 # Backlog
 
-> Estado de referencia: 2026-10-22 (revisión pre-commit). DEV y TEST conservan
-> la última verificación de **15/15 migraciones aplicadas y 23 tablas**;
-> `20261021130000_shipping_zones` está validada solo en una base aislada
-> (16/16) y **no aplicada** a DEV/TEST. La suite de integración histórica es
-> **204/204**; el 2026-10-22 se reejecutaron las suites dirigidas
+> Estado de referencia: 2026-11-25. DEV y el TEST aislado están en **16/16
+> migraciones y 25 tablas**; la TEST compartida sigue en **15/15 y 23 tablas**.
+> `20261021130000_shipping_zones` está aplicada en DEV con el commit `89aa6f5`
+> y smoke tests 30/30. La suite de integración histórica es **204/204**; el
+> 2026-10-22 se reejecutaron las suites dirigidas
 > `reservation` **25/25** y `order` **15/15** (**40/40**) en una sola corrida
 > contra `ecommerce_saas_concurrency_test` (16/16, 25 tablas), sin reintentos.
 > La suite completa no se reejecutó. También se reejecutaron validation
@@ -123,10 +123,12 @@
       16 aplicada en el TEST aislado (16/16) y prueba HTTP de envíos/equipo
       22/22 en verde. Faltan tarifas reales, configuración de pagos y
       plantillas/visual.)
-- [ ] B7.4 Aplicar `20261021130000_shipping_zones` en DEV/TEST con autorización
-      y runbook; luego cargar tarifas reales y ejecutar E2E de navegador.
-      (2026-11-25: aplicada y verificada solo en el TEST aislado de 5433;
-      DEV y la TEST compartida siguen en 15/15.)
+- [ ] B7.4 Cargar tarifas reales, definir zonas comerciales y ejecutar el E2E
+      de navegador con un pedido de prueba de alcance verificable. La migración
+      `20261021130000_shipping_zones` ya está aplicada en DEV (16/16) y en el
+      TEST aislado; la TEST compartida sigue en 15/15.
+      (2026-11-25: DEV migrada con commit `89aa6f5`, backup restaurado y smoke
+      tests 30/30; sin tarifas reales ni pedido creado.)
 - [ ] B7.3 Panel comercial: dashboard (ventas, pedidos, conversión,
       abandonados), gestión de pedidos/clientes, alertas de stock, reportes
       por períodos. (2026-11-18: B7.3a —listado y detalle— y B7.3b —cancelar,

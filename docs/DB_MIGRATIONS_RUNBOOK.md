@@ -1,24 +1,30 @@
 # Runbook de migraciones — StoreVT
 
-> **Estado actual (2026-11-25, envíos por zonas):** DEV y la TEST compartida
-> conservan **15/15 migraciones aplicadas, 0 pendientes, 0 fallidas y 23 tablas
-> públicas**. El TEST aislado de `docker-compose.test.yml` (5433) quedó
-> **16/16 y 25 tablas** con la migración 16 aplicada y verificada (preflight
-> 13/13 y suites HTTP 22/22). La migración 16 está preparada en el índice Git
-> **sin commit**; este documento no autoriza aplicarla a DEV ni a la TEST
-> compartida.
-> `20261021120000_shipping_abandon_review` está versionada (commit `13b39de`) y
-> aplicada. `20261021130000_shipping_zones` está en el índice **sin commit** y
-> **pendiente** en DEV/TEST compartida; el código nuevo depende de esa
-> migración y no debe desplegarse allí antes de aplicarla. Backups
-> post-migración verificados por TOC/conteos, **no restaurados**:
-> `docs/DB_BACKUP_20261021_221923.md`.
+> **Estado actual (2026-11-25, envíos por zonas):** DEV quedó en **16/16
+> migraciones aplicadas, 0 pendientes, 0 fallidas y 25 tablas públicas** tras la
+> ventana autorizada del 2026-11-25. El código desplegado es el commit
+> `89aa6f565622441a635059da9947b4ce0b2e7b8f`
+> (`feat: implement shipping zones and team management`), con API, admin y
+> storefront activos y saludables. La migración
+> `20261021130000_shipping_zones` tiene SHA-256
+> `3605CADBCC8D7E891389B037D3C41C2DF87B8DCC30778F15DD6BE72CFAAE1AE1`.
+> El TEST aislado de `docker-compose.test.yml` (5433) también está **16/16 y 25
+> tablas** (preflight 13/13 y suites HTTP 22/22). La TEST compartida de 5432
+> sigue en **15/15** y no se tocó en esta ventana.
 >
-> Las secciones 1–4 y 7 conservan la evidencia y el plan; los valores históricos
-> están marcados como pre-migración. La sección 2.8 describe la migración
-> pendiente y las secciones 5–6 se actualizaron para el nuevo estado. Para
-> cambios de esquema se requiere una migración nueva y una ventana autorizada;
-> no reutilizar este plan para `migrate dev` ni `db push`.
+> Backup pre-16 de DEV:
+> `backups/ecommerce_saas_dev_pre16_20261125_143453.dump` (86.545 bytes,
+> SHA-256 `D36F5BC7F9ABDCD42D4A57CE0E5B635F05E70D10CE0BF28CB6942A82DB56B60D`),
+> restaurado y verificado en la base descartable
+> `storevt_restore_verify_20261125_143453` antes de migrar. Evidencia en
+> `backups/verify_dev_pre16_20261125_143453.txt` y sesión 50 de
+> `docs/PROGRESS.md`.
+>
+> Las secciones 1–4 y 7 conservan la evidencia y el plan históricos; los valores
+> previos a la migración están marcados como tales. La sección 2.8 describe la
+> migración aplicada y las secciones 5–6 el estado posterior. Para cambios de
+> esquema se requiere una migración nueva y una ventana autorizada; no
+> reutilizar este plan para `migrate dev` ni `db push`.
 
 Fecha de preparación original: 2026-10-21.
 Estado histórico al preparar la ventana 9–15: **migraciones no aplicadas; backup
@@ -524,12 +530,18 @@ es evidencia histórica y no representa el estado 15/15:
   migraciones 9–15 y no sirve como rollback del estado actual; antes de la
   ventana 16 hay que crear y verificar un backup nuevo.
 
-### 3.3 Procedimiento futuro de verificación de backups (no ejecutado)
+### 3.3 Procedimiento de verificación de backups (ejecutado en DEV el 2026-11-25)
 
-Este procedimiento es obligatorio antes de autorizar la migración 16. **No se
-ejecutó en esta preparación**. No restaurar ahora, no tocar DEV/TEST y no
-afirmar que los backups actuales están probados. La versión ejecutable para el
-entorno TEST aislado está en `docs/TEST_ENV_MIGRATION_16.md` y
+Este procedimiento es obligatorio antes de autorizar una migración destructiva.
+**Se ejecutó completo en DEV el 2026-11-25**: backup nuevo
+`ecommerce_saas_dev_pre16_20261125_143453.dump` (86.545 bytes, SHA-256
+`D36F5BC7F9ABDCD42D4A57CE0E5B635F05E70D10CE0BF28CB6942A82DB56B60D`), TOC con 23
+tablas y 23 entradas `TABLE DATA`, y restauración real en
+`storevt_restore_verify_20261125_143453` con conteos idénticos a DEV
+(`1|1|2|50|58|0|2|0|50|91`). Evidencia en
+`backups/verify_dev_pre16_20261125_143453.txt`. La base descartable se eliminó.
+Para una migración futura, repetir el procedimiento con un backup nuevo. La
+versión ejecutable del TEST aislado está en `docs/TEST_ENV_MIGRATION_16.md` y
 `scripts/test-db-backup-verify.ps1`.
 
 1. **Backup nuevo y coherente.** Con la aplicación detenida y sin escrituras,
@@ -648,10 +660,11 @@ backfill ni cambios de código.
     `migrate deploy`, conteos y cualquier incidencia. Recién después evaluar
     tarifas reales/configuración y el cobro de Fase 6, como tareas separadas.
 
-### Orden obligatorio para la migración 16 (no ejecutado)
+### Orden obligatorio para la migración 16 (ejecutado en DEV el 2026-11-25)
 
-Este orden reemplaza cualquier secuencia abreviada. No ejecutarlo sin
-autorización expresa.
+Este orden reemplaza cualquier secuencia abreviada. Se ejecutó completo en DEV
+el 2026-11-25 con el commit `89aa6f5`; para la TEST compartida de 5432 sigue sin
+ejecutarse. No repetirlo sin autorización expresa.
 
 1. **Aprobar y versionar el artefacto.** La migración 16 y el código compatible
    deben estar revisados y en un commit reproducible. No aplicar desde un árbol
@@ -1102,29 +1115,30 @@ constancia explícita y mantener el estado pendiente.
 
 ## 6. Bloqueantes y pendientes actuales
 
-1. **Migración de envíos pendiente y sin commit.** No aplicar
-   `20261021130000_shipping_zones` sin versionarla, crear un backup nuevo,
-   verificar su restauración y abrir una ventana autorizada. Hasta entonces
-   DEV/TEST conservan el esquema anterior (15/15) y el código nuevo no debe
-   desplegarse.
+1. **TEST compartida pendiente.** `20261021130000_shipping_zones` ya está
+   aplicada en DEV (16/16) con el commit `89aa6f5`, pero la TEST compartida de
+   5432 sigue en 15/15. No desplegar allí el código nuevo antes de repetir la
+   ventana. No usar `migrate dev`, `reset`, `db push` ni seeds.
 2. **Sin zonas ni tarifas reales.** La configuración, zonas y métodos nuevos no
-   se cargaron. Una vez aplicada la migración, sin entrega configurada retiro
-   sigue disponible y la API responde `503 SHIPPING_UNAVAILABLE` para delivery;
-   no usar tarifas provisionales ni crear fixtures en bases compartidas. La
-   tarifa local, la tarifa estándar y la base de cálculo requieren una decisión
-   comercial (B7.1/B7.2); el envío gratis está deshabilitado por D39. Hasta
-   migrar, DEV/TEST conservan el esquema anterior y no admiten el código nuevo.
+   se cargaron como datos comerciales. DEV quedó con 0 zonas y 0 métodos tras
+   limpiar los smoke tests; sin entrega configurada, retiro sigue disponible y
+   la API responde `503 SHIPPING_UNAVAILABLE` para delivery. No usar tarifas
+   provisionales ni crear fixtures en bases compartidas. La tarifa local, la
+   tarifa estándar y la base de cálculo requieren una decisión comercial
+   (B7.1/B7.2); el envío gratis está deshabilitado por D39.
 3. **UI/API administrativas implementadas, sin datos comerciales.** `/envios`
    permite configurar retiro, zonas y tarifas, pero falta la decisión y carga de
    tarifas reales (B7.1/B7.2); el envío gratis no se configura (D39).
 4. **Suite API/E2E.** API 204/204 en base aislada; admin 24/24 y storefront
-   58/58 en esa misma ventana; el E2E de navegador sigue pendiente y los smoke
-   tests de las secciones 5.14–5.15 no se ejecutaron.
-5. **Backups actuales no restaurados.** Fueron verificados por TOC, tamaño,
-   checksum y conteos, pero no restaurados; tampoco hay copia externa ni
-   retención. No afirmar que el rollback está probado: el único restore
-   histórico es de un backup anterior a 8 migraciones, no del estado 15/15.
-   Ejecutar el procedimiento de la sección 3.3 antes de autorizar la ventana.
+   58/58 en esa misma ventana. El 2026-11-25 se ejecutaron 30/30 smoke tests
+   HTTP contra DEV (admin, envíos, storefront y checkout con entrega). El E2E de
+   navegador sigue pendiente y no se creó un pedido real por falta de un flujo
+   de limpieza verificable.
+5. **Backups sin copia externa ni retención.** El backup pre-16 de DEV fue
+   creado y restaurado en una base descartable, pero no se probó una restauración
+   sobre DEV ni existe copia externa, cifrado o retención. No afirmar que el
+   rollback de DEV está garantizado: la migración no tiene `down.sql` y una
+   reversión exige restaurar el dump y volver al código `5b2f943`.
 6. **`reviewShippingMethod` sin CHECK.** La integridad depende de la validación
    de aplicación. Decidir si se agrega una defensa SQL en una migración futura.
 7. **Sin `SHADOW_DATABASE_URL`.** No se puede ejecutar `migrate diff`; no crear
