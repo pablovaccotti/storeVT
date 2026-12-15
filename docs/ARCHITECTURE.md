@@ -40,8 +40,8 @@ endurecimiento están planificados.
   - `admin-orders`: administración de pedidos del tenant, con filtros,
     detalle y resumen agregado, más acciones autorizadas (cancelar, avanzar
     estado y confirmar/rechazar transferencias).
-  - `audit`: consulta de solo lectura de la auditoría del tenant para
-    OWNER/ADMIN (B8.1).
+  - `audit`: consulta de solo lectura y exportación CSV de la auditoría del
+    tenant para OWNER/ADMIN (B8.1).
   - Los módulos futuros (`payments`, `promotions`, `services`) todavía no
     existen.
 - **Regla de capas:** `routes → controller → service → repository`. Los
@@ -53,15 +53,16 @@ endurecimiento están planificados.
 
 ## 3. Aplicaciones
 
-| App                 | Directorio            | Estado      | Responsabilidad                                                                |
-| ------------------- | --------------------- | ----------- | ------------------------------------------------------------------------------ |
-| API                 | `apps/api`            | Activa      | REST `/api/v1`, auth, catálogo, carrito, checkout, envíos, pedidos             |
-| Storefront          | `apps/storefront`     | Activo      | Home, catálogo, producto, carrito, checkout y pedido                           |
-| Admin del negocio   | `apps/admin`          | Activo      | Login, resumen, pedidos, catálogo, inventario, importación, envíos y auditoría |
-| Admin de plataforma | `apps/platform-admin` | Placeholder | Fase 8 reducida; no es panel SaaS                                              |
+| App                 | Directorio            | Estado      | Responsabilidad                                                                             |
+| ------------------- | --------------------- | ----------- | ------------------------------------------------------------------------------------------- |
+| API                 | `apps/api`            | Activa      | REST `/api/v1`, auth, catálogo, carrito, checkout, envíos, pedidos                          |
+| Storefront          | `apps/storefront`     | Activo      | Home, catálogo, producto, carrito, checkout y pedido                                        |
+| Admin del negocio   | `apps/admin`          | Activo      | Login, resumen, pedidos, catálogo, inventario, importación, envíos, abandonados y auditoría |
+| Admin de plataforma | `apps/platform-admin` | Placeholder | Fase 8 reducida; no es panel SaaS                                                           |
 
 El admin consulta pedidos y ejecuta las acciones habilitadas por el backend
-(B7.3a/B7.3b), pero **no** gestiona clientes, pagos reales ni abandonados. El
+(B7.3a/B7.3b), dispara el barrido de carritos abandonados y gestiona el equipo
+y la auditoría (B8.1), pero **no** gestiona clientes ni pagos reales. El
 storefront no procesa pagos.
 Ambos frontends usan el proxy `/api` de Vite en desarrollo y cookies de sesión
 del mismo origen.
@@ -155,7 +156,8 @@ Enums actuales: `Role`, `TenantStatus`, `StoreStatus`, `ProductStatus`,
   `FulfillmentType` distingue retiro de entrega (D38). Sin zonas activas no se
   inventan tarifas de entrega; el retiro sigue disponible.
 - **Abandono:** `AbandonToken` se guarda hasheado, vence a las 24 h y solo se
-  consume una vez; no hay endpoints ni scheduler (B5.3).
+  consume una vez; hay endpoints de recupero y barrido operativo, pero no
+  scheduler (B5.3).
 - El diseño original con `Customer`, `Address`, `Payment` y `Shipment` sigue
   documentado en D15–D21; no debe confundirse con lo implementado.
 
@@ -240,9 +242,21 @@ DEV/TEST antes de aplicar `20261021130000_shipping_zones`.
 
 ### 6.5 Recupero de abandonados
 
-Existen `AbandonToken` y servicios de generación/consumo y de transición a
-`ABANDONED`. **No** hay endpoints públicos, tarea programada, email,
-`RecoveryAttempt`, `NotificationLog` ni panel. El flujo no está operativo.
+`AbandonToken` guarda solo el SHA-256 de un token de 24 h. El enlace de
+recuperación lleva el token en el fragmento (`#`), de modo que no llega al
+servidor ni a los logs; la página `/recuperar` lo envía por POST a
+`/public/stores/:storeSlug/cart/recover`. El consumo es atómico y acotado a
+tenant/tienda; un carrito invitado sin sesión rota su identidad y uno con
+sesión se asigna al usuario si no tiene otro carrito vigente; un carrito de
+usuario sin sesión responde `AUTH_REQUIRED`. La detección es operativa: `POST
+/tenants/:tenantId/stores/:storeId/abandoned-carts/scan` (OWNER/ADMIN) marca
+carritos inactivos y notifica solo con `recoveryOptIn === true`. No hay
+scheduler: el barrido se dispara explícitamente. La notificación usa el puerto
+`EmailProvider` con adaptadores `none`/`mock`; B5.4b agregó
+`RecoveryAttempt`/`NotificationLog`, claim atómico, leases y estados
+`AMBIGUOUS`, pero todavía no hay proveedor real ni envío efectivo. El panel
+`/abandonados` ejecuta el barrido manual sobre una tienda; el listado detallado
+y las métricas siguen pendientes (B5.4).
 
 ### 6.6 Auditoría visible
 
@@ -251,8 +265,19 @@ OWNER/ADMIN, con filtro exacto por acción y período ISO, orden descendente y
 paginación estable por `createdAt` + `id`. Solo devuelve eventos con el
 `tenantId` autenticado: los registros globales de autenticación, sin tenant, no
 se muestran. La respuesta incluye actor, entidad, IP y metadatos, por lo que
-lleva `Cache-Control: no-store`. No hay retención, exportación ni alertas de
-auditoría; esas políticas siguen pendientes.
+lleva `Cache-Control: no-store`. `GET /tenants/:tenantId/audit/export` aplica
+los mismos filtros y roles, exporta hasta 5000 filas en CSV con escape de
+fórmulas y audita `audit.exported`. No hay retención ni alertas de auditoría;
+esas políticas siguen pendientes.
+
+### 6.7 Transferencia de propiedad
+
+El alta de equipo solo permite `ADMIN`/`STAFF`. El OWNER actual cede la
+propiedad con `POST /tenants/:tenantId/memberships/:membershipId/ownership`,
+confirmando el email de un `ADMIN` del mismo comercio. El repositorio
+intercambia los roles en una transacción con guardas para que el comercio nunca
+quede sin dueño ni con dos; una carrera responde 409. El dueño anterior pasa a
+`ADMIN` y el evento queda en `AuditLog`.
 
 ## 7. Seguridad
 
@@ -282,8 +307,13 @@ Los controles y pendientes están en `docs/SECURITY.md`. Resumen:
 - **Pagos:** `PaymentProvider` con Mercado Pago de cuenta propia (D19),
   `MockProvider` etiquetado, webhooks verificados e idempotencia. No existe
   código de cobro.
-- **Notificaciones:** `NotificationPort`/`LogNotification` previstos (D21);
-  sin proveedor de email.
+- **Notificaciones:** puerto `EmailProvider` con adaptadores `none` (seguro por
+  defecto) y `mock` (development/test), contrato de aceptación/ambigüedad,
+  fuente única de proveedores, capacidades declaradas con guards de
+  reconciliación/webhooks, reconciliación opcional y contrato de webhooks sobre
+  bytes crudos con política de timestamp/replay (D46/D49/D50). La UI distingue
+  aceptación de entrega confirmada. No hay proveedor real, scheduler, reintentos
+  ni envío efectivo; el estado `DELIVERED` requiere schema/migración.
 - **Logística:** no hay `ShippingProvider`, etiquetas, seguimiento ni
   integración con transportistas.
 - **Promociones y cupones:** solo diseño de roadmap.

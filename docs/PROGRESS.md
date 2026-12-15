@@ -1,5 +1,1147 @@
 # Bitácora de progreso
 
+## 2026-12-14 — B5.4c-R1: remediación de auditoría de preparación de email
+
+- **Alcance**: correcciones de los hallazgos I1–I5 y menores M1–M6 de la
+  auditoría de B5.4c-R0. No se integró proveedor real, no se enviaron emails, no
+  se crearon credenciales, no se modificaron schema/migraciones, no se ejecutó
+  SQL ni se escribió en bases. DEV y PROD no se tocaron.
+- **I1**: nueva fuente única `notifications/email-provider-name.ts` con
+  `EMAIL_PROVIDER_NAMES`, `EmailProviderName`, `DEFAULT_EMAIL_PROVIDER` y
+  `emailProviderSchema`; `env.ts`, `email-config.ts` y `email-factory.ts` la
+  importan. `none` sigue por defecto.
+- **I2**: sin migración no se agregó `DELIVERED`. Se corrigió la semántica
+  visible: `SENT` se muestra como “Aceptada por el proveedor; entrega sin
+  confirmar”, `FAILED` como “Rechazada o fallida” y `AMBIGUOUS` como “Ambigua:
+  puede estar aceptada”. La UI agrega una nota sobre webhooks y entrega no
+  confirmada. Decisión registrada en D50.
+- **I3**: `canVerifyWebhooks` exige `capabilities.webhooks` y un
+  `webhookVerifier.verify` real; `idempotency` queda documentada como
+  informativa y no se usa para omitir envíos.
+- **I4**: `EmailWebhookRequest.rawBody` pasó a `Uint8Array`; se agregó `eventId`
+  y la ventana `EMAIL_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS` (300 s) con reglas de
+  timestamp/replay. Sin endpoint ni persistencia.
+- **I5**: nuevas pruebas DB-free de fuente única, `getEnv()`/`EMAIL_*`, mock en
+  producción, guard de webhooks, reconciliación sin capacidad, capacidad sin
+  método, proveedor distinto y reconciliación válida con la misma clave y
+  `externalId`.
+- **Menores**: M1/M2 documentados (mock en producción con/sin `EMAIL_FROM` y
+  compatibilidad); M3 corregido en `EMAIL_PROVIDERS.md`; M4 restringe
+  `nodeEnv`; M5 normaliza controles del nombre de tienda en el asunto; M6
+  clasifica 400/422 como `INVALID_REQUEST` y no como `INVALID_RECIPIENT`.
+- **Verificación real**:
+  - `npx vitest run tests/email-provider-unit.test.ts tests/notification-dispatch-unit.test.ts`
+    en `apps/api`: **73/73**, 2 archivos, exit 0.
+  - `npx vitest run src/pages/AbandonedPage.test.tsx` en `apps/admin`: **18/18**,
+    exit 0.
+  - `npm run typecheck -w apps/api`: exit 0.
+  - `npm run typecheck -w apps/admin`: exit 0.
+  - `npx prettier --check` sobre código y docs modificados: limpio. `.env.example`
+    no tiene parser Prettier; se revisó manualmente.
+- **Pendientes**: proveedor real, dominio/SPF/DKIM/DMARC, adaptador HTTP,
+  endpoint de webhooks con firma concreta, persistencia/reconciliación de
+  eventos, estado `DELIVERED` (requiere schema/migración), scheduler/reintentos.
+
+## 2026-12-13 — B5.4c-R0: preparación del proveedor de email
+
+- **Alcance**: contrato y configuración de email preparados para producción. No
+  se eligió ni contrató proveedor, no se enviaron emails reales, no se
+  modificaron migraciones/schema y no se ejecutó SQL ni se escribió en ninguna
+  base. DEV y PROD no se tocaron.
+- **Contrato**: `EmailProvider` ahora declara `capabilities` (`idempotency`,
+  `reconciliation`, `webhooks`). `none` y `mock` declaran todas en `false`.
+  `canReconcileWithProvider` exige capacidad declarada **y** método
+  implementado. Se agregó `acceptanceStatusFromSendResult` para separar
+  aceptación (`SENT_CONFIRMED` → `ACCEPTED`) de entrega, rechazo, simulación,
+  falta de intento y resultado desconocido.
+- **Configuración**: nuevo `readEmailConfig` validado al arranque desde
+  `getEnv()`. Valida `EMAIL_PROVIDER` (`none`/`mock`), `EMAIL_FROM` y
+  `EMAIL_REPLY_TO`: formato de email si se informan y `EMAIL_FROM` obligatorio
+  cuando el proveedor no es `none`. Los errores no repiten direcciones. El mock
+  en producción sigue fallando cerrado como `none` (D46) cuando `EMAIL_FROM`
+  está presente; sin remitente, el arranque se detiene (ver D50).
+- **Webhooks**: nuevo contrato tipado `EmailWebhookPort` para entrega, diferido,
+  rebote y queja. Exige verificación de firma sobre el cuerpo crudo, estados
+  explícitos `INVALID_SIGNATURE`/`UNSUPPORTED` y solo dominio del destinatario.
+  No hay endpoint, firma concreta ni persistencia todavía.
+- **Pruebas DB-free**:
+  - `tests/email-provider-unit.test.ts`: 43/43, exit 0 (incluye configuración,
+    capacidades y aceptación/rechazo/timeout).
+  - `tests/notification-dispatch-unit.test.ts`: 18/18, exit 0.
+  - Ambas suites juntas: 2 archivos, 61/61, exit 0.
+  - `npm run typecheck -w apps/api`: exit 0.
+  - Prettier sobre los archivos modificados: limpio.
+- **Pendientes**: elegir y contratar proveedor, verificar dominio/SPF/DKIM/DMARC,
+  implementar el adaptador HTTP real, el endpoint de webhooks, el
+  scheduler/reintentos y la consulta de reconciliación concreta.
+
+## 2026-12-13 — Suite API verde: corrección de los 8 fallos preexistentes
+
+- **Alcance**: solo pruebas y documentación. No se modificó código de
+  producción, schema ni migraciones; no se aplicaron migraciones ni SQL, no se
+  regeneró Prisma y no se tocaron DEV ni PROD.
+- **`tenants.test.ts` (7 fallos 429)**: la causa era compartir un único registro
+  de módulos (y por lo tanto un único limiter de `/auth/register`, 20/min) entre
+  37 registros. Se separó la suite en tres archivos —`tenants.test.ts`
+  (tenants/stores), `memberships.test.ts` (equipo y administración) y
+  `memberships-ownership.test.ts` (transferencia de propiedad)— y se extrajeron
+  los helpers comunes a `tenant-api-helpers.ts` recibiendo la app por parámetro.
+  Cada archivo crea su propia app y queda muy por debajo del límite. No se
+  cambió el límite de producción, no se desactivó middleware y se conservaron
+  todas las aserciones originales.
+- **`admin-orders.test.ts` (1 fallo)**: el test de resumen creaba el pedido con
+  la cantidad por defecto 1 y esperaba `240000.00` para un producto de
+  `120000.00`. Se pasó cantidad 2 a `startReviewSession`, igual que el test de
+  listado, sin tocar cálculos ni reglas comerciales.
+- **Resultados reales**:
+  - `tenants.test.ts`: 1 archivo, 4/4, exit 0.
+  - `admin-orders.test.ts`: 1 archivo, 18/18, exit 0.
+  - `memberships.test.ts` + `memberships-ownership.test.ts`: 2 archivos, 15/15,
+    exit 0 (8 + 7 pruebas).
+  - Suite API completa: 50 archivos, 678/678, exit 0.
+  - `npx prettier --write` de los archivos modificados: sin cambios pendientes.
+  - `npm run typecheck -w apps/api`: exit 0.
+- **Pendientes**: aplicar la migración 19 en DEV/PROD cuando corresponda,
+  completar B5.4c (proveedor real de email, scheduler y reconciliación) y
+  mantener el baseline verde.
+
+## 2026-12-13 — Cierre B5.4b: M2/L1 ejecutados sobre PostgreSQL real
+
+- **M2 implementado** en `apps/api/tests/notification-dispatch-postgres.test.ts`
+  con dos pruebas independientes: `UPDATE` concurrente de `carts.storeId` y
+  `DELETE` concurrente del carrito. La resolución manual pausa en el callback
+  de auditoría, cuando ya se actualizaron `NotificationLog` y
+  `RecoveryAttempt` y la transacción sigue abierta. Una conexión `pg`
+  independiente ejecuta la operación competidora con
+  `lock_timeout = '250ms'` y recibe SQLSTATE `55P03`; al liberar la
+  transacción, la misma operación se completa. Sincronización con promesas
+  diferidas y cleanup en `finally`; sin sleeps ni mocks que sustituyan locks.
+- **L1 reforzado**: se conserva la aserción `P2003` y se inspeccionan `meta`
+  serializado y `message`. Prisma 7.10 con adapter `pg` expone
+  `audit_log_tenantId_fkey` en el error; la aserción se mantuvo y pasó en las
+  dos ejecuciones de la prueba.
+- **Base TEST verificada antes de operar**: `127.0.0.1:5433`,
+  `ecommerce_saas_test`, usuario `tienda_test`;
+  `DATABASE_URL === TEST_DATABASE_URL`. No se tocaron DEV ni PROD.
+- **Backup y restauración**: backup previo
+  `uploads-test/db-backups/pre-b54b-20261212_120810.dump` (80.086 bytes,
+  SHA-256 `85BC43DEDE348FA055E0C6609A5370F4CD42FE4E3017FF25650E6DBC0F5B0C9B`);
+  restauración verificada en una base temporal (16 migraciones / 25 tablas) y
+  base temporal eliminada antes de migrar.
+- **Migraciones aplicadas solo en TEST** con `npx prisma migrate deploy`, en
+  orden: `20261202120000_membership_single_owner`,
+  `20261202180000_recovery_attempts`,
+  `20261204120000_notification_dispatch_integrity`. Estado final: 19/19
+  aplicadas, 0 pendientes, 27 tablas públicas.
+- **Resultados reales**:
+  - `notification-dispatch-postgres.test.ts`: 1 archivo, 23/23 pruebas, exit 0.
+  - Unitarias focalizadas de recuperación y despacho
+    (`recovery-repository`, `notification-dispatch-repository`,
+    `recovery-attempts`, `notification-dispatch`): 4 archivos, 75/75, exit 0.
+  - Resto de pruebas de recuperación/abandonos
+    (`notification-log-provider`, `recovery-controller-validation`,
+    `abandoned-scan`, `abandoned-list-unit`, `abandon-token`, `recovery`):
+    6 archivos, 67/67, exit 0.
+  - `npx prettier --check` del archivo modificado: limpio.
+  - `npx prisma validate`: schema válido.
+  - `npm run typecheck -w apps/api`: exit 0.
+  - Suite completa `npm run test -w apps/api`: 48 archivos, 678 pruebas, 670
+    pasaron y 8 fallaron. Los 8 fallos son preexistentes y ajenos a B5.4b:
+    `tenants.test.ts` (7, respuestas 429 por el límite de 20 registros por
+    minuto en un archivo que registra más de 20 usuarios) y
+    `admin-orders.test.ts` (1, el resumen espera total `240000.00` para un
+    pedido creado con la cantidad por defecto 1 y precio `120000.00`; la
+    inconsistencia también está en HEAD). No se modificaron ni desactivaron
+    esas pruebas.
+- **Pendientes**: corregir los 8 fallos preexistentes de la suite completa
+  (fuera de este alcance), aplicar la migración en DEV/PROD cuando
+  corresponda y completar la auditoría independiente. El proveedor real de
+  email sigue requiriendo reconciliación.
+
+## 2026-12-06 — Corrección final B5.4b: atomicidad de resolución manual + auditoría
+
+- **Causa raíz**: `resolveAmbiguousNotificationManually()` confirmaba la
+  resolución de `NotificationLog` y `RecoveryAttempt` y recién después ejecutaba
+  `deps.audit()` fuera de la transacción; un fallo de auditoría dejaba una
+  resolución sin trazabilidad.
+- **Corrección**: `notification-dispatch-repository.resolveAmbiguousManually()`
+  abre una única transacción y recibe un callback de auditoría con el mismo
+  `Prisma.TransactionClient`. `recovery-repository.resolveAmbiguousNotification()`
+  pasa ese callback y usa `identity.insertAuditTx(tx, ...)` para insertar
+  `cart.recovery_notification_resolved` dentro de la misma transacción que
+  actualiza notificación e intento. No hay transacción anidada ni `deps.audit()`
+  posterior al commit.
+- **Rollback**: si falla la actualización de `NotificationLog`, la de
+  `RecoveryAttempt` o el `INSERT` de `AuditLog`, la transacción se revierte
+  completa y no se devuelve `RESOLVED`; los errores de persistencia se mapean a
+  `CONFLICT` y los de auditoría se propagan sin ocultarse.
+- **Idempotencia/concurrencia**: se conserva el lock `FOR UPDATE` de la
+  notificación y los resultados `RESOLVED`/`ALREADY_RESOLVED`/`NOT_FOUND`/
+  `CONFLICT`. Solo la resolución que gana inserta auditoría; la segunda no
+  escribe ni duplica el evento.
+- **Alcance de tienda**: la resolución manual revalida el `Cart` por
+  `id + tenantId + storeId` dentro de la transacción con `FOR SHARE`, antes del
+  lock de `NotificationLog`. Si el carrito ya no pertenece a la tienda del
+  target, devuelve `NOT_FOUND` sin escribir ni auditar. Orden de locks:
+  `Cart → NotificationLog`; el despacho mantiene
+  `CheckoutSession → NotificationLog` y no hay caminos inversos.
+- **Prisma**: se ejecutó `npx prisma generate` con el schema actual; el cliente
+  generado incluye `NotificationResolutionOutcome`, `resolutionOutcome`,
+  `resolutionReason`, `resolutionActorUserId` y `resolvedAt`.
+- **Pruebas preparadas (no ejecutadas)**: harness DB-free que simula una
+  transacción con estado en borrador y demuestra commit conjunto y rollback de
+  las tres escrituras ante fallo de notificación, intento o auditoría; pruebas
+  de idempotencia y concurrencia; prueba PostgreSQL de dos conexiones que
+  resuelven manualmente el mismo `AMBIGUOUS` y verifican una sola auditoría.
+  Se agregaron pruebas PostgreSQL (no ejecutadas) para: rollback real cuando
+  falla la FK de `AuditLog` tras actualizar notificación e intento; `CONFLICT`
+  con el intento ya en `FAILED`, sin escritura ni auditoría; y `NOT_FOUND`
+  cuando el carrito ya no pertenece a la tienda. También se cubrió el chequeo
+  de tienda en el test unitario del repositorio.
+- **Verificación**: no se ejecutaron tests PostgreSQL, typecheck, builds,
+  migraciones, seeds, escrituras DB, commits ni push. Se ejecutó
+  `npx prettier --check` sobre los archivos modificados: el primer intento
+  marcó `notification-dispatch-postgres.test.ts`; se corrigió con
+  `npx prettier --write` y luego el chequeo quedó limpio. `prisma generate` fue
+  el único comando de generación ejecutado previamente (código de salida 0).
+- **Pendientes**: ejecutar las pruebas preparadas y el typecheck; aplicar la
+  migración en un entorno autorizado.
+
+## 2026-12-04 — Remediación B5.4b-R1/R2 rev. 2: consentimiento canónico, lease y resolución manual
+
+- **Consentimiento canónico**: se agregó
+  `apps/api/src/modules/storefront/checkout-session-lock.ts`. Solo la
+  `CheckoutSession` ACTIVE del alcance tenant/tienda/carrito aporta
+  `contactJson`; se excluyen históricas y no se ordena por `updatedAt`. Si
+  falta ACTIVE se falla cerrado y si hay más de una se aborta con
+  `CHECKOUT_CONSENT_AMBIGUOUS`. La unicidad ya la impone
+  `checkout_one_active_per_cart`.
+- **Uso único**: `advanceCheckout`, `claimWithConsent`,
+  `runAuthorizedSend`, `recovery-repository` (`latestContact`/`createAttempt`)
+  y el barrido de abandonados usan el helper. El orden de locks es
+  `CheckoutSession ACTIVE → NotificationLog`; una sesión histórica ya no puede
+  autorizar ni revocar.
+- **Integridad de lease**: `lockValidClaim` exige `SENDING` con `claimedAt` y
+  `leaseExpiresAt` vigentes. `recoverExpiredSending` detecta lease nulo o
+  vencido y lo pasa a `AMBIGUOUS` (`SEND_LEASE_MISSING`/`SEND_LEASE_EXPIRED`),
+  sin reenvío y manteniendo tenant/carrito/intento/id/tipo.
+- **Resolución concurrente**: `resolveAmbiguous` bloquea la notificación con
+  `FOR UPDATE`, devuelve `RESOLVED`/`ALREADY_RESOLVED`/`NOT_FOUND` y actualiza
+  notificación + intento en la misma transacción.
+- **Resolución manual**: nuevo endpoint OWNER/ADMIN con CSRF y motivo
+  obligatorio en
+  `POST /tenants/:tenantId/stores/:storeId/abandoned-carts/:cartId/recovery-attempts/:attemptId/notifications/:notificationId/resolve`.
+  Solo admite `FAILED`; registra actor, motivo, resultado y fecha en
+  `NotificationLog` y audita `cart.recovery_notification_resolved`. `SENT`
+  solo puede venir de reconciliación del proveedor.
+- **Schema y migración**: `NotificationResolutionOutcome`,
+  `resolutionOutcome`, `resolutionReason`, `resolutionActorUserId`,
+  `resolvedAt` y la relación con `User`. Nueva migración aditiva
+  `20261204120000_notification_dispatch_integrity` con CHECKs de lease,
+  coherencia estado/resultado y trazabilidad; normalización conservadora de
+  `SENDING` inválidos a `AMBIGUOUS` antes de los CHECKs. **No ejecutada.**
+- **Pruebas preparadas (no ejecutadas)**: unitarias de sesión ACTIVE,
+  ausencia/duplicidad, `latestContact`, lease nulo, resolución concurrente,
+  proveedor que ignora `AbortSignal` y escrituras directas inválidas; además
+  se ajustaron pruebas de reconciliación y serialización.
+- **Verificación**: no se ejecutaron tests, typecheck, builds, migraciones,
+  seeds, escrituras en bases de datos, commits ni push. `prisma generate`
+  tampoco se ejecutó, por lo que el cliente tipado de Prisma queda
+  desactualizado hasta regenerarlo.
+- **Pendientes**: regenerar Prisma, aplicar la migración en un entorno
+  autorizado, ejecutar las pruebas PostgreSQL de dos conexiones y validar el
+  flujo con un proveedor que soporte reconciliación antes de habilitar el
+  despacho real.
+
+## 2026-12-04 — Remediación B5.4b-R1/R2: consentimiento, resultados externos e idempotencia
+
+- **Coordinación única**: la revocación de `recoveryOptIn` (en
+  `advanceCheckout`) y la autorización final del despacho usan el mismo
+  bloqueo de fila PostgreSQL (`SELECT ... FOR UPDATE`) sobre las
+  `CheckoutSession` del carrito. Punto de linealización: lock adquirido +
+  lectura de `recoveryOptIn === true` en `runAuthorizedSend`.
+- **Semántica de carrera**: si la revocación confirma antes, el despacho
+  observa `MISSING`, no llama al proveedor y deja `BLOCKED/NO_CONSENT`. Si el
+  despacho obtiene el lock primero, la revocación espera; iniciada la solicitud
+  externa no hay cancelación retroactiva.
+- **Sección crítica acotada**: la llamada externa ocurre con el lock tomado,
+  `lock_timeout` 5 s, `statement_timeout` 30 s, timeout de proveedor 10 s,
+  `AbortSignal` y lease de 60 s. La autorización bloquea también la fila de
+  `NotificationLog` y verifica que siga `SENDING` con lease vigente. Si el
+  proceso cae, el lease vence y `recoverExpiredSending` pasa a `AMBIGUOUS`; no
+  se reenvía.
+- **Contrato externo explícito**: `SENT_CONFIRMED`, `REJECTED_CONFIRMED`,
+  `OUTCOME_UNKNOWN`, `NOT_CONFIGURED` y `SIMULATED` solo para mock. Una
+  excepción genérica nunca es rechazo; solo `EmailProviderRejection` lo es.
+- **Persistencia**: `SENT_CONFIRMED` persiste `SENT` + intento `SENT/SENT` en
+  una transacción. Si falla, se devuelve `CONFIRMED_UNPERSISTED`, la fila queda
+  `SENDING` y, al vencer el lease, `recoverExpiredSending` la pasa a
+  `AMBIGUOUS`; no se presenta éxito. `OUTCOME_UNKNOWN` persiste `AMBIGUOUS` y el
+  intento queda `PENDING`.
+- **Rechazo definitivo**: solo `REJECTED_CONFIRMED` deja `FAILED/FAILED` con
+  código sanitizado. Un fallo de autorización antes de invocar al proveedor
+  libera el claim a `PENDING/AUTHORIZATION_FAILED` porque no hubo envío.
+- **Idempotencia**: clave estable `recovery-email:<NotificationLog.id>`,
+  reutilizada en envío y reconciliación; no depende del token ni de
+  `expiresAt`.
+- **Reconciliación preparada**: `reconcileRecoveryNotification` y
+  `resolveAmbiguous` solo mueven `AMBIGUOUS` a `SENT`/`FAILED` con confirmación
+  del proveedor. Sin consulta disponible, permanece `AMBIGUOUS` sin reenvío.
+- **Migración**: `NotificationStatus` incorpora `AMBIGUOUS` y `BLOCKED` en
+  `schema.prisma` y en la migración `20261202180000_recovery_attempts`, que
+  sigue **sin ejecutarse**.
+- **Pruebas**: se ampliaron unitarias del despachador, repositorio y proveedor,
+  y se prepararon pruebas PostgreSQL con dos conexiones para los órdenes
+  revocación/despacho, timeout, lease y rollback. **No se ejecutaron tests,
+  typecheck, builds, migraciones, seeds ni escrituras en bases de datos.**
+- **Revisión final**: se ajustó el tipado del código de error al persistir un
+  resultado externo y la liberación de pools en las pruebas PostgreSQL de dos
+  conexiones; tampoco se ejecutaron verificaciones en esta revisión.
+
+## 2026-12-04 — Remediación de auditoría B5.4b-R1
+
+- Se incorporó una comprobación de consentimiento dentro del reclamo atómico:
+  el despachador bloquea la sesión de checkout vigente, valida
+  `recoveryOptIn`, reclama `PENDING → SENDING` o registra
+  `BLOCKED/NO_CONSENT` sin llamar al proveedor.
+- NotificationLog y RecoveryAttempt se actualizan en una única transacción.
+  `SENT` solo se presenta confirmado si ambas filas se actualizaron con
+  `count: 1`; fallos, conteos cero y transacciones fallidas producen
+  `AMBIGUOUS/EXTERNAL_OUTCOME_UNPERSISTED` y no un falso SENT.
+- `SENDING` incorpora `claimedAt` y `leaseExpiresAt`. Un claim vencido pasa
+  de forma transaccional a `AMBIGUOUS` con `SEND_LEASE_EXPIRED`; no se reenvía
+  automáticamente ante una confirmación externa desconocida.
+- El proveedor de log ya no registra URL, fragmento, token ni hash. Las
+  consultas del barrido reciben `tenantId + storeId + cartId`, y
+  `hasActiveToken` exige tenant, tienda y relación del carrito.
+- Se prepararon pruebas unitarias y PostgreSQL. No se ejecutaron migraciones,
+  seeds, bases de datos, builds ni tests en esta sesión.
+
+## 2026-12-04 — B5.4b-R2: infraestructura de email y despacho de recuperación
+
+> Esta entrada describe el estado inicial de R2. El contrato de resultados,
+> los estados `AMBIGUOUS`/`BLOCKED` y la serialización consentimiento/despacho
+> se actualizaron en la entrada superior de la misma fecha.
+
+### Alcance
+
+- Se implementó la infraestructura de email transaccional independiente del
+  proveedor y el despacho de `NotificationLog` con reclamo atómico. **No hay
+  proveedor real, envío efectivo, scheduler, reintentos ni webhooks**: el
+  adaptador real queda para R3 y la elección de proveedor requiere aprobación.
+- La migración `20261202180000_recovery_attempts` se actualizó (enum `SENDING`,
+  `SENT` de intento, unicidad `(attemptId, type)` e índice de estado) y sigue
+  **sin ejecutarse**. No hubo conexiones a PostgreSQL ni escrituras en
+  DEV/TEST/producción; tampoco migraciones, seeds ni E2E.
+- Se reutilizan los tokens de recuperación existentes: 256 bits, solo hash
+  SHA-256 persistido, vencimiento de 24 h, un solo uso, validación por tenant y
+  carrito, y consumo atómico. No se agregaron tokens ni modelos nuevos.
+
+### Funcionalidades
+
+- `email-port.ts`: contrato `EmailProvider`/`EmailMessage`/`EmailSendResult`
+  (`SENT`, `SIMULATED`, `FAILED`, `SKIPPED`), códigos de error normalizados y
+  `sanitizeEmailError`; ningún mensaje del proveedor se propaga.
+- `mock-provider.ts`: solo se habilita con `EMAIL_PROVIDER=mock` en
+  `development`/`test`; devuelve `SIMULATED`, nunca `SENT`, y registra únicamente
+  el dominio del destinatario.
+- `unconfigured-provider.ts` y `email-factory.ts`: sin proveedor devuelven
+  `SKIPPED/NOT_CONFIGURED`; en producción o con `NODE_ENV` distinto de
+  development/test el mock falla cerrado como `none`.
+- `recovery-email.ts`: plantilla de texto y HTML que reutiliza
+  `RecoveryEmailInput`/`buildRecoveryUrl`; el token viaja solo en el fragmento
+  del enlace, el nombre de tienda se escapa y la clave de idempotencia no
+  contiene el token.
+- `notification-dispatch.ts` y `notification-dispatch-repository.ts`: reclamo
+  `PENDING → SENDING` acotado por `id + tenantId + cartId + attemptId`;
+  `SENT` solo se persiste con confirmación del proveedor, `SIMULATED` no
+  actualiza el intento, `FAILED` guarda el código sanitizado y la falta de
+  proveedor vuelve a `PENDING/NO_PROVIDER`. Un segundo despachador no envía.
+- `config/env.ts` y `.env.example`: `EMAIL_PROVIDER` (`none`/`mock`),
+  `EMAIL_FROM` y `EMAIL_REPLY_TO`, sin secretos ni claves de API.
+- Admin: tipos y etiquetas para `SENDING` y `SENT` en intentos y notificaciones.
+
+### Archivos
+
+- Nuevos: `apps/api/src/modules/notifications/email-port.ts`,
+  `mock-provider.ts`, `unconfigured-provider.ts`, `email-factory.ts`,
+  `recovery-email.ts`; `apps/api/src/modules/abandoned/notification-dispatch.ts`
+  y `notification-dispatch-repository.ts`;
+  `apps/api/tests/email-provider-unit.test.ts`,
+  `apps/api/tests/notification-dispatch-unit.test.ts`,
+  `apps/api/tests/notification-dispatch-repository-unit.test.ts`;
+  `docs/EMAIL_PROVIDERS.md`.
+- Modificados: `apps/api/src/modules/notifications/index.ts`,
+  `apps/api/src/config/env.ts`, `.env.example`, `prisma/schema.prisma`,
+  `prisma/migrations/20261202180000_recovery_attempts/migration.sql`,
+  `apps/admin/src/lib/resources.ts`, `apps/admin/src/pages/AbandonedPage.tsx`,
+  `docs/DECISIONS.md` (D46), `docs/PROGRESS.md`, `docs/BACKLOG.md` y
+  `docs/ROADMAP.md`.
+
+### Comandos y resultados reales
+
+- Tests nuevos sin DB:
+  `npx vitest run tests/email-provider-unit.test.ts tests/notification-dispatch-unit.test.ts tests/notification-dispatch-repository-unit.test.ts`
+  → **41/41** en verde (25 + 8 + 8).
+- Regresión focalizada (10 archivos: email, despacho, repositorio, intentos,
+  tokens, barrido, recovery, notificaciones y errores Prisma) → **121/121** en
+  verde.
+- Suite API completa: **368 passed / 242 skipped**, 31 archivos en verde y 15
+  suites fallidas **únicamente** porque requieren PostgreSQL
+  (`Tests requieren Postgres en marcha`). No se levantó base ni se relajó la
+  guarda de `TEST_DATABASE_URL`.
+- `npm run test -w apps/admin` → **106/106** (17 archivos);
+  `npm run test -w packages/validation` → **62/62**.
+- `npm run typecheck -w apps/api`, `-w apps/admin` y `-w packages/validation`:
+  limpios. `npx prisma validate` y `npx prisma generate`: correctos, sin
+  conexión a base.
+- `npx prettier --check` sobre los TS y el documento nuevos: conforme.
+  `git diff --check`: exit 0, solo avisos LF→CRLF de Git.
+- No se ejecutaron migraciones, seeds, suites PostgreSQL ni E2E. No se
+  modificaron `TEST_DATABASE_URL` ni la migración de B8.1-R2.
+
+### Pendientes y riesgos
+
+- Elegir y contratar proveedor real (recomendación en `docs/EMAIL_PROVIDERS.md`),
+  verificar dominio y SPF/DKIM/DMARC, y guardar la clave como secreto.
+- Aplicar la migración en una ventana autorizada y verificar en PostgreSQL el
+  claim concurrente, el índice parcial, las FKs compuestas y el rollback.
+- Definir política para un claim que quede en `SENDING` (sin scheduler ni
+  reintentos todavía), webhooks de rebotes/quejas y alertas operativas.
+- SendGrid: precios oficiales no verificables desde su página dinámica; quedan
+  marcados como pendientes en la comparación.
+
+## 2026-12-04 — Corrección de integridad de B5.4b-R1
+
+### Alcance
+
+- Se endureció B5.4b-R1 sin ampliar su alcance funcional: no hay proveedor real
+  de email, envío, scheduler, reintentos, webhooks ni tokens nuevos. La
+  migración sigue creada y **no ejecutada**; no hubo conexiones a PostgreSQL ni
+  escrituras en DEV/TEST/producción.
+- Integridad compuesta en base: `carts(id, tenantId)` y
+  `recovery_attempts(id, cartId, tenantId)` como destinos únicos; las FKs de
+  `RecoveryAttempt` y `NotificationLog` ahora incluyen tenant y carrito, de modo
+  que la base rechaza combinaciones cruzadas entre tenants, carritos e intentos.
+- El consentimiento se resuelve dentro de la misma transacción que crea el
+  intento y la notificación. Ausencia de contacto, JSON inválido,
+  `recoveryOptIn !== true` o revocación producen `MISSING` (falla cerrado) y un
+  intento `BLOCKED` / `NO_CONSENT` sin `NotificationLog`.
+- Solo el P2002 del índice parcial `recovery_attempts_one_pending_per_cart` se
+  traduce a `409 RECOVERY_ATTEMPT_EXISTS`. Un P2002 ambiguo sobre `cartId` o de
+  otra restricción se propaga sin ocultarse.
+- Se mantiene la atomicidad intento + notificación: si falla el INSERT de la
+  notificación, la transacción no devuelve un intento exitoso.
+
+### Archivos
+
+- `prisma/schema.prisma` y
+  `prisma/migrations/20261202180000_recovery_attempts/migration.sql`:
+  índices únicos compuestos y FKs compuestas.
+- `apps/api/src/lib/prisma-errors.ts`: detección específica del índice parcial.
+- `apps/api/src/modules/abandoned/recovery.ts` y `recovery-repository.ts`:
+  consentimiento dentro de la transacción y traducción acotada de P2002.
+- `apps/api/tests/recovery-attempts-unit.test.ts`,
+  `apps/api/tests/prisma-errors-unit.test.ts` y
+  `apps/api/tests/recovery-repository-unit.test.ts` (nuevo).
+
+### Comandos y resultados reales
+
+- Tests focalizados: `npx vitest run` sobre
+  `tests/recovery-attempts-unit.test.ts`,
+  `tests/recovery-repository-unit.test.ts` y
+  `tests/prisma-errors-unit.test.ts`: **34/34** en verde.
+- `npx vitest run` focalizado con `abandoned-list-unit`, `abandoned-scan` y
+  `recovery`: **75/75** en verde (6 archivos).
+- `npm run typecheck -w apps/api`, `-w apps/admin` y `-w packages/validation`:
+  limpios.
+- `npx prisma validate` y `npx prisma generate`: schema válido y cliente
+  regenerado; sin conexión a base.
+- `npx prettier --check` sobre los TS modificados: conforme.
+  `git diff --check`: sin errores (solo avisos LF→CRLF de Git).
+- No se ejecutaron migraciones, seeds, suites PostgreSQL ni E2E.
+
+### Pendientes
+
+- Aplicar la migración en una ventana autorizada y verificar en PostgreSQL las
+  FKs compuestas, el índice parcial, el rollback intento + notificación y la
+  carrera concurrente.
+- E2E del panel `/abandonados`, proveedor real de email y scheduler/reintentos
+  de R2/R3.
+
+## 2026-12-02 — B5.4b-R1: trazabilidad y recuperación de carritos abandonados
+
+### Alcance
+
+- Se implementó B5.4b-R1: registro trazable de intentos manuales de
+  recuperación, historial por carrito, control de consentimiento y una
+  interfaz operativa en `/abandonados`. R1 no envía emails reales, no tiene
+  scheduler ni proveedor transaccional.
+- Se crearon los modelos `RecoveryAttempt` y `NotificationLog` y una migración
+  aditiva nueva. La migración **no se ejecutó**; no hubo conexiones a DEV, TEST
+  ni producción, ni seeds, ni escrituras en bases.
+- Se preservó todo el trabajo local previo sin commit. No se hicieron commits ni
+  push y no se modificó el archivo raíz `{`.
+
+### Funcionalidades
+
+- `POST /api/v1/tenants/:tenantId/stores/:storeId/abandoned-carts/:cartId/recovery-attempts`:
+  registra un intento manual. Exige OWNER/ADMIN, CSRF, `no-store` y carrito
+  validado por `id + tenant + tienda`.
+- `GET /api/v1/tenants/:tenantId/stores/:storeId/abandoned-carts/:cartId/recovery-attempts`:
+  devuelve consentimiento actual, estado del carrito, total de intentos e
+  historial con sus notificaciones (hasta los 100 más recientes). Exige
+  OWNER/ADMIN y `no-store`.
+- El intento manual solo se permite sobre carritos `ABANDONED`; un carrito
+  convertido, vencido o activo responde `409 CART_NOT_RECOVERABLE`.
+- Un carrito ajeno o inexistente responde `404 CART_NOT_FOUND` sin revelar datos
+  de otro comercio.
+- Se evita duplicar recuperos activos: el servicio verifica un `PENDING` previo y
+  el índice único parcial `recovery_attempts_one_pending_per_cart` cierra la
+  carrera entre operadores. El segundo intento responde
+  `409 RECOVERY_ATTEMPT_EXISTS`.
+- Consentimiento: se reutiliza `checkoutContactSchema` y solo
+  `recoveryOptIn === true` habilita una notificación. Sin consentimiento vigente
+  se registra un intento `BLOCKED` / `NO_CONSENT` y **no** se crea ninguna
+  notificación.
+- Con consentimiento se registra un intento `PENDING` / `PENDING_PROVIDER` y una
+  `NotificationLog` `PENDING` con `provider = "none"` y
+  `errorCode = "NO_PROVIDER"`. La UI lo muestra como pendiente, nunca como
+  enviado.
+- No se persisten ni se exponen tokens, hashes, email, teléfono ni
+  identificadores de compradores. El identificador externo del proveedor queda
+  nulo mientras no exista un envío real.
+- UI `/abandonados`: botón “Historial” por carrito, panel de intentos y
+  notificaciones, consentimiento vigente/no vigente, acción manual (incluido el
+  intento bloqueado sin consentimiento), estados de carga/error/vacío, aviso de
+  que no hay proveedor y diseño responsive. No se agregaron reenvíos ficticios.
+
+### Modelos y migración
+
+- `RecoveryAttempt`: tenant, carrito, actor opcional, estado, origen, resultado,
+  fechas y relación con sus notificaciones. Estados `PENDING`, `BLOCKED`,
+  `FAILED`; orígenes `MANUAL`, `SCAN`; resultados `PENDING_PROVIDER`,
+  `NO_CONSENT`, `FAILED`.
+- `NotificationLog`: tenant, carrito, intento, tipo `RECOVERY_EMAIL`, estado
+  `PENDING`/`SIMULATED`/`SENT`/`FAILED`, proveedor, código de error sanitizado,
+  identificador externo opcional y fechas.
+- Migración creada: `prisma/migrations/20261202180000_recovery_attempts/`.
+  Es aditiva y crea enums, tablas, índices, claves foráneas, un `CHECK` que solo
+  admite las combinaciones estado/resultado de R1 y el índice único parcial de
+  un solo `PENDING` por carrito.
+- **La migración no fue ejecutada.** La base sigue sin estas tablas hasta que se
+  autorice y aplique el incremento.
+
+### Archivos
+
+- Schema/migración: `prisma/schema.prisma`,
+  `prisma/migrations/20261202180000_recovery_attempts/migration.sql` (nuevos
+  modelos y migración).
+- Backend: `apps/api/src/modules/abandoned/recovery.ts`,
+  `recovery-repository.ts`, `controller.ts` y `routes.ts`.
+- Validación: `packages/validation/src/index.ts`
+  (`recoveryAttemptCreateSchema`).
+- Admin: `apps/admin/src/pages/AbandonedPage.tsx`,
+  `apps/admin/src/lib/resources.ts`.
+- Tests: `apps/api/tests/recovery-attempts-unit.test.ts` (nuevo),
+  `apps/admin/src/pages/AbandonedPage.test.tsx`.
+- Documentación: `docs/PROGRESS.md`, `docs/BACKLOG.md`, `docs/ROADMAP.md`.
+  `docs/DECISIONS.md` no cambió: no surgió una decisión arquitectónica nueva.
+
+### Comandos y resultados reales
+
+- `npx vitest run tests/recovery-attempts-unit.test.ts` en `apps/api`:
+  **17/17** en verde. Cubre intento con consentimiento, bloqueo sin
+  consentimiento, ausencia de contacto, duplicados, carrito ajeno, estado
+  inválido, carrera `P2002`, fallo de persistencia, historial vacío/con datos,
+  privacidad y roles.
+- `npx vitest run tests/recovery-attempts-unit.test.ts
+tests/abandoned-list-unit.test.ts tests/abandoned-scan.test.ts`:
+  **42/42** en verde.
+- `npm test -w packages/validation`: **62/62** en verde.
+- `npx vitest run src/pages/AbandonedPage.test.tsx` en `apps/admin`:
+  **17/17** en verde. `npm test -w apps/admin` completo: 17 archivos,
+  **106/106** en verde.
+- `npm run typecheck -w apps/api`, `-w apps/admin` y
+  `-w packages/validation`: limpios.
+- `npx prisma generate`: ejecutado para regenerar el cliente local; no abre
+  conexiones. `npx prisma validate`: schema válido.
+- `npx prettier --check` sobre los archivos del incremento: conforme tras
+  formatear los 7 archivos que lo requerían. `git diff --check`: sin errores de
+  whitespace; solo avisos de fin de línea LF→CRLF de Git.
+- No se ejecutaron suites de integración PostgreSQL, migraciones, seeds ni E2E.
+
+### Pendientes
+
+- Aplicar la migración en una ventana autorizada y verificar claves foráneas,
+  índice parcial y aislamiento real en PostgreSQL.
+- Pruebas de integración: duplicado concurrente, transacción intento +
+  notificación, carrito ajeno y consentimiento leído desde `contactJson`.
+- E2E del panel `/abandonados` y del historial de recuperación.
+- Proveedor real de email, scheduler/reintentos y transiciones a `SENT` quedan
+  expresamente para R2/R3. `SIMULATED` no se usa en R1.
+- Revisar índices con volúmenes reales; cualquier índice adicional debe ir en un
+  incremento separado con migración.
+
+## 2026-12-02 — B7.3f: reportes operativos por período
+
+### Alcance
+
+- Se implementó B7.3f: reportes de solo lectura por período para OWNER/ADMIN,
+  con alcance por tenant y filtro opcional por tienda. No incluye ingresos,
+  conversión, ticket promedio ni datos de compradores.
+- Sin migraciones, seeds, escrituras ni conexiones a DEV/TEST/producción, sin
+  dependencias nuevas y sin commits ni push. Se preservó el trabajo previo sin
+  commit (B8.1-R1/R2, B5.3/B5.4a y el resto del árbol).
+
+### Funcionalidades
+
+- `GET /api/v1/tenants/:tenantId/reports/operations?from=&to=&storeId=`:
+  reporte agregado del período solicitado.
+- Validación compartida: `from`/`to` obligatorios como ISO-8601 con offset,
+  `from` anterior a `to`, rango máximo de 90 días y `storeId` opcional no vacío.
+  Un rango inválido responde `400 VALIDATION_ERROR`.
+- La tienda se resuelve por `id + tenantId`; si no pertenece al comercio
+  responde `404 STORE_NOT_FOUND`. Si se omite, el alcance es todo el tenant.
+- Roles OWNER/ADMIN exclusivos; STAFF recibe `403 FORBIDDEN`. Todas las
+  respuestas llevan `Cache-Control: no-store`.
+- Pedidos: total y desglose por `OrderStatus` y `PaymentStatus`, filtrados por
+  `createdAt`. Carritos: total y desglose por `CartStatus`, filtrados por
+  `lastActivityAt`. Los totales se derivan de las mismas agregaciones (tres
+  `groupBy` en paralelo), sin N+1.
+- La respuesta incluye período, fecha de generación, alcance
+  (`storeId`/`storeName`/`allStores`), resumen de pedidos y resumen de carritos.
+  Todos los estados posibles aparecen con cero cuando no hay registros.
+- No se devuelve `contactJson`, email, teléfono, `ownerKey` ni identificadores
+  de compradores.
+- UI `/reportes` para OWNER/ADMIN: selector de tienda (incluye “Todas las
+  tiendas”), fechas desde/hasta con cálculo local a ISO, consulta/actualización,
+  tarjetas de totales, desgloses por estado, estados de carga/error/vacío,
+  validación de fechas y diseño responsive. Sin acciones ficticias.
+
+### Contrato de respuesta
+
+- `period: { from, to }` (ISO), `generatedAt` (ISO) y
+  `scope: { storeId, storeName, allStores }`.
+- `orders: { total, byStatus, byPaymentStatus }`.
+- `carts: { total, byStatus }`.
+
+### Archivos
+
+- Backend: `apps/api/src/modules/reports/repository.ts`,
+  `service.ts`, `controller.ts` y `routes.ts` (nuevos);
+  `apps/api/src/app.ts`.
+- Validación: `packages/validation/src/index.ts`
+  (`operationsReportQuerySchema`, `REPORT_MAX_RANGE_DAYS`).
+- Admin: `apps/admin/src/pages/ReportsPage.tsx` (nuevo),
+  `apps/admin/src/lib/resources.ts`, `App.tsx` y `components/Layout.tsx`.
+- Tests: `apps/api/tests/reports-unit.test.ts` (nuevo, unitario sin DB),
+  `apps/admin/src/pages/ReportsPage.test.tsx` (nuevo),
+  `packages/validation/tests/index.test.ts`.
+- Documentación: `docs/PROGRESS.md`, `docs/BACKLOG.md`, `docs/ROADMAP.md`.
+
+### Comandos y resultados reales
+
+- `npx vitest run tests/reports-unit.test.ts` en `apps/api`: **10/10** en verde
+  (alcance tenant/tienda, fechas, agregaciones, ceros, aislamiento, ausencia de
+  datos personales y roles). El test usa dependencias simuladas y no abre
+  conexiones ni escribe en bases.
+- `npm test -w packages/validation`: **62/62** en verde, incluidos los casos de
+  rango obligatorio, orden, límite de 90 días y tienda vacía.
+- `npx vitest run src/pages/ReportsPage.test.tsx` en `apps/admin`: **10/10** en
+  verde. `npm test -w apps/admin` completo: 17 archivos, **99/99** en verde.
+- `npm run typecheck -w apps/api`, `-w apps/admin` y `-w packages/validation`:
+  limpios.
+- `npx prettier --check` sobre los archivos del incremento: conforme;
+  `git diff --check`: sin errores (solo avisos de fin de línea de Git).
+- No se ejecutaron las suites que requieren PostgreSQL ni el E2E.
+
+### Pendientes
+
+- Pruebas de integración PostgreSQL: agregaciones reales, aislamiento
+  tenant/tienda, límites inclusivos del rango y tienda ajena.
+- E2E del panel `/reportes` con el resto del flujo administrativo.
+- Revisar el plan de consultas con volúmenes reales. Si hace falta un índice
+  compuesto adicional, debe tratarse como un incremento separado con migración.
+- B5.4b (recupero accionable), cupones/descuentos y el resto del panel comercial
+  continúan pendientes.
+
+## 2026-12-02 — B5.4a: listado y resumen operativo de carritos abandonados
+
+### Alcance
+
+- Se implementó B5.4a, el corte de solo lectura del panel de abandonados:
+  listado paginado y resumen por tienda. No incluye acciones de recuperación,
+  reenvíos, proveedor de email, scheduler ni modelos nuevos.
+- Sin escrituras en DEV/TEST/producción, sin seeds, sin migraciones, sin
+  conexiones a bases de datos, sin builds y sin commits ni push.
+- B5.4 se divide: B5.4a (este incremento, métricas y listado) y B5.4b
+  (seguimiento de intentos, notificaciones y acciones), todavía pendiente.
+
+### Funcionalidades
+
+- `GET /tenants/:tenantId/stores/:storeId/abandoned-carts`: listado paginado
+  por `lastActivityAt` descendente (desempate por `id`), con filtro de estado y
+  período ISO. Devuelve id, estado persistido, última actividad, cantidad total
+  de artículos, estado/vencimiento del token de recupero y pedido asociado.
+- `GET .../abandoned-carts/summary`: total abandonado, conteo por `CartStatus`,
+  tokens vigentes/utilizados/vencidos y carritos con al menos un pedido. Las
+  agregaciones se resuelven con `groupBy`/`count` y consultas por lote, sin N+1.
+- Ambos endpoints exigen OWNER/ADMIN, validan la tienda por `id + tenantId`
+  (404 `STORE_NOT_FOUND` si es ajena) y responden con `Cache-Control: no-store`.
+- El listado nunca devuelve token, hash, email, teléfono ni `contactJson`. El
+  token se representa solo por estado (`ACTIVE`/`USED`/`EXPIRED`/`NONE`) y
+  fecha de vencimiento; el pedido solo por id y estado.
+- `/abandonados` conserva el selector de tienda y el botón de barrido B5.3;
+  agrega indicadores, tabla responsive, filtros de estado/período, paginación,
+  refresco y estados de carga, vacío y error. Sin botones de acción ficticios.
+
+### Contrato y decisiones
+
+- El panel usa el `status` persistido por el barrido; no decide por su cuenta si
+  un carrito está abandonado ni reconstruye historia que el schema no guarda.
+- Los indicadores son exclusivamente operativos: no hay ingresos, conversión ni
+  valores comerciales. Tampoco se muestran datos de contacto en esta versión.
+- No se agregan `RecoveryAttempt`, `NotificationLog`, proveedor de email ni
+  scheduler; quedan para B5.4b junto con las acciones de recuperación.
+- `cartsWithOrders` cuenta carritos de la tienda con al menos un pedido; el
+  schema actual no registra si ese pedido provino de un abandono.
+
+### Archivos
+
+- Backend: `apps/api/src/modules/abandoned/listing.ts` (nuevo),
+  `apps/api/src/modules/abandoned/repository.ts` (nuevo),
+  `apps/api/src/modules/abandoned/controller.ts`,
+  `apps/api/src/modules/abandoned/routes.ts`.
+- Validación: `packages/validation/src/index.ts` (`abandonedCartQuerySchema`).
+- Admin: `apps/admin/src/pages/AbandonedPage.tsx`,
+  `apps/admin/src/lib/resources.ts`.
+- Tests: `apps/api/tests/abandoned-list-unit.test.ts` (nuevo, unitario sin DB),
+  `apps/admin/src/pages/AbandonedPage.test.tsx`,
+  `packages/validation/tests/index.test.ts`.
+- Documentación: `docs/PROGRESS.md`, `docs/BACKLOG.md`, `docs/ROADMAP.md`.
+
+### Comandos y resultados reales
+
+- `npx vitest run tests/abandoned-list-unit.test.ts tests/abandoned-scan.test.ts tests/abandon-token.test.ts`
+  en `apps/api`: 3 archivos, **41/41** tests en verde.
+- `npx vitest run src/pages/AbandonedPage.test.tsx` en `apps/admin`: 1 archivo,
+  **10/10** tests en verde. `npm test -w apps/admin` completo: 16 archivos,
+  **89/89** en verde.
+- `npx vitest run tests/index.test.ts` en `packages/validation`: **57/57** en
+  verde (incluye los casos nuevos de `abandonedCartQuerySchema`).
+- `npm run typecheck -w apps/api`, `-w apps/admin` y `-w packages/validation`:
+  limpios.
+- `npx prettier --check` sobre los archivos modificados: conforme;
+  `git diff --check`: sin errores (solo avisos de fin de línea de Git).
+- No se ejecutaron las suites que requieren PostgreSQL ni el E2E.
+
+### Pendientes
+
+- Pruebas de integración PostgreSQL del listado/resumen (aislamiento
+  tenant/tienda, agregaciones reales, tokens vencidos y pedidos asociados) y E2E
+  del panel.
+- B5.4b: `RecoveryAttempt` + `NotificationLog`, acciones de recuperación con
+  consentimiento, proveedor real de email y scheduler.
+- Migración 17 y el árbol de trabajo siguen sin commit, como se solicitó.
+
+## 2026-12-02 — B8.1-R2: recuperación de OWNER atómica
+
+### Cambios
+
+- `ensureTenantOwner()` ahora permite ejecutar una operación adicional dentro
+  de su misma transacción y bloqueo de tenant. La recuperación manual valida
+  al OWNER y, sin liberar el bloqueo, actualiza la contraseña, asegura la
+  tienda y registra la auditoría.
+- `prisma/seed.ts` asegura la tienda dentro de la transacción de tenant,
+  usuario y OWNER. Un fallo revierte el conjunto; el reintento usa upserts y
+  permanece idempotente.
+- La normalización de email (`trim` + minúsculas) se comparte entre el
+  repositorio y la recuperación manual.
+- Tests escritos en `apps/api/tests/membership-owner-invariant.test.ts`: espera
+  de una recuperación mientras transfiere el OWNER; rollback ante una
+  operación de actualización de contraseña que falla con P2025 porque apunta
+  a un usuario inexistente (no simula que falle una escritura de contraseña
+  sobre un usuario existente); un fallo de tienda inyectado y una FK inválida
+  en auditoría; emails normalizados; seed fallido y reintento repetido sin
+  duplicados. Los escenarios de locking, transacción e índice requieren
+  PostgreSQL; el fallo de tienda se inyecta con un doble y no demuestra un
+  error real del motor al escribir `Store`.
+- Nuevos módulos: `apps/api/src/lib/normalize-email.ts`,
+  `apps/api/src/modules/tenants/owner-recovery.ts` y
+  `apps/api/src/modules/tenants/seed-tenant.ts`.
+
+### Verificación y pendientes
+
+- No ejecutados: tests, typecheck, builds, migraciones, seeds, consultas ni
+  conexiones a bases de datos.
+- La prueba de concurrencia correlaciona el PID capturado en la transacción de
+  transferencia con `pg_blocking_pids()` y filtra además por la consulta de
+  lock del tenant; sondea por hasta 1 segundo y drena ambas promesas con
+  `Promise.allSettled`. El adaptador/repo no expone el PID de recuperación
+  antes del `FOR UPDATE`, por lo que la prueba no identifica su PID
+  independientemente; solo inicia esa recuperación como waiter. Aún requiere
+  ejecutarse en PostgreSQL antes de considerar R2 verificado.
+
+## 2026-12-02 — Correcciones focalizadas F1–F7 de B8.1-R2
+
+- `isOwnerMembershipViolation()` conserva clasificación estricta: un `P2002`
+  con `target: ['tenantId']` no prueba el índice parcial. Los duplicados de
+  membresía se reconocen por el nombre de la restricción o el par de columnas;
+  errores ambiguos/no-P2002 no se traducen a conflicto de OWNER.
+- `ensureTenantOwner()` busca identidades por email normalizado en PostgreSQL.
+  Reutiliza emails históricos con mayúsculas/espacios sin reescribirlos y
+  aborta de forma segura si hay varias coincidencias. El modo diagnóstico de
+  `ensure-owner.ts` usa el mismo lookup.
+- `seedTenantWithOwner()` actualiza el nombre configurado del tenant, luego de
+  validar al OWNER y en la misma transacción que usuario, membresía y tienda.
+- Se agregaron/corrigieron pruebas para la traducción P2002, emails históricos
+  y duplicados normalizados, cambio del nombre del tenant, creación directa
+  con `ensureTenantOwner()` y recuperaciones concurrentes.
+- No se ejecutaron tests ni typecheck; las pruebas de integración requieren
+  PostgreSQL con la migración R2 aplicada. Solo queda autorizada la comprobación
+  de formato Prettier `--check`.
+
+## 2026-12-02 — Corrección final H1/H2 de B8.1-R2
+
+- H1: la prueba de concurrencia inspecciona el `PromiseSettledResult` de
+  recuperación mediante `status` y `reason`; también espera la señal de lock o
+  el fallo temprano de transferencia y drena las tareas antes de propagar
+  errores.
+- H2: login, registro y alta de miembros normalizan el email con
+  `normalizeEmail()` y consultan identidades históricas sin reescribirlas.
+  Ambigüedad: registro devuelve `EMAIL_IDENTITY_AMBIGUOUS`, login conserva la
+  respuesta genérica `INVALID_CREDENTIALS` y alta de miembros devuelve
+  `EMAIL_IDENTITY_AMBIGUOUS`; las pruebas comprueban que no se alteren usuarios,
+  hashes, sesiones, membresías ni auditoría en esos casos. El P2002 de email
+  durante un registro concurrente conserva `EMAIL_TAKEN`.
+- Tests agregados: integración PostgreSQL en `auth.test.ts` y `tenants.test.ts`
+  para login/registro/alta de miembros, emails históricos, ambigüedad y carrera
+  de registros; tests unitarios mockeados en `membership-unit.test.ts` para
+  normalización/ambigüedad de `addMember`; el test H1 también requiere
+  PostgreSQL y el índice R2.
+- Verificación final: `membership-unit.test.ts` + `prisma-errors-unit.test.ts`,
+  33/33 tests unitarios mockeados; `npm run typecheck -w apps/api` y Prettier
+  `--check` sobre TypeScript modificado pasaron. Las integraciones
+  `auth.test.ts`, `tenants.test.ts` y `membership-owner-invariant.test.ts` no
+  se ejecutaron porque requieren PostgreSQL.
+- Límite: la unicidad DB sigue siendo exacta. La aplicación normaliza antes de
+  crear y el índice existente serializa registros canónicos; no se puede
+  bloquear una variante histórica insertada por un escritor externo en paralelo
+  sin una restricción/índice funcional y una migración no autorizada. Las
+  búsquedas posteriores detectan y rechazan ese estado.
+- No se ejecutaron builds, migraciones, seeds ni conexiones a bases de datos.
+
+## 2026-12-02 (sesión 53) — B8.1-R2: unicidad estructural de OWNER
+
+### Alcance
+
+- Se implementó B8.1-R2: el invariante "un solo OWNER por tenant" pasa a estar
+  garantizado por PostgreSQL (índice único parcial) y por todos los caminos de
+  creación, recuperación y modificación de membresías.
+- Sin escrituras en DEV/TEST/producción, sin seeds, sin migraciones ejecutadas,
+  sin conexión a bases, sin builds/typecheck/tests, sin Docker y sin commits ni
+  push.
+- La migración nueva quedó creada en el repo para aplicarse en una sesión con
+  base autorizada.
+
+### Funcionalidades
+
+- Migración aditiva `20261202120000_membership_single_owner`: índice único
+  parcial `memberships_one_owner_per_tenant` sobre
+  `("tenantId") WHERE "role" = 'OWNER'`. Aborta con un mensaje explícito si
+  existen tenants con más de un OWNER y no hace backfill.
+- `assignable` de roles: `AssignableMembershipRole = Exclude<Role, 'OWNER'>`.
+  `createMembership` y `updateMembershipRole` lo aplican por tipo y en runtime.
+- `ensureOwnerMembership` transaccional con `FOR UPDATE` sobre el tenant:
+  idempotente con el mismo dueño, `DuplicateOwnerError` si el dueño es otro y
+  promoción/creación solo cuando el tenant no tiene OWNER.
+- `prisma/seed.ts`: un seed repetido no crea otro OWNER; un comercio con otro
+  dueño termina con mensaje claro y código 1 sin crear un segundo dueño.
+- `scripts/ensure-owner.ts`: diagnostica el OWNER actual, se niega a escribir si
+  el comercio pertenece a otro usuario y recién actualiza la contraseña cuando
+  la propiedad quedó verificada.
+- `lib/prisma-errors.ts`: traducción centralizada de P2002 (índice de OWNER vs.
+  miembro duplicado). Contratos HTTP sin cambios.
+- Transferencia R1 conservada: transacción única, `FOR UPDATE`, auditoría
+  crítica adentro, rollback ante fallo y conteo de OWNER como guarda previa.
+
+### Archivos
+
+- Backend: `apps/api/src/lib/membership-invariants.ts` (nuevo),
+  `apps/api/src/lib/prisma-errors.ts` (nuevo),
+  `apps/api/src/modules/tenants/{repository,service}.ts`,
+  `apps/api/src/modules/identity/repository.ts`.
+- Base: `prisma/migrations/20261202120000_membership_single_owner/migration.sql`
+  (nueva), `prisma/schema.prisma` (solo comentario del invariante).
+- Scripts: `prisma/seed.ts`, `scripts/ensure-owner.ts`.
+- Tests escritos (no ejecutados): `apps/api/tests/prisma-errors-unit.test.ts`
+  (nuevo), `apps/api/tests/membership-owner-invariant.test.ts` (nuevo, requiere
+  Postgres con la migración), `apps/api/tests/membership-unit.test.ts`,
+  `apps/api/tests/helpers.ts`.
+- Documentación: `docs/DECISIONS.md` (D45), `docs/ROADMAP.md`,
+  `docs/BACKLOG.md`, este archivo.
+
+### Decisiones
+
+- El índice es la garantía de "como máximo un OWNER"; "al menos un OWNER" queda
+  fuera de R2 y se documenta como candidato B8.1-R3 (D45).
+- No se hace backfill de duplicados: la migración se detiene y el caso se
+  resuelve con una transferencia explícita.
+- `ensureOwnerMembership` puede promover un ADMIN/STAFF existente a OWNER solo
+  si el tenant no tiene dueño; nunca reemplaza a un OWNER existente.
+
+### Verificación
+
+- `npx prettier --check` ejecutado sobre los archivos de código modificados:
+  **pasa** (se corrigió el formato con `--write` y se repitió el check). Los
+  `.md` y el SQL de migración no se reformatearon: el check de Markdown ya
+  fallaba en `HEAD` (deuda previa) y Prettier no tiene parser para SQL/Prisma.
+- **No ejecutado** por restricción de la sesión: migraciones, seeds, tests,
+  typecheck, builds, Docker y cualquier conexión/escritura a bases de datos.
+- Los tests de integración nuevos detectan la ausencia del índice y fallan con
+  un mensaje explícito que indica aplicar la migración.
+
+### Pendientes / deuda
+
+- Aplicar `20261202120000_membership_single_owner` en TEST/DEV antes de correr
+  `membership-owner-invariant.test.ts`; revisar el estado de `_prisma_migrations`.
+- Decidir B8.1-R3 ("al menos un OWNER") según D45.
+- Re-verificar la suite de aislamiento (E2E 9) y la transferencia R1 en el TEST
+  aislado, incluida la auditoría.
+
+### Próxima tarea concreta
+
+Aplicar la migración en la base de pruebas, correr
+`membership-owner-invariant.test.ts` y `tenants.test.ts`, y luego
+`npm run typecheck` (el formato ya quedó verificado con Prettier).
+
+## 2026-12-01 (sesión 52) — Cierre de B5.3 y B8.1 resto (código)
+
+### Alcance
+
+- Se cerraron las inconsistencias de B5.3 y se integró el barrido en el panel.
+- Se implementó el resto de B8.1: transferencia de propiedad y exportación CSV
+  de auditoría, sin migraciones ni cambios de schema.
+- Sin escrituras en DEV/TEST/producción, sin seeds/backfills, sin despliegues,
+  sin cambios de `.env`/secretos y sin commits ni push.
+- No se ejecutaron tests, typecheck, builds ni instalaciones: los tests quedan
+  escritos y la verificación pendiente por restricción de la sesión.
+
+### Funcionalidades
+
+- B5.3 corregido:
+  - `AUTH_REQUIRED` responde `recovered: false` (antes decía `true`).
+  - Revivir un carrito de usuario que ya tiene otro `ACTIVE` captura `P2002` y
+    responde `UNAVAILABLE`, sin 500 ni carrito pisado.
+  - `/recuperar` navega al carrito aunque falle la relectura local; un fallo de
+    `revalidate` ya no se muestra como error del enlace.
+  - Panel `/abandonados` (OWNER/ADMIN, ítem de navegación `manageOnly`): selector
+    de tienda, botón de escaneo, resumen real del servidor, aviso de proveedor
+    ausente y estados de error/carga. No lista carritos ni inventa métricas.
+- B8.1 resto:
+  - `POST /tenants/:tenantId/memberships/:membershipId/ownership`: el OWNER
+    actual cede la propiedad a un `ADMIN` del comercio confirmando el email. El
+    intercambio es atómico, deja un solo `OWNER`, audita
+    `membership.ownership_transferred` y responde 404/422/409 según el caso.
+  - `membershipCreateSchema` ya no acepta `OWNER`: la única vía de propiedad es
+    la transferencia explícita.
+  - Página `/equipo`: botón “Transferir propiedad” en filas `ADMIN`, formulario
+    con email de confirmación y `window.confirm`.
+  - `GET /tenants/:tenantId/audit/export`: CSV con los filtros del listado, tope
+    5000, BOM, fechas ISO, escape de fórmulas, `no-store` y cabeceras
+    `X-Export-Rows`/`X-Export-Truncated`; audita `audit.exported`.
+  - Página `/auditoria`: botón “Exportar CSV”, descarga real y aviso de
+    truncamiento.
+  - `apps/api/src/lib/csv.ts` comparte `csvCell` con la exportación de pedidos.
+
+### Archivos
+
+- Backend: `apps/api/src/lib/csv.ts`,
+  `apps/api/src/modules/audit/{repository,service,controller,routes}.ts`,
+  `apps/api/src/modules/tenants/{repository,service,controller,routes}.ts`,
+  `apps/api/src/modules/admin-orders/service.ts`,
+  `apps/api/src/modules/storefront/{recovery-service,cart-controller}.ts`.
+- Validación: `packages/validation/src/index.ts`
+  (`membershipOwnershipTransferSchema`, `auditLogExportQuerySchema`,
+  `membershipCreateSchema` sin `OWNER`).
+- Admin: `apps/admin/src/App.tsx`, `components/Layout.tsx`,
+  `lib/resources.ts`, `lib/audit-display.ts`, `pages/AbandonedPage.tsx`,
+  `pages/TeamPage.tsx`, `pages/AuditPage.tsx`.
+- Storefront: `apps/storefront/src/pages/RecoveryPage.tsx`.
+- Tests escritos (no ejecutados): `apps/api/tests/membership-unit.test.ts`,
+  `apps/api/tests/tenants.test.ts`, `apps/api/tests/audit-unit.test.ts`,
+  `apps/api/tests/recovery.test.ts`, `packages/validation/tests/index.test.ts`,
+  `apps/admin/src/pages/AbandonedPage.test.tsx`,
+  `apps/admin/src/pages/TeamPage.test.tsx`,
+  `apps/admin/src/pages/AuditPage.test.tsx`,
+  `apps/storefront/src/pages/RecoveryPage.test.tsx`.
+- Documentación: `docs/DECISIONS.md` (D44), `docs/BACKLOG.md`,
+  `docs/ROADMAP.md`, este archivo.
+
+### Decisiones
+
+- La propiedad se transfiere solo a un `ADMIN` existente y con confirmación por
+  email; no se crea un `OWNER` por invitación.
+- La exportación de auditoría replica el patrón de pedidos: límite 5000,
+  truncamiento explícito y auditoría del evento.
+- El barrido de abandonados queda como acción manual del panel; el scheduler y
+  las métricas/listado siguen en B5.4 (requieren modelos nuevos/migración).
+
+### Verificación pendiente
+
+- `npm run typecheck` y `npx prettier --check` sobre lo modificado.
+- API: `membership-unit`, `tenants`, `audit-unit`, `recovery`,
+  `abandoned-scan`, `abandon-token`; validación; admin (`AbandonedPage`,
+  `TeamPage`, `AuditPage`); storefront (`RecoveryPage`, `CheckoutPage`).
+- Integración PostgreSQL de transferencia/exportación y E2E de navegador.
+
+### Estado Git
+
+- Rama `master`, HEAD `378a48e75d13eb5c2322c33dfd7e6393de9fd611` al iniciar.
+- Sin commits ni push en esta sesión. Se preservan los artefactos no rastreados.
+- No se tocó la migración 16 (sigue NO-GO) ni 16A.
+
+### Revisión técnica estática posterior
+
+- Se corrigió el recupero de carritos asociados a usuarios: ahora consume el
+  token y reactiva el carrito dentro de la misma transacción, en vez de cambiar
+  el estado fuera del reclamo. Esto evita reutilizaciones posteriores y conserva
+  la protección P2002 contra otro carrito `ACTIVE`.
+- Se reforzó el aislamiento del recupero comparando también el `tenantId`
+  almacenado en `AbandonToken`, no solo el del carrito.
+- El barrido volvió a comprobar el estado elegible al momento de marcar el
+  carrito: tienda, tenant, líneas, checkout vigente y pedido no cancelado.
+- Se endureció `csvCell` para neutralizar fórmulas con espacios iniciales o
+  caracteres de control, además de los prefijos existentes.
+- El adaptador de log usa `getEnv().NODE_ENV` para decidir si registra el
+  enlace de recuperación; ya no trata una variable `NODE_ENV` ausente como
+  desarrollo en el proveedor de logs.
+- Se ampliaron las pruebas escritas con reutilización de token de usuario,
+  descarga CSV normal/vacía/formula de auditoría y ejecución de
+  `RecoveryPage` bajo StrictMode.
+- La corrección y los tests nuevos no fueron ejecutados en esta tarea.
+
+#### Remediación focalizada de seguridad CSV/logging
+
+- Revisados y corregidos únicamente `apps/api/src/lib/csv.ts` y
+  `apps/api/src/modules/notifications/log-provider.ts`.
+- `csvCell` ahora neutraliza U+0000–U+001F, U+007F–U+009F, U+2028 y U+2029,
+  conserva números negativos válidos y mantiene la protección de fórmulas.
+- `LogNotificationProvider` ya no consulta `getEnv()`; solo muestra el enlace
+  de recuperación con `NODE_ENV === 'development'`. Los entornos test,
+  producción, ausente e inválido no registran el bearer.
+- Agregados tests unitarios específicos de CSV y del proveedor de logs.
+- Verificados localmente el 2026-12-01:
+  - API unitarias focalizadas: 23/23 (csv, notification-log-provider,
+    audit-unit).
+  - `npm run typecheck -w apps/api`.
+  - Prettier check de los archivos modificados.
+
+#### Auditoría atómica B8.1-R1
+
+- Implementada la transferencia de propiedad dentro de una única transacción.
+- Las validaciones, los cambios de roles y la inserción de
+  `membership.ownership_transferred` usan el mismo `Prisma.TransactionClient`.
+- El repositorio de identidad acepta `PrismaClient | Prisma.TransactionClient`
+  y permite pasar el cliente transaccional explícitamente a `insertAudit`.
+- Un fallo al insertar la auditoría crítica propaga la excepción y hace rollback
+  de la transferencia. `safeAudit` sigue reservado para eventos secundarios.
+- Se eliminó el método antiguo `transferOwnership()` del repositorio de tenants,
+  que podía abrir una transacción separada sin insertar la auditoría crítica.
+- Las transferencias bloquean por fila el tenant durante el intercambio de roles.
+- Tests unitarios/HTTP ampliados; no se ejecutaron en esta implementación.
+
+#### Correcciones posteriores B8.1-R2
+
+- El seed ahora delega la decisión de tenant/usuario/OWNER a una transacción
+  que bloquea el tenant existente y verifica el OWNER antes de crear usuarios
+  o modificar datos.
+- La clasificación P2002 ya no trata cualquier `meta.target: ['tenantId']`
+  como conflicto de OWNER. OWNER solo se identifica por el nombre real del
+  índice o por un mensaje inequívoco que lo nombra.
+- Se agregaron pruebas unitarias e integración para tenant nuevo, tenant con
+  otro OWNER, seed idempotente y formatos P2002 ambiguos.
+
+## 2026-11-30 (sesión 51) — B5.3 recupero de carritos abandonados (código)
+
+### Alcance
+
+- Incremento implementado: B5.3 parcial (recupero + detección/notificación).
+- Sin migraciones, sin escrituras en DEV/TEST/producción, sin despliegues, sin
+  cambios de `.env`/secretos y sin commits ni push.
+- No se ejecutaron tests, typecheck, builds, instalaciones ni seeds: la
+  verificación queda pendiente por restricción de la sesión.
+
+### Funcionalidades
+
+- `POST /public/stores/:storeSlug/cart/recover`: consume un `AbandonToken` de
+  un solo uso (SHA-256, 24 h), valida tenant/tienda y reactiva el carrito. Un
+  invitado sin sesión recibe una cookie nueva; con sesión, el carrito invitado
+  se asigna al usuario si no tiene otro vigente. Un carrito de usuario sin
+  sesión responde `AUTH_REQUIRED` sin exponer datos. Token vencido/usado/ajeno
+  responde 410/409/404.
+- Emisión de token: un nuevo enlace invalida los anteriores sin usar en la
+  misma transacción.
+- `POST /tenants/:tenantId/stores/:storeId/abandoned-carts/scan`: barrido
+  operativo OWNER/ADMIN con CSRF y `no-store`. Marca `ABANDONED` los carritos
+  `ACTIVE` inactivos con líneas, sin checkout vigente ni pedido no cancelado;
+  umbral `CART_ABANDONED_AFTER_MINUTES` y lote máximo 100.
+- Consentimiento `recoveryOptIn` en el paso CONTACT del checkout; sin `true` no
+  se envía recordatorio. Se conserva al reanudar el checkout.
+- `NotificationPort` + `LogNotificationProvider` sanitizado (sin proveedor real
+  de email). El adaptador no simula un envío: devuelve `SKIPPED/NO_PROVIDER` y
+  el barrido lo reporta como `skippedNoProvider`. Auditoría en `AuditLog` con
+  `cart.abandoned` y `cart.recovery_notified`, sin token ni PII.
+- Storefront: página `/recuperar` que lee el token del fragmento, lo envía por
+  POST y navega al carrito; protección contra respuestas viejas del carrito.
+
+### Archivos
+
+- `packages/validation/src/index.ts`: `recoveryOptIn`, `cartRecoverSchema`,
+  `abandonedScanSchema`.
+- `apps/api/src/config/env.ts`, `.env.example`: `STOREFRONT_PUBLIC_URL`.
+- `apps/api/src/modules/notifications/{port,log-provider,index}.ts`.
+- `apps/api/src/modules/abandoned/{service,controller,routes}.ts`.
+- `apps/api/src/modules/storefront/{cart-service,cart-repository,cart-controller,routes,recovery-service}.ts`.
+- `apps/api/src/app.ts`: montaje del router de abandonados.
+- `apps/storefront/src/pages/RecoveryPage.tsx`, `App.tsx`, `lib/api.ts`,
+  `cart/CartContext.tsx`, `pages/CheckoutPage.tsx`.
+- Tests escritos (no ejecutados): `apps/api/tests/recovery.test.ts`,
+  `apps/api/tests/abandoned-scan.test.ts`, `apps/api/tests/abandon-token.test.ts`,
+  `apps/storefront/src/pages/RecoveryPage.test.tsx`,
+  `apps/storefront/src/pages/CheckoutPage.test.tsx`,
+  `packages/validation/tests/index.test.ts`.
+- Documentación: `docs/DECISIONS.md` (D43), `docs/BACKLOG.md`,
+  `docs/ROADMAP.md`, este archivo.
+
+### Decisiones
+
+- Token de recupero en el fragmento (`#`) para que no llegue al servidor ni a
+  logs; se envía por POST.
+- Barrido sin scheduler: endpoint administrativo acotado, idempotente por token
+  activo y estado `ABANDONED`.
+- Sin `RecoveryAttempt`/`NotificationLog`: crear modelos exigiría migración, que
+  sigue NO-GO. Se audita con `AuditLog`.
+- El proveedor real de email queda detrás de `NotificationPort`; el adaptador de
+  log no registra el enlace completo salvo en desarrollo (debug).
+
+### Verificación pendiente
+
+- `npm run typecheck`.
+- `npx prettier --check` sobre los archivos modificados.
+- `apps/api`: `recovery.test.ts`, `abandoned-scan.test.ts`,
+  `abandon-token.test.ts`; `packages/validation`; `apps/storefront`:
+  `RecoveryPage.test.tsx`, `CheckoutPage.test.tsx`, `CartPage.test.tsx`.
+- Integración PostgreSQL (barrido, token, carreras) y E2E de navegador.
+- Scheduler/ejecución periódica y proveedor transaccional real.
+
+### Estado Git
+
+- Rama `master`, HEAD `378a48e75d13eb5c2322c33dfd7e6393de9fd611` al iniciar.
+- Sin commits ni push en esta sesión; los 11 artefactos no rastreados previos se
+  preservan. No se tocó la migración 16 (sigue NO-GO) ni 16A.
+
 ## 2026-11-25 (sesión 50) — Migración 16 aplicada en DEV y smoke tests
 
 ### Alcance autorizado
@@ -144,7 +1286,7 @@
   default `false`, `fulfillmentType` nullable en sesiones y pedidos, enum
   `FulfillmentType` presente, constraint legacy eliminada).
 - `npx vitest run tests/shipping-admin.test.ts tests/tenants.test.ts
-  --reporter=verbose` desde `apps/api`: 2 archivos y **22/22 pruebas** en verde
+--reporter=verbose` desde `apps/api`: 2 archivos y **22/22 pruebas** en verde
   contra TEST aislado.
 - Tras las suites, el preflight 16 detectó residuos de fixture (1 zona y 2
   métodos) creados por el último test, porque la limpieza corre en
@@ -195,7 +1337,7 @@ E2E de navegador.
   configuraciones, 3 columnas legacy, 0 tablas de zonas y 0 stock negativo. La
   base descartable se eliminó después de comprobar.
 - Restauración real en `ecommerce_saas_test`: `pg_restore --exit-on-error
-  --single-transaction --no-owner --no-privileges` terminó con código 0.
+--single-transaction --no-owner --no-privileges` terminó con código 0.
 - Preflight `node scripts/preflight-test-16.mjs`: todas las comprobaciones en
   verde (15/15, 23 tablas, 0 incompletas, 0 revertidas, 0 filas en
   `store_shipping_configs`, columnas legacy presentes y tablas de zonas
@@ -276,8 +1418,8 @@ nuevo del entorno aislado, aplicar `prisma migrate deploy`, ejecutar
 - `node --check scripts/preflight-test-16.mjs`: OK.
 - `npm run typecheck`: OK en los 5 workspaces.
 - `npx vitest run tests/membership-unit.test.ts
-  tests/shipping-coverage-unit.test.ts tests/shipping-settings.test.ts
-  tests/shipping-config.test.ts` en `apps/api`: 25/25.
+tests/shipping-coverage-unit.test.ts tests/shipping-settings.test.ts
+tests/shipping-config.test.ts` en `apps/api`: 25/25.
 - `npm test -w packages/validation`: 49/49.
 - `npx prettier --check` sobre los archivos nuevos/modificados: conforme.
 - Preflight sin `DATABASE_URL`, con la URL de DEV y con la base TEST en puerto
@@ -361,7 +1503,7 @@ backup TEST 15/15 en el volumen aislado y ejecutar
 
 - `npm test -w packages/validation`: 49/49.
 - `npx vitest run tests/membership-unit.test.ts
-  tests/shipping-coverage-unit.test.ts tests/shipping-config.test.ts`
+tests/shipping-coverage-unit.test.ts tests/shipping-config.test.ts`
   en `apps/api`: 22/22.
 - `npx vitest run --testTimeout=15000` en `apps/admin`: 73/73 en 15 archivos.
 - `npm run typecheck`: sin errores en los 5 workspaces.
@@ -381,8 +1523,8 @@ backup TEST 15/15 en el volumen aislado y ejecutar
   los casos unitarios cubren las reglas, no el cableado con la base. Las
   pruebas HTTP ya están escritas en `shipping-admin.test.ts` y
   `tenants.test.ts`, pero no se ejecutaron.
-- La transferencia de propiedad (OWNER) sigue sin flujo definido y requiere
-  una decisión explícita.
+- La transferencia de propiedad (OWNER) quedó resuelta en la sesión 52 con D44
+  (flujo explícito OWNER→ADMIN, atómico y con auditoría).
 - Pagos, reembolsos, confirmación de efectivo y Mercado Pago continúan
   bloqueados por decisiones de negocio.
 

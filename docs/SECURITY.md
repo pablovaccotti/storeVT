@@ -75,6 +75,20 @@ como tal (sin afirmaciones de certificación legal).
   negativo y sin job periódico.
 - **Acceso:** consulta y cancelación solo por el dueño (`ownerKey`), con
   CSRF cuando hay sesión y sin exponer pedidos ajenos.
+- **Recupero de abandonados (B5.3):** el enlace lleva el token en el fragmento
+  (`#`), nunca en query; el servidor solo recibe el token por POST y guarda su
+  SHA-256. El token vence a las 24 h, es de un solo uso y está acotado a
+  tenant/tienda. Un carrito de usuario no expone datos sin sesión
+  (`AUTH_REQUIRED`); un carrito invitado con sesión se asigna al usuario solo
+  si no tiene otro vigente. El barrido exige OWNER/ADMIN, CSRF y `no-store`, y
+  no envía recordatorios sin `recoveryOptIn === true`. La auditoría no registra
+  token, email completo ni enlace.
+  La recuperación autenticada consume el token y reactiva el carrito en la
+  misma transacción, por lo que el enlace no puede reutilizarse. El adaptador
+  de log solo muestra el enlace completo cuando `NODE_ENV` es exactamente
+  `development`; test, producción, valor ausente o inválido nunca registran el
+  bearer. El tenant almacenado en el token
+  debe coincidir con el tenant resuelto por la tienda pública.
 - **Administración (B7.3a/B7.3b):** `GET /tenants/:tenantId/orders` y su
   detalle exigen sesión, membresía vigente y rol OWNER/ADMIN/STAFF. Las
   mutaciones (`POST .../cancel`, `.../status`, `.../payment/transfer/confirm`
@@ -119,8 +133,18 @@ como tal (sin afirmaciones de certificación legal).
   período ISO, pagina con límite de 100 y devuelve solo eventos cuyo
   `tenantId` coincide con el comercio autenticado. Los eventos globales de
   autenticación (sin tenant) no se exponen. La respuesta lleva `no-store`
-  porque incluye IP y actividad administrativa. No hay retención,
-  exportación ni alertas de auditoría definidas.
+  porque incluye IP y actividad administrativa. `GET
+  /tenants/:tenantId/audit/export` usa los mismos filtros y roles, tope de 5000
+  filas, `Content-Disposition: attachment`, `no-store`, escape de fórmulas y
+  cabeceras de filas/truncamiento; audita `audit.exported` sin guardar el
+  archivo. No hay retención ni alertas de auditoría definidas.
+- **Transferencia de propiedad (B8.1-R1):** el alta de equipo solo admite
+  `ADMIN`/`STAFF`. La propiedad se cede con `POST
+  /tenants/:tenantId/memberships/:membershipId/ownership` (OWNER + CSRF), que
+  exige confirmar el email de un `ADMIN` del mismo comercio, prohíbe la
+  autotransferencia y ejecuta el intercambio de roles en una transacción con
+  guardas. Una carrera responde 409 y el evento queda en `AuditLog`. El dueño
+  anterior pasa a `ADMIN`; no hay reversión automática.
 - **Integridad de acciones:** las mutaciones bloquean la fila con
   `SELECT ... FOR UPDATE` y usan actualizaciones condicionales, por lo que
   dos solicitudes concurrentes no duplican eventos ni liberan stock dos veces.
@@ -132,8 +156,10 @@ como tal (sin afirmaciones de certificación legal).
 - La respuesta incluye contacto y dirección del comprador, por lo que queda
   limitada a roles internos del tenant y no se expone en el storefront.
 - **Abandono:** `AbandonToken` con hash, vencimiento 24 h y consumo
-  transaccional de un solo uso. No hay endpoints, scheduler ni notificaciones,
-  por lo que no existe superficie pública nueva todavía.
+  transaccional de un solo uso. Hay endpoints públicos de consumo y endpoint
+  administrativo de barrido manual, ambos acotados por tenant/tienda. Falta
+  scheduler y proveedor real de email; el adaptador actual solo registra la
+  operación como omitida, sin simular un envío.
 
 ## 6. Pendiente (no implementado, no declarar terminado)
 

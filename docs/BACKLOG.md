@@ -9,7 +9,8 @@
 > contra `ecommerce_saas_concurrency_test` (16/16, 25 tablas), sin reintentos.
 > La suite completa no se reejecutó. También se reejecutaron validation
 > **35/35**, API unitarias **43/43**, admin **27/27** y storefront **59/59**.
-> B5.3 sigue parcial y no hay E2E de navegador.
+> B5.3 sigue parcial (recupero, barrido y panel `/abandonados` implementados;
+> faltan scheduler, proveedor real de email y E2E de navegador).
 
 ## Fase 1 (verificada)
 
@@ -92,11 +93,75 @@
 - [ ] B5.3 Carritos abandonados: detección por umbral, enlace seguro de
       recupero con revalidación, idempotencia de conversión. (2026-10-21:
       modelo `AbandonToken`, servicios de generación/consumo y manejo de
-      carrera `P2003` preparados; suite API 204/204 en base aislada; faltan
-      endpoints, scheduler/umbral, notificaciones y pruebas de navegador.)
+      carrera `P2003` preparados; suite API 204/204 en base aislada. 2026-11-30:
+      endpoints de recupero y barrido operativo, enlace con token en fragmento,
+      consentimiento `recoveryOptIn`, puerto de notificaciones con adaptador de
+      log y auditoría; sin migración. Faltan scheduler, proveedor real de email,
+      pruebas de integración PostgreSQL y E2E de navegador. 2026-12-01: panel
+      `/abandonados` con selector de tienda y barrido manual; el listado
+      detallado y las métricas siguen en B5.4.)
 - [ ] B5.4 Panel de abandonados: métricas, listado, acciones de recuperación,
-      `RecoveryAttempt` + `NotificationLog` con consentimiento. No iniciado;
-      esos modelos todavía no existen en el schema.
+      `RecoveryAttempt` + `NotificationLog` con consentimiento. (2026-12-02:
+      B5.4a implementado con endpoints de listado paginado y resumen operativo
+      por tienda, filtros de estado/período, aislamiento tenant/tienda,
+      OWNER/ADMIN, `no-store`, sin datos de contacto y UI `/abandonados`
+      conservando el barrido. Tests unitarios sin DB 41/41 API y 57/57
+      validación; admin 10/10 focalizado y 89/89 completo; typecheck limpio.
+      2026-12-02: B5.4b-R1 implementado con `RecoveryAttempt` y
+      `NotificationLog`, migración aditiva creada pero **no ejecutada**,
+      endpoints de intento manual e historial, consentimiento explícito,
+      bloqueo trazable sin consentimiento, un solo `PENDING` por carrito y panel
+      `/abandonados` con historial. R1 no envía emails: la notificación queda
+      `PENDING`/`NO_PROVIDER`. Tests unitarios sin DB 17/17 nuevos (42/42
+      focalizados API), validation 62/62, admin 17/17 focalizado y 106/106
+      completo; typecheck limpio. Faltan integración PostgreSQL, E2E, aplicar la
+      migración y el proveedor real de email/scheduler de R2/R3. 2026-12-04:
+      corrección de integridad con FKs compuestas tenant/carrito/intento,
+      consentimiento resuelto dentro de la transacción y traducción acotada del
+      P2002 al índice parcial; tests focalizados 34/34 y 75/75, migración aún no
+      ejecutada. 2026-12-04: B5.4b-R2 implementa puerto de email desacoplado,
+      adaptadores mock/no configurado, plantilla, despacho con claim atómico
+      `PENDING → SENDING`, estados `SENDING` y `SENT`, unicidad
+      `(attemptId, type)` e índice de estado; migración actualizada pero **no
+      ejecutada**. Sin proveedor real, scheduler, reintentos ni webhooks.
+      Comparación de proveedores en `docs/EMAIL_PROVIDERS.md`. Tests nuevos sin
+      DB 41/41, regresión focalizada 121/121, API 368/368 ejecutados sin DB
+      (15 suites requieren Postgres), admin 106/106 y validation 62/62;
+      typecheck limpio. Remediación 2026-12-04: consentimiento revalidado dentro
+      del reclamo y otra vez bajo el mismo lock de fila antes del envío;
+      contrato externo explícito (`SENT_CONFIRMED`/`REJECTED_CONFIRMED`/
+      `OUTCOME_UNKNOWN`/`NOT_CONFIGURED`); estados `AMBIGUOUS`/`BLOCKED`;
+      persistencia transaccional conjunta; lease de `SENDING` a `AMBIGUOUS`;
+      idempotencia estable por `NotificationLog.id`; reconciliación preparada y
+      eliminación de URLs/tokens de logs. Pruebas unitarias y PostgreSQL de dos
+      conexiones preparadas; ninguna migración, base, test ni typecheck fue
+      ejecutado en esta remediación. Revisión 2026-12-04 (R1/R2 rev. 2):
+      consentimiento canónico solo desde la sesión ACTIVE, lock único
+      `CheckoutSession → NotificationLog`, integridad de lease con CHECK,
+      recuperación de `SENDING` inválido como `AMBIGUOUS`, resolución
+      concurrente `RESOLVED`/`ALREADY_RESOLVED`, resolución manual OWNER/ADMIN
+      solo `FAILED` con actor/motivo/fecha y migración aditiva
+      `20261204120000_notification_dispatch_integrity` **no ejecutada**. Tests,
+      typecheck, migraciones, bases, escrituras, commits y push siguen sin
+      ejecutarse. Verificación 2026-12-13: migraciones 17-19 aplicadas solo en
+      TEST (19/19); pruebas PostgreSQL de despacho 23/23 (incluye `FOR SHARE`
+      con `UPDATE`/`DELETE` concurrentes y rollback por FK de auditoría),
+      unitarias focalizadas 75/75 y typecheck limpio. La suite completa
+      conserva 8 fallos preexistentes ajenos a B5.4b; DEV/PROD sin tocar y
+      auditoría independiente pendiente. Corrección 2026-12-13: los 8 fallos
+      se corrigieron separando las suites por limiter y ajustando la cantidad
+      del resumen de pedidos; la suite API completa quedó 678/678 en 50
+      archivos. La auditoría independiente emitió APROBADO CON OBSERVACIONES
+      y B5.4b quedó técnicamente cerrado. B5.4c-R0 (2026-12-13): contrato de
+      proveedor con capacidades (`idempotency`, `reconciliation`, `webhooks`),
+      configuración `EMAIL_*` validada al arranque, separación
+      aceptación/entrega y contrato `EmailWebhookPort`; pruebas DB-free 61/61 y
+      typecheck limpio. Sin proveedor real, envíos, scheduler ni reintentos.
+      B5.4c-R1 (2026-12-14): fuente única de proveedores, guard
+      `canVerifyWebhooks`, `rawBody` como bytes con política de timestamp/replay,
+      semántica visible de aceptación/entrega, normalización de asunto y pruebas
+      DB-free del wiring de reconciliación y `getEnv`. Sin migración ni estado
+      `DELIVERED` todavía.)
 
 ## Fase 6 — Pagos y ciclo de vida
 
@@ -148,7 +213,14 @@
       fórmulas y `no-store`; B7.3e, filtros y página en la URL, enlaces desde
       el dashboard y “ver historial del cliente” en el detalle. Falta ejecutar
       la prueba de integración con PostgreSQL —incluida la exportación—;
-      Docker no estaba disponible. El resto del panel sigue pendiente.)
+      Docker no estaba disponible. 2026-12-02: B7.3f implementó reportes
+      operativos por período en `GET /tenants/:tenantId/reports/operations`,
+      con `from`/`to` ISO obligatorios, rango máximo de 90 días, filtro
+      opcional por tienda, OWNER/ADMIN, `no-store`, conteos por estado de
+      pedido/pago/carrito y página `/reportes`. Sin migración ni datos
+      personales; tests unitarios sin DB 10/10 API, 62/62 validación y 99/99
+      admin. Faltan integración PostgreSQL, E2E y evaluar índices con volumen
+      real. El resto del panel sigue pendiente.)
 
 ## Fase 8 — Administración (alcance reducido, SaaS diferido)
 
@@ -161,8 +233,33 @@
       la membresía OWNER y la propia quedan protegidas, y se auditan
       `membership.role_changed`/`membership.revoked`. 2026-11-25: prueba HTTP
       de equipo/aislamiento en verde dentro de la corrida 22/22 del TEST
-      aislado. Falta definir la transferencia de propiedad y la
-      retención/exportación de auditoría.)
+      aislado. 2026-12-01: transferencia de propiedad OWNER→ADMIN atómica con
+      confirmación por email y auditoría, alta sin `OWNER`; exportación CSV de
+      auditoría con filtros, tope 5000, escape de fórmulas y `no-store`.
+      Implementada además la atomicidad de roles y auditoría crítica; la
+      inserción falla la transferencia si no puede persistirse.
+      Pendientes: retención de auditoría y ejecución de las pruebas.)
+      (2026-12-02: B8.1-R2 agrega el índice único parcial de OWNER
+      `memberships_one_owner_per_tenant` en una migración creada y no
+      ejecutada, roles asignables sin `OWNER` y caminos de seed/recuperación
+      bajo `ensureTenantOwner`. El clasificador `isOwnerMembershipViolation()`
+      solo reconoce el nombre inequívoco del índice; `tenantId` aislado es
+      ambiguo y no se traduce a conflicto de propiedad. La traducción
+      `DuplicateOwnerError` del repositorio se limita a ese error identificado;
+      la unicidad de miembro se clasifica por el nombre/target de sus columnas.
+      La búsqueda de email reutiliza identidades históricas normalizando
+      mayúsculas y espacios externos; coincidencias múltiples abortan sin
+      escrituras. El seed valida OWNER antes de actualizar el nombre del tenant,
+      y tenant/usuario/OWNER/tienda quedan en una transacción. Las pruebas
+      unitarias mockeadas de membresías y errores Prisma pasaron 33/33; las
+      integraciones de identidad y concurrencia siguen pendientes de PostgreSQL.
+      Login, registro y alta de miembros también usan lookup normalizado. La
+      carrera de registro para emails canónicos queda protegida por
+      `@@unique([email])`. Sin índice
+      funcional no se puede impedir un escritor externo que inserte una variante
+      histórica en paralelo; la búsqueda falla cerrada al detectar ambigüedad.
+      Pendiente: aplicar la migración y decidir B8.1-R3 sobre "al menos un
+      OWNER".)
 
 ## Fase 9 — Lanzamiento
 

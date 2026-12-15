@@ -733,9 +733,9 @@ variantId])` (agregar dos veces la misma variante suma cantidad, nunca
      listarlas y STAFF no accede. El backend autoriza; la UI solo oculta.
   2. El cambio de rol acepta únicamente `ADMIN`/`STAFF`. La membresía `OWNER`
      no se modifica ni se elimina desde este flujo (`422
-     MEMBERSHIP_OWNER_PROTECTED`), para no dejar el comercio sin propietario.
+MEMBERSHIP_OWNER_PROTECTED`), para no dejar el comercio sin propietario.
   3. Nadie puede cambiar ni quitar su propia membresía (`422
-     MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
+MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   4. Toda mutación se acota por `tenantId` y verifica la cantidad de filas
      afectadas; una membresía ajena responde 404 y una carrera responde 409.
   5. Se auditan `membership.role_changed` y `membership.revoked` con actor,
@@ -794,3 +794,497 @@ variantId])` (agregar dos veces la misma variante suma cantidad, nunca
   coordenadas, número de WhatsApp, clave y atribución aprobadas, además de E2E
   en base aislada. Persistencia multi-instancia y auditoría geográfica quedan
   como propuesta futura en `docs/SHIPPING_DISTANCE.md`.
+
+## D43 — Recupero de carritos abandonados (B5.3, parcial)
+
+- Fecha: 2026-11-30. Estado: aceptada e implementada en código; verificación
+  PostgreSQL, proveedor real de email y E2E de navegador pendientes.
+- Contexto: `AbandonToken` y los servicios de generación/consumo existían desde
+  B5.3 sin endpoints, umbral operativo ni notificaciones. Crear
+  `RecoveryAttempt`/`NotificationLog` exigiría una migración, que sigue sin
+  autorización. El checkout tampoco registraba consentimiento de contacto.
+- Decisión:
+  1. **Enlace con token en el fragmento**: el email apunta a
+     `STOREFRONT_PUBLIC_URL/recuperar#<token>`; el navegador no envía el
+     fragmento al servidor, así que el token no aparece en logs de acceso ni en
+     `Referer`. La página lo lee en el cliente y lo envía por POST a
+     `/public/stores/:storeSlug/cart/recover`. El token se guarda solo como
+     SHA-256 y vence a las 24 h.
+  2. **Un recupero activo por carrito**: emitir un token nuevo invalida los
+     anteriores sin usar dentro de la misma transacción. El consumo es atómico
+     y tolera carreras; un token de otro tenant/tienda responde 404 sin
+     consumirse. Un carrito `EXPIRED`/`CONVERTED` no se recupera.
+  3. **Invitado vs. usuario**: el recupero de un carrito invitado sin sesión
+     rota la identidad anónima y entrega una cookie nueva. Si hay sesión
+     iniciada, el carrito invitado se asigna al usuario solo cuando no tiene
+     otro carrito vigente; si ya tiene uno, no se pisa y responde
+     `UNAVAILABLE`. El carrito de un usuario no expone datos sin sesión y
+     responde `AUTH_REQUIRED`. El login sigue reactivando el carrito mediante
+     `findUsableCart`.
+  4. **Consentimiento explícito**: `checkoutContactSchema` acepta
+     `recoveryOptIn` booleano opcional. Sin `true` no se envía ningún
+     recordatorio; el campo se guarda en `CheckoutSession.contactJson`. La UI
+     del checkout lo muestra como checkbox y lo conserva al reanudar.
+  5. **Detección sin scheduler**: `POST
+/tenants/:tenantId/stores/:storeId/abandoned-carts/scan` (OWNER/ADMIN,
+     CSRF, `no-store`) marca como `ABANDONED` los carritos `ACTIVE` inactivos
+     con líneas, sin checkout vigente ni pedido no cancelado. El umbral es
+     `CART_ABANDONED_AFTER_MINUTES` (24 h por defecto) y el lote está acotado
+     (máximo 100). Un scheduler queda para una tarea de infraestructura.
+  6. **Notificaciones detrás de un puerto**: `NotificationPort` con adaptador
+     `LogNotificationProvider` sanitizado; no hay proveedor transaccional. El
+     adaptador no simula un envío: devuelve `SKIPPED/NO_PROVIDER` y el resumen
+     lo cuenta como `skippedNoProvider`. No registra el token ni el email
+     completo y solo muestra el enlace en `development` a nivel debug.
+  7. **Auditoría sin modelos nuevos**: se reutiliza `AuditLog` con
+     `cart.abandoned` y `cart.recovery_notified`, incluyendo motivo y proveedor,
+     sin PII ni token. `RecoveryAttempt`/`NotificationLog` siguen siendo parte
+     de B5.4 y requieren migración.
+- Consecuencias: no hay migración ni cambio de schema. B5.3 queda parcial:
+  faltan scheduler, proveedor real de email, métricas/panel (B5.4), pruebas de
+  integración PostgreSQL y E2E de navegador. El barrido es operativo y
+  acotado; no se ejecuta automáticamente. El storefront sirve una sola tienda
+  (`STORE_SLUG`), por lo que el barrido debe ejecutarse sobre esa tienda: un
+  enlace de otra tienda del mismo tenant no sería recuperable por el storefront
+  actual. Servir varias tiendas por despliegue requiere incluir el slug en la
+  ruta de recuperación.
+  Después de la revisión estática del 2026-12-01, el recupero autenticado quedó
+  integrado al reclamo transaccional del token: el consumo y la reactivación
+  se confirman juntas y una segunda solicitud devuelve `USED`.
+  Se exige además que el `tenantId` del token coincida con el tenant resuelto
+  por la tienda pública. El barrido revalida la elegibilidad al actualizar
+  `ACTIVE → ABANDONED`, incluyendo tienda, tenant, líneas y operaciones vigentes.
+
+## D44 — Transferencia de propiedad y exportación de auditoría (B8.1-R1)
+
+- Fecha: 2026-12-01. Estado: aceptada e implementada en código; verificación
+  ejecutada pendiente.
+- Contexto: B8.1 dejó la gestión de equipo sin forma de transferir la propiedad y
+  la auditoría sin exportación. `membershipCreateSchema` permitía invitar un
+  `OWNER`, lo que podía dejar dos dueños; el cambio de rol excluye `OWNER` a
+  propósito. Crear modelos nuevos exigiría una migración, que sigue NO-GO.
+- Decisión:
+  1. **Alta sin `OWNER`**: `membershipCreateSchema` solo admite `ADMIN`/`STAFF`.
+     La propiedad se cede con un flujo explícito, nunca agregando miembros.
+  2. **Transferencia atómica**: `POST
+/tenants/:tenantId/memberships/:membershipId/ownership` (OWNER, CSRF,
+     `no-store`) recibe `{ email }` como confirmación. El servicio exige que el
+     destino sea un `ADMIN` del mismo comercio, que no sea uno mismo y que el
+     email coincida. El repositorio intercambia los roles en una transacción con
+     guardas (`OWNER → ADMIN` y `ADMIN → OWNER`) para que nunca haya cero o dos
+     dueños; una carrera responde `409 OWNERSHIP_CONFLICT`. Se audita
+     `membership.ownership_transferred` sin datos sensibles.
+  3. **Exportación CSV de auditoría**: `GET /tenants/:tenantId/audit/export`
+     (OWNER/ADMIN, `no-store`) reutiliza los filtros del listado, sin paginación,
+     con tope de 5000 filas y cabeceras `X-Export-Rows`/`X-Export-Truncated`. El
+     CSV lleva BOM, fechas ISO y `csvCell` neutraliza fórmulas y comillas; se
+     audita `audit.exported` con cantidad, truncamiento y filtros, sin volcar el
+     archivo. El helper `csvCell` se comparte con la exportación de pedidos.
+- Consecuencias: no hay migración ni cambio de schema. La transferencia deja al
+  dueño anterior como `ADMIN` y no se revierte automáticamente. La exportación
+  está acotada y el panel avisa cuando truncó. El listado y las métricas de
+  carritos abandonados siguen en B5.4.
+  La modificación de roles y el evento
+  `membership.ownership_transferred` deben ejecutarse en la misma transacción;
+  una falla de auditoría crítica revierte la transferencia. `safeAudit` se
+  conserva únicamente para eventos secundarios no críticos.
+
+## D45 — Unicidad estructural de OWNER (B8.1-R2)
+
+- Fecha: 2026-12-02. Estado: aceptada e implementada en código; migración
+  creada y **no ejecutada**; verificación pendiente.
+- Contexto: D44 dejó la transferencia atómica, pero "un solo OWNER por tenant"
+  dependía solo del código. `ensureOwnerMembership` hacía `upsert` de `OWNER`
+  sin mirar si el comercio ya tenía dueño, `createMembership` aceptaba
+  cualquier `Role` en su firma y ningún camino estaba protegido por la base.
+  Un seed o una recuperación repetida podían dejar dos dueños.
+- Decisión:
+  1. **Índice único parcial** `memberships_one_owner_per_tenant` sobre
+     `("tenantId") WHERE "role" = 'OWNER'`, en la migración aditiva
+     `20261202120000_membership_single_owner`. ADMIN y STAFF siguen sin límite
+     y `@@unique([userId, tenantId])` se conserva. Prisma no expresa índices
+     parciales: se declara en SQL, como `carts_one_active_per_owner` y
+     `checkout_one_active_per_cart`. La migración aborta con un mensaje
+     explícito si ya existen duplicados y **no hace backfill**: elegir un
+     OWNER histórico en silencio es una decisión operativa, no automática.
+  2. **Un solo camino crea OWNER**: `AssignableMembershipRole` =
+     `Exclude<Role, 'OWNER'>`. `createMembership` y `updateMembershipRole` lo
+     aplican por tipo y por guarda en runtime, para cubrir scripts JS que no
+     pasan por Zod.
+  3. **`ensureOwnerMembership` seguro**: transacción con `FOR UPDATE` sobre el
+     tenant (el mismo bloqueo de R1), idempotente con el mismo dueño,
+     `DuplicateOwnerError` si el dueño es otro y promoción/creación solo
+     cuando el tenant no tiene OWNER. La regla es explícita: el operador elige
+     el email; nunca se adivina un dueño histórico.
+  4. **Transferencia R1 intacta**: una sola transacción, `FOR UPDATE`, guardas
+     de rol, auditoría crítica adentro y rollback si la auditoría falla. Se
+     agregó un conteo de OWNER tras el bloqueo para detectar estados previos
+     inconsistentes. El orden degradar→promover es compatible con el índice
+     no diferible: en ningún statement hay dos OWNER.
+  5. **Errores**: `isOwnerMembershipViolation()` reconoce estrictamente el
+     nombre `memberships_one_owner_per_tenant` en el target o mensaje de P2002;
+     `tenantId` aislado no identifica el índice y se propaga como ambiguo.
+     `isMembershipDuplicateViolation()` reconoce el índice/nombre de la
+     unicidad de miembro o el par de columnas `userId` + `tenantId`. El
+     repositorio traduce a `DuplicateOwnerError` únicamente cuando el error
+     contiene evidencia inequívoca del índice OWNER. Los contratos HTTP no
+     cambian: alta duplicada sigue siendo `409 MEMBERSHIP_EXISTS` y un choque
+     identificado como OWNER es `409 MEMBERSHIP_CONFLICT`.
+  6. **Seed y recuperación**: `prisma/seed.ts` y `scripts/ensure-owner.ts`
+     usan `ensureTenantOwner`; el seed valida al OWNER antes de modificar el
+     nombre del tenant, crear usuarios o tocar la tienda. Tenant, usuario,
+     OWNER y tienda comparten la transacción y un reintento es idempotente. La
+     recuperación manual ejecuta passwordHash, tienda y auditoría dentro del
+     callback, bajo el mismo `FOR UPDATE` que la transferencia.
+  7. **Identidad histórica**: la búsqueda normalizada compara en PostgreSQL
+     `LOWER` y espacios exteriores eliminados, coherente con
+     `normalizeEmail()` (`trim` + minúsculas). Se reutiliza el usuario sin
+     reescribir su email; si hay más de una coincidencia, se aborta antes de
+     escribir usuario, membresía o tenant.
+  8. **Login, registro y alta de miembros**: los tres flujos usan el mismo
+     lookup normalizado. El registro persiste el email canónico y convierte
+     carreras contra `@@unique([email])` en `EMAIL_TAKEN`; el login conserva
+     `INVALID_CREDENTIALS` para no revelar identidades ambiguas y no crea
+     sesión ni evento de auditoría en ese caso. El alta de miembros responde
+     `EMAIL_IDENTITY_AMBIGUOUS` sin crear membresía.
+- Límite de concurrencia: el índice actual solo protege igualdad exacta del
+  email. Las escrituras de la aplicación normalizan antes de crear y quedan
+  cubiertas por esa unicidad, pero un escritor externo que inserte en paralelo
+  una variante histórica (mayúsculas/espacios) puede crear una equivalencia
+  ambigua. Sin una restricción/índice funcional aditivo no se puede impedir
+  esa carrera a nivel de base; las búsquedas posteriores fallan de forma
+  cerrada. La búsqueda normalizada tampoco tiene índice funcional y puede
+  requerir optimización cuando crezca el volumen.
+- Garantías y límites:
+  - Garantizado por PostgreSQL **una vez aplicada la migración**: como máximo
+    un OWNER por tenant.
+  - **No garantizado**: que siempre exista al menos un OWNER. Un `DELETE`
+    directo de la membresía OWNER, el borrado en cascada del usuario dueño o
+    un tenant creado sin membresía dejan el comercio sin dueño. Los flujos de
+    aplicación lo evitan (`deleteMembership` excluye OWNER), pero la base no
+    lo impone.
+  - Alternativas evaluadas para "al menos uno", no implementadas:
+    (a) `Tenant.ownerUserId` con FK `NOT NULL`: exige migración de datos,
+    cambia la fuente de verdad y obliga a reescribir todos los caminos de
+    alta y la transferencia;
+    (b) trigger de constraint diferible (`CONSTRAINT TRIGGER ... DEFERRABLE
+INITIALLY DEFERRED`) que valide al commit: compatible con el orden
+    degradar→promover de R1, pero agrega lógica en la base fuera de
+    Prisma y necesita revisar operaciones masivas y cascadas;
+    (c) RLS o `CHECK` no sirven: la regla es de existencia entre filas.
+  - Queda como incremento candidato **B8.1-R3**, con la opción (b) como
+    preferida y la (a) si se acepta cambiar el modelo.
+- Consecuencias: la migración no se ejecutó y los tests de integración nuevos
+  requieren PostgreSQL con la migración aplicada (el archivo falla con un
+  mensaje explícito si el índice no existe). Ningún endpoint cambia de
+  contrato. `docs/DB_MIGRATIONS_RUNBOOK.md` no se modificó.
+
+## D46 - Infraestructura de email y estados de notificación (B5.4b-R2)
+
+- Fecha: 2026-12-04. Estado: aceptada e implementada en código; proveedor real,
+  aplicación de la migración y verificación PostgreSQL pendientes.
+- Contexto: B5.4b-R1 registra intentos y notificaciones, pero no tiene un
+  adaptador de email desacoplado ni un flujo que distinga un envío real de una
+  simulación o de la falta de proveedor. Tampoco hay un reclamo atómico para
+  evitar envíos duplicados entre despachadores concurrentes.
+- Decisión:
+  1. **Puerto `EmailProvider`**: interfaz interna (`send`, `EmailMessage`,
+     `EmailSendResult`) independiente de Resend, Brevo o SendGrid. El contrato
+     explícito es `SENT_CONFIRMED`, `REJECTED_CONFIRMED`, `OUTCOME_UNKNOWN`,
+     `NOT_CONFIGURED` y, solo para el mock, `SIMULATED`. Una excepción genérica
+     nunca se interpreta como rechazo: solo `EmailProviderRejection` es un
+     rechazo definitivo. Los errores se normalizan a códigos seguros y nunca
+     exponen el mensaje original, el token ni el email completo.
+  2. **Adaptador mock y falta de proveedor**: `EMAIL_PROVIDER=mock` solo se
+     habilita en `development`/`test`; el mock devuelve `SIMULATED` y nunca
+     `SENT_CONFIRMED`. Sin proveedor (`none`) se devuelve `NOT_CONFIGURED`. En
+     producción, un mock mal configurado falla cerrado como `none`.
+  3. **Estado de notificación**: se agrega `SENDING` como reclamo atómico
+     `PENDING → SENDING` y `AMBIGUOUS` como estado terminal de resultado externo
+     desconocido. `SENT` solo se persiste con `SENT_CONFIRMED`; `SIMULATED` es
+     una prueba y no actualiza el intento a enviado; `FAILED` registra un rechazo
+     definitivo sanitizado; `BLOCKED` registra falta de consentimiento;
+     `AMBIGUOUS` cubre timeout, desconexión, respuesta ilegible o caída tras una
+     posible aceptación. El intento usa `SENT/SENT` solo cuando la notificación
+     fue confirmada y persistida; ante un resultado ambiguo permanece `PENDING`
+     para reconciliación.
+  4. **Concurrencia e idempotencia**: el reclamo es un `updateMany` acotado por
+     tenant, carrito, intento y estado. Se agrega unicidad `(attemptId, type)`
+     para que un intento no tenga dos notificaciones del mismo tipo. El
+     despachador que no gana el reclamo no envía. La clave de idempotencia se
+     deriva del `NotificationLog.id` persistente (`recovery-email:<id>`), es
+     estable entre reintentos/reconciliaciones y no contiene el token.
+  5. **Seguridad de recuperación**: se reutilizan los tokens existentes
+     (256 bits, solo hash SHA-256, vencimiento de 24 h, un solo uso, alcance por
+     tenant/tienda y consumo atómico). No se agregan modelos ni tokens nuevos.
+  6. **Alcance**: no se elige ni contrata proveedor, no se implementan webhooks,
+     scheduler ni reintentos automáticos. El despachador queda listo para que
+     R3 lo conecte al proveedor elegido.
+- Consecuencias: la migración `20261202180000_recovery_attempts` se actualiza
+  (enum `SENDING`, `AMBIGUOUS`, `BLOCKED`, `SENT` de intento, unicidad de
+  notificación) pero sigue sin ejecutarse. El flujo manual sigue registrando
+  intención y no envía emails. La verificación real de concurrencia, rollback y
+  estados requiere PostgreSQL. La comparación de proveedores queda en
+  `docs/EMAIL_PROVIDERS.md`; la elección definitiva requiere aprobación y
+  credenciales.
+
+## D47 - Serialización consentimiento/despacho y clasificación externa (B5.4b-R1/R2)
+
+- Fecha: 2026-12-04. Estado: aceptada e implementada en código; migración y
+  pruebas PostgreSQL preparadas pero no ejecutadas.
+- Contexto: el dictamen de auditoría observó que el claim confirmaba `SENDING`
+  antes de la llamada externa y que la relectura de consentimiento no estaba
+  serializada con una revocación concurrente. También observó que cualquier
+  excepción o error HTTP se clasificaba como rechazo definitivo, y que la clave
+  de idempotencia dependía de `expiresAt`, por lo que podía cambiar al reemitir
+  el token.
+- Decisión:
+  1. **Un único mecanismo de coordinación**: revocación y despacho usan el
+     bloqueo de fila PostgreSQL (`SELECT ... FOR UPDATE`) sobre las
+     `CheckoutSession` del carrito. La revocación lo toma en
+     `advanceCheckout` antes de escribir `contactJson`; el despacho bloquea
+     todas las sesiones del carrito antes de leer el consentimiento.
+  2. **Punto de linealización**: la adquisición exitosa de ese bloqueo en
+     `runAuthorizedSend` seguida de la lectura de `recoveryOptIn === true`. Si
+     la revocación confirma antes, el despacho observa `MISSING` y no invoca al
+     proveedor. Si el despacho obtiene primero el bloqueo, la revocación espera
+     hasta que termine la sección crítica. Una vez iniciada la solicitud
+     externa no existe cancelación retroactiva: la revocación se aplica después
+     y no altera el resultado ya confirmado.
+  3. **Sección crítica acotada**: la llamada externa ocurre dentro de la
+     transacción que mantiene el lock, con `lock_timeout` de 5 s,
+     `statement_timeout` de 30 s, timeout del proveedor de 10 s y
+     `AbortSignal`. La autorización final bloquea también la fila de
+     `NotificationLog` y verifica que el claim siga en `SENDING` con lease
+     vigente antes de invocar; si no, no envía. El lease del claim es de 60 s.
+     Si el proceso cae antes de persistir, el lease vence y
+     `recoverExpiredSending` marca `AMBIGUOUS`; no se reenvía automáticamente.
+  4. **Resultado confirmado no persistido**: si el proveedor confirma
+     `SENT_CONFIRMED` pero la transacción no puede actualizar notificación e
+     intento, se devuelve `CONFIRMED_UNPERSISTED`. La fila queda en `SENDING`
+     (claim ya confirmado) hasta que se invoque `recoverExpiredSending` tras
+     vencer el lease, que la pasa a `AMBIGUOUS`; no se presenta `SENT` ni se
+     reenvía.
+  5. **Rechazo definitivo y ambiguo**: solo `REJECTED_CONFIRMED` produce
+     `FAILED/FAILED` con código sanitizado. Timeout, desconexión, caída,
+     respuesta ilegible o cualquier excepción no tipada produce `AMBIGUOUS`, no
+     `SENT`, no `PENDING` y sin reintento automático.
+  6. **Fallo antes del envío**: si la autorización falla antes de invocar al
+     proveedor, se libera el claim a `PENDING` con `AUTHORIZATION_FAILED` porque
+     está demostrado que no hubo envío. Si la liberación no es posible, la fila
+     queda en `SENDING` y el lease la clasifica como `AMBIGUOUS` de forma
+     conservadora.
+  7. **Reconciliación**: se prepara `reconcileRecoveryNotification` y
+     `resolveAmbiguous`. Sin proveedor con consulta, `AMBIGUOUS` permanece y no
+     se reenvía. La clave estable se reutiliza en la reconciliación.
+- Consecuencias: el despachador mantiene un lock durante I/O externo acotado,
+  lo que serializa la revocación a costa de latencia. El intento de una
+  notificación `AMBIGUOUS` permanece `PENDING`, por lo que el índice de un solo
+  intento pendiente por carrito impide crear otro hasta resolverlo; es una
+  limitación deliberada para no duplicar envíos. La verificación real requiere
+  aplicar la migración y ejecutar las pruebas de dos conexiones.
+
+## D48 — Consentimiento canónico, integridad de lease y resolución manual (B5.4b-R1/R2 rev. 2)
+
+- Fecha: 2026-12-04. Estado inicial de esa fecha: aceptada e implementada en
+  código; migración aditiva creada y **no ejecutada**; pruebas y typecheck
+  **no ejecutados**. La ejecución posterior quedó registrada en el addendum de
+  verificación del 2026-12-13 al final de esta decisión: migración aplicada
+  solo en TEST (19/19), 23/23 pruebas PostgreSQL, 75/75 unitarias focalizadas
+  y typecheck limpio. Se conserva el estado inicial como historial.
+  Sustituye los puntos de D47 que hablaban de bloquear "todas las sesiones"
+  del carrito y de ordenar por `updatedAt`.
+- Contexto: el dictamen NO APROBADO de B5.4b-R1/R2 exigió que revocación y
+  despacho compartan **exactamente la misma fila canónica**, que no se pueda
+  autorizar un envío con una sesión histórica, que `SENDING` sea siempre un
+  claim íntegro y que la resolución de `AMBIGUOUS` sea segura, concurrente e
+  idempotente.
+- Decisión:
+  1. **Fuente única de consentimiento**: solo la `CheckoutSession` con
+     `status = 'ACTIVE'` del alcance `tenantId + storeId + cartId` aporta
+     `contactJson.recoveryOptIn`. `CANCELLED`, `EXPIRED` y `COMPLETED` son
+     históricas y no participan. No se usa `updatedAt` para decidir
+     prevalencia. Si no hay ACTIVE, el resultado es `MISSING` y se falla
+     cerrado (`BLOCKED/NO_CONSENT`); si aparecieran dos ACTIVE, se aborta con
+     `CHECKOUT_CONSENT_AMBIGUOUS` sin escribir un estado inventado. La base ya
+     impide dos ACTIVE por carrito con el índice parcial
+     `checkout_one_active_per_cart` de `20261015220000_checkout_session`; no
+     se crea tabla ni índice nuevo.
+  2. **Mismo lock y mismo orden**: revocación (`advanceCheckout`), reclamo,
+     despacho, historial de recuperación y alta de intento manual usan
+     `lockActiveCheckoutSession`/`findActiveCheckoutSession`. El orden de
+     bloqueos de esos caminos es `CheckoutSession ACTIVE → NotificationLog`
+     (la resolución manual agrega `Cart → NotificationLog`, ver punto 8). Una
+     sesión histórica no puede escribir consentimiento ni autorizar un envío.
+  3. **Integridad de lease**: `SENDING` implica `claimedAt` y
+     `leaseExpiresAt` no nulos; cualquier otro estado no conserva lease. Se
+     agrega un CHECK PostgreSQL y una detección defensiva en el repositorio.
+     Un `SENDING` con lease o claim nulo se reclasifica como `AMBIGUOUS`
+     (`SEND_LEASE_MISSING`), nunca como `PENDING`/`FAILED`, y no se reenvía;
+     la recuperación conserva tenant, carrito, intento, id y tipo.
+  4. **Resolución de `AMBIGUOUS`**: `resolveAmbiguous` bloquea la notificación
+     con `FOR UPDATE` y devuelve `RESOLVED`, `ALREADY_RESOLVED` o `NOT_FOUND`.
+     Dos conexiones no pueden sobrescribirse: la segunda observa el estado
+     terminal y no escribe. El intento pasa a `SENT/SENT` o `FAILED/FAILED`
+     en la misma transacción; si el intento ya no está `PENDING`, se revierte
+     con conflicto.
+  5. **Resolución manual controlada**: solo OWNER/ADMIN, con CSRF, motivo
+     obligatorio y auditoría. La única resolución manual admitida es
+     `FAILED` (`MANUAL_CONFIRMED_NOT_SENT`): un operador no puede inventar una
+     confirmación de envío. `SENT` queda reservado a la reconciliación del
+     proveedor. Se registran `resolutionOutcome`, `resolutionReason`,
+     `resolutionActorUserId` y `resolvedAt` en `NotificationLog` (columnas
+     aditivas, sin tabla nueva). **Atomicidad (corrección 2026-12-06)**: la
+     notificación, el intento y el `AuditLog`
+     `cart.recovery_notification_resolved` se escriben dentro de una única
+     transacción Prisma. La auditoría recibe el mismo `Prisma.TransactionClient`
+     que actualiza las otras dos filas; si falla cualquier escritura, incluida
+     la auditoría, la transacción se revierte completa y no se devuelve
+     `RESOLVED`. Una segunda resolución encuentra el estado terminal y no
+     duplica la auditoría.
+  6. **Requisito para proveedor real**: antes de habilitar el despacho
+     automático con un proveedor real, este debe ofrecer una reconciliación
+     compatible con el contrato (`capabilities.reconciliation` y `reconcile`). Sin esa capacidad,
+     un `AMBIGUOUS` permanece así, no se reenvía y bloquea la unicidad del
+     intento pendiente hasta una resolución válida.
+  7. **Migración**: nueva migración aditiva
+     `20261204120000_notification_dispatch_integrity`. No modifica migraciones
+     históricas, no se ejecuta en esta sesión (estado inicial; ver addendum de
+     verificación del 2026-12-13) y no hace backfills destructivos:
+     normaliza de forma conservadora `SENDING` inválidos a `AMBIGUOUS` y
+     limpia leases residuales antes de agregar los CHECK. Un conflicto con
+     datos DEV solo puede aparecer si existen filas `SENDING` sin claim/lease;
+     se resuelve con esa normalización, no borrando datos.
+  8. **Revalidación de tienda en la resolución manual (2026-12-06)**:
+     `resolveAmbiguousManually` toma `FOR SHARE` sobre el `Cart` por
+     `id + tenantId + storeId` antes de bloquear `NotificationLog`. Cierra la
+     ventana entre la validación previa del servicio (`findCart`) y los UPDATE,
+     e impide que un `UPDATE`/`DELETE` concurrente mueva la tienda o elimine
+     el carrito durante la resolución. Si el carrito ya no pertenece al
+     alcance, se falla cerrado como `NOT_FOUND` sin escribir ni auditar. El
+     orden de locks es `Cart → NotificationLog`; el despacho conserva
+     `CheckoutSession → NotificationLog` y ningún camino toma esos locks en
+     orden inverso, por lo que no se agrega un ciclo de deadlock. La
+     reconciliación del proveedor no revalida tienda porque su `target` puede
+     no incluir `storeId`; sigue acotada por tenant/carrito/intento.
+- Consecuencias: el consentimiento deja de depender de la sesión "más
+  reciente". La resolución concurrente es segura y la auditoría no puede quedar
+  separada de la resolución. La resolución manual además revalida la tienda del
+  carrito dentro de la misma transacción, sin cambiar el alcance de la
+  reconciliación del proveedor. El cliente Prisma se regeneró el 2026-12-06 con
+  el schema actual (incluye `NotificationResolutionOutcome` y los campos de
+  resolución); el typecheck, los tests y la migración real siguen sin
+  ejecutarse en esta sesión (estado inicial; ver addendum de verificación del
+  2026-12-13). La aplicación de la migración y todas las pruebas PostgreSQL
+  siguen pendientes en el estado inicial.
+- Verificación (2026-12-13): la migración
+  `20261204120000_notification_dispatch_integrity` se aplicó junto con las
+  migraciones 17 y 18 en la base TEST aislada (19/19). Las 23 pruebas
+  PostgreSQL de despacho, incluidas las de concurrencia real de
+  `lockCartScope()` con `FOR SHARE` (`UPDATE`/`DELETE` bloqueados con SQLSTATE
+  `55P03`) y el rollback por `audit_log_tenantId_fkey` (`P2003`), pasaron;
+  también 75 unitarias focalizadas y el typecheck de API. DEV y PROD no se
+  tocaron. La auditoría independiente emitió APROBADO CON OBSERVACIONES el
+  2026-12-13 y B5.4b quedó técnicamente cerrado.
+
+## D49 — Preparación del proveedor de email para producción (B5.4c-R0)
+
+- Fecha: 2026-12-13. Estado: preparación aceptada e implementada; **no hay
+  proveedor elegido ni contratado**, no se enviaron emails reales y no se
+  modificaron migraciones, schema ni datos persistidos.
+- Contexto: B5.4b cerró con despacho con consentimiento canónico, claim atómico,
+  leases, estados `AMBIGUOUS` y auditoría transaccional, pero el único
+  adaptador real era la ausencia de proveedor (`none`) y el mock de
+  development/test. Faltaba formalizar el contrato de producción, la
+  configuración validada y los puntos de extensión para entrega y webhooks.
+- Decisión:
+  1. **Contrato tipado**: `EmailProvider` expone `send`, un resultado explícito
+     (`SENT_CONFIRMED`, `REJECTED_CONFIRMED`, `OUTCOME_UNKNOWN`, `SIMULATED`,
+     `NOT_CONFIGURED`) y `capabilities` con `idempotency`, `reconciliation` y
+     `webhooks`. Una excepción genérica nunca prueba que el envío no ocurrió:
+     solo `EmailProviderRejection` es un rechazo definitivo.
+  2. **Aceptación ≠ entrega**: `acceptanceStatusFromSendResult` distingue
+     `ACCEPTED`, `REJECTED`, `SIMULATED`, `NOT_ATTEMPTED` y `UNKNOWN`.
+     `SENT_CONFIRMED` significa que el proveedor aceptó el mensaje para su
+     procesamiento; no implica entrega en la bandeja. La entrega, el rebote y la
+     queja solo podrán confirmarse por webhook o reconciliación.
+  3. **Adaptador `none` seguro por defecto**: `EMAIL_PROVIDER` sigue admitiendo
+     solo `none` y `mock`. `none` devuelve `NOT_CONFIGURED` sin llamada externa;
+     `mock` devuelve `SIMULATED` y solo se habilita en development/test. En
+     producción, un mock mal configurado sigue fallando cerrado como `none`
+     (D46). No se agregó ningún adaptador real. **Aclaración B5.4c-R1 (D50):**
+     esto aplica si `EMAIL_FROM` está presente y es válido; sin `EMAIL_FROM`, el
+     arranque se detiene en `readEmailConfig`.
+  4. **Configuración validada al arranque**: `readEmailConfig` valida
+     `EMAIL_PROVIDER`, `NODE_ENV`, `EMAIL_FROM` y `EMAIL_REPLY_TO`. Un remitente
+     o respuesta con formato inválido detiene el arranque; un proveedor distinto
+     de `none` exige `EMAIL_FROM`. Los mensajes de error solo nombran variables y
+     reglas, nunca repiten direcciones ni credenciales. Sumar un proveedor real
+     requiere ampliar el enum y declarar sus capacidades en el adaptador.
+  5. **Idempotencia**: la protección principal sigue siendo local (claim atómico,
+     unicidad `(attemptId, type)` y una notificación pendiente por carrito) y la
+     clave estable `recovery-email:<NotificationLog.id>`. La deduplicación en el
+     proveedor solo existe si su adaptador declara `capabilities.idempotency` y
+     la respeta dentro de su ventana; no se asume. No se implementaron reintentos
+     automáticos.
+  6. **Reconciliación y webhooks**: `reconcile` sigue siendo opcional y solo se
+     invoca con `capabilities.reconciliation` **y** método implementado
+     (`canReconcileWithProvider`). Se agregó el contrato tipado
+     `EmailWebhookPort` para entrega, diferido, rebote y queja: exige verificar
+     la firma sobre el cuerpo crudo, devolver `INVALID_SIGNATURE`/`UNSUPPORTED`
+     explícitos y no incluir la dirección completa del destinatario. No hay
+     endpoint, firma concreta ni escritura en base todavía.
+  7. **Garantías**: las garantías locales no dependen del proveedor. Las
+     garantías de deduplicación en origen, entrega, rebote, queja y
+     reconciliación son dependientes del proveedor elegido y quedan documentadas
+     en `docs/EMAIL_PROVIDERS.md`.
+- Consecuencias: el dominio sigue sin conocer proveedores concretos y ninguna
+  garantía de B5.4b se alteró. La suite DB-free cubre configuración, capacidades,
+  aceptación/rechazo/timeout y reconciliación. Siguen pendientes la elección y
+  contratación del proveedor, el dominio verificado, las credenciales, el
+  adaptador HTTP real, el endpoint de webhooks, el scheduler/reintentos y la
+  consulta de reconciliación concreta.
+
+## D50 — Remediación de auditoría de preparación de email (B5.4c-R1)
+
+- Fecha: 2026-12-14. Estado: aceptada e implementada; sin proveedor real, sin
+  envíos, sin cambios de schema/migraciones y sin tocar bases.
+- Contexto: la auditoría de B5.4c-R0 emitió APROBADO CON OBSERVACIONES. Las
+  observaciones importantes eran la duplicación del enum de proveedores, la
+  separación aceptación/entrega no visible, la coherencia incompleta de
+  capacidades, el cuerpo crudo de webhooks como string y la falta de pruebas del
+  wiring de producción.
+- Decisión:
+  1. **Fuente única de proveedores**: `email-provider-name.ts` define
+     `EMAIL_PROVIDER_NAMES`, `EmailProviderName`, `DEFAULT_EMAIL_PROVIDER` y
+     `emailProviderSchema`. `env.ts`, `email-config.ts` y `email-factory.ts`
+     importan esa fuente; agregar un proveedor real no requiere enums
+     independientes. `none` sigue siendo el default.
+  2. **Aceptación ≠ entrega visible**: sin migración no se puede persistir
+     `DELIVERED`. Se corrigió la semántica visible: `SENT` se muestra como
+     “Aceptada por el proveedor; entrega sin confirmar”, `FAILED` como
+     “Rechazada o fallida” y `AMBIGUOUS` como “Ambigua: puede estar aceptada”.
+     Se agregó una nota operativa que aclara que la entrega, rebotes y quejas
+     requieren webhooks. No se creó un estado nuevo ni se simuló entrega.
+  3. **Capacidades y métodos**: `canReconcileWithProvider` ya exigía capacidad y
+     método; se agregó `canVerifyWebhooks`, que exige
+     `capabilities.webhooks` y `webhookVerifier.verify`. `idempotency` queda
+     documentada como informativa: el sistema no la usa para omitir envíos ni
+     para afirmar deduplicación externa. `none` y `mock` siguen con todo `false`.
+  4. **Webhooks**: `rawBody` pasa a `Uint8Array` para verificar sobre los bytes
+     originales. El contrato incorpora `eventId` para deduplicar y fija una
+     ventana de tolerancia de 300 s. No se crea endpoint ni persistencia; no se
+     aceptan eventos sin firma válida.
+  5. **Clasificación HTTP**: `400` y `422` ya no se atribuyen a
+     `INVALID_RECIPIENT`; se normalizan como `INVALID_REQUEST`. Solo un adaptador
+     que conozca el error puede emitir `INVALID_RECIPIENT`.
+  6. **Plantilla**: el nombre de tienda se normaliza eliminando controles
+     (CR/LF incluidos) antes de usarlo en el asunto/cabeceras. Se agregó prueba.
+  7. **Compatibilidad**: `mock` exige `EMAIL_FROM`; en production, mock con
+     remitente válido degrada a `none` y mock sin remitente detiene el arranque.
+     Se documentó el cambio para development/test.
+- Consecuencias: se eliminan las observaciones importantes sin tocar el flujo de
+  consentimiento, atomicidad, auditoría, leases ni idempotencia local. Siguen
+  pendientes la elección/contratación del proveedor, el adaptador real, el
+  endpoint de webhooks con firma concreta, la persistencia de eventos, el estado
+  de entrega (requiere schema/migración) y la reconciliación real.
