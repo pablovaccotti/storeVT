@@ -165,9 +165,12 @@ export function normalizePostalCodePrefix(value: string): string {
   return normalizePostalCodeDigits(value).slice(0, 4);
 }
 
+// El alta no permite crear otro OWNER: la propiedad se transfiere con un flujo
+// explícito y atómico (`membershipOwnershipTransferSchema`), nunca agregando
+// miembros. Así el comercio conserva un único dueño.
 export const membershipCreateSchema = z.object({
   email: emailSchema,
-  role: z.enum(['OWNER', 'ADMIN', 'STAFF']),
+  role: z.enum(['ADMIN', 'STAFF']),
 });
 
 export type MembershipCreateInput = z.infer<typeof membershipCreateSchema>;
@@ -179,6 +182,15 @@ export const membershipRoleUpdateSchema = z.object({
 });
 
 export type MembershipRoleUpdateInput = z.infer<typeof membershipRoleUpdateSchema>;
+
+// Transferencia de propiedad (B8.1-R1): el dueño actual confirma el email del
+// ADMIN destino para evitar traspasos accidentales. La operación es atómica y
+// deja un solo OWNER.
+export const membershipOwnershipTransferSchema = z.object({
+  email: emailSchema,
+});
+
+export type MembershipOwnershipTransferInput = z.infer<typeof membershipOwnershipTransferSchema>;
 
 // IDs opacos: formato no validado aquí (el 404 ante inexistente es la
 // respuesta); evita acoplar a un formato de cuid concreto.
@@ -357,6 +369,46 @@ export const cartSyncSchema = z.object({
 
 export type CartSyncInput = z.infer<typeof cartSyncSchema>;
 
+// Recupero de carrito abandonado (B5.3): el token viaja en el cuerpo, nunca en
+// la URL ni en logs. El backend solo compara su hash SHA-256.
+export const cartRecoverSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .regex(/^[0-9a-f]{64}$/, 'El enlace de recuperación no es válido'),
+});
+
+export type CartRecoverInput = z.infer<typeof cartRecoverSchema>;
+
+// Detección manual/operativa de abandonos (B5.3). No hay scheduler todavía:
+// un OWNER/ADMIN dispara el barrido acotado; el backend decide qué carritos
+// califican según el umbral configurado. `limit` solo acota el lote.
+export const abandonedScanSchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .default({ limit: 50 });
+
+export type AbandonedScanInput = z.infer<typeof abandonedScanSchema>;
+
+// Intento manual de recuperación (B5.4b-R1). El servidor decide origen,
+// consentimiento y resultado; el cliente no puede imponer estados ni pedir un
+// envío. El cuerpo vacío se acepta para no inventar campos que R1 no usa.
+export const recoveryAttemptCreateSchema = z.object({}).default({});
+
+export type RecoveryAttemptCreateInput = z.infer<typeof recoveryAttemptCreateSchema>;
+
+// Resolución manual de una notificación AMBIGUOUS (B5.4b-R1/R2). El operador
+// solo puede confirmar que el envío NO ocurrió; un resultado SENT exige
+// confirmación del proveedor y no se acepta por esta vía. El motivo es
+// obligatorio para que la trazabilidad no quede vacía.
+export const notificationResolutionSchema = z.object({
+  outcome: z.literal('FAILED'),
+  reason: z.string().trim().min(10).max(500),
+});
+
+export type NotificationResolutionInput = z.infer<typeof notificationResolutionSchema>;
+
 // Checkout (B5.1): contacto y dirección como JSON validado (sin modelos
 // Customer/Address todavía). Pasos sin saltos; envío/pago solo selección.
 const personNameSchema = z.string().trim().min(1, 'El nombre es obligatorio').max(120);
@@ -373,6 +425,10 @@ export const checkoutContactSchema = z.object({
   email: emailSchema,
   phone: phoneSchema,
   dni: z.string().trim().max(12).nullish(),
+  // Consentimiento explícito para un recordatorio de carrito abandonado
+  // (D16/D21). Es opcional y por defecto no se notifica: la ausencia del
+  // campo equivale a no consentir. No se usa para otras comunicaciones.
+  recoveryOptIn: z.boolean().optional(),
 });
 
 export type CheckoutContactInput = z.infer<typeof checkoutContactSchema>;
@@ -558,6 +614,21 @@ const adminOrderQuerySchema = paginationSchema
 export type AdminOrderQuery = z.infer<typeof adminOrderQuerySchema>;
 export { adminOrderQuerySchema };
 
+// Listado operativo de carritos abandonados (B5.4a). El estado por defecto es
+// el persistido por el barrido; el período filtra por última actividad. No se
+// reconstruye historia que el schema no almacena.
+export const abandonedCartStatusSchema = z.enum(['ACTIVE', 'ABANDONED', 'CONVERTED', 'EXPIRED']);
+
+export const abandonedCartQuerySchema = paginationSchema
+  .extend({
+    status: abandonedCartStatusSchema.default('ABANDONED'),
+    from: isoDateFilterSchema.optional(),
+    to: isoDateFilterSchema.optional(),
+  })
+  .superRefine(refineDateRange);
+
+export type AbandonedCartQuery = z.infer<typeof abandonedCartQuerySchema>;
+
 // Auditoría visible del comercio (B8.1). La acción se filtra de forma exacta y
 // el período usa el mismo contrato ISO con offset que los pedidos.
 const auditLogQuerySchema = paginationSchema
@@ -570,6 +641,53 @@ const auditLogQuerySchema = paginationSchema
 
 export type AuditLogQuery = z.infer<typeof auditLogQuerySchema>;
 export { auditLogQuerySchema };
+
+// Exportación de auditoría (B8.1-R1): mismos filtros que el listado, sin
+// paginación. El servidor acota la cantidad de filas y avisa si truncó.
+const auditLogExportQuerySchema = z
+  .object({
+    action: z.string().trim().min(1).max(100).optional(),
+    from: isoDateFilterSchema.optional(),
+    to: isoDateFilterSchema.optional(),
+  })
+  .superRefine(refineDateRange);
+
+export type AuditLogExportQuery = z.infer<typeof auditLogExportQuerySchema>;
+export { auditLogExportQuerySchema };
+
+// Reportes operativos por período (B7.3f). El rango es obligatorio y acotado
+// para evitar agregaciones sin límite. No se aceptan estados ni métricas
+// comerciales desde el cliente: el servidor decide el alcance y los conteos.
+export const REPORT_MAX_RANGE_DAYS = 90;
+
+const REPORT_MAX_RANGE_MS = REPORT_MAX_RANGE_DAYS * 24 * 60 * 60 * 1000;
+
+const operationsReportQuerySchema = z
+  .object({
+    from: isoDateFilterSchema,
+    to: isoDateFilterSchema,
+    storeId: z.string().trim().min(1).max(100).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.from.getTime() >= value.to.getTime()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['from'],
+        message: 'La fecha desde debe ser anterior a la fecha hasta',
+      });
+      return;
+    }
+    if (value.to.getTime() - value.from.getTime() > REPORT_MAX_RANGE_MS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['to'],
+        message: `El período no puede superar los ${REPORT_MAX_RANGE_DAYS} días`,
+      });
+    }
+  });
+
+export type OperationsReportQuery = z.infer<typeof operationsReportQuerySchema>;
+export { operationsReportQuerySchema };
 
 // Acciones administrativas (B7.3b). Los estados objetivo excluyen PENDING,
 // CANCELLED y REFUNDED: no se puede volver atrás ni inventar estados.

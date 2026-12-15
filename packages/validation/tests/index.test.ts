@@ -1,20 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import {
+  abandonedCartQuerySchema,
+  abandonedScanSchema,
   adminOrderCancelSchema,
   adminOrderFilterSchema,
   adminOrderQuerySchema,
   adminOrderStatusChangeSchema,
   adminOrderTransferRejectSchema,
+  auditLogExportQuerySchema,
   auditLogQuerySchema,
+  cartRecoverSchema,
   cartValidateSchema,
   categoryCreateSchema,
   categoryUpdateSchema,
+  checkoutContactSchema,
   csvRowSchema,
   healthResponseSchema,
   loginSchema,
   membershipCreateSchema,
+  membershipOwnershipTransferSchema,
   membershipRoleUpdateSchema,
   movementQuerySchema,
+  notificationResolutionSchema,
+  operationsReportQuerySchema,
   paginationSchema,
   productCreateSchema,
   productUpdateSchema,
@@ -115,8 +123,10 @@ describe('storeUpdateSchema', () => {
 });
 
 describe('membershipCreateSchema', () => {
-  it('acepta roles del equipo y rechaza otros', () => {
+  it('acepta ADMIN y STAFF, pero no crea otro OWNER', () => {
     expect(membershipCreateSchema.parse({ email: 'a@b.local', role: 'STAFF' })).toBeDefined();
+    expect(membershipCreateSchema.parse({ email: 'a@b.local', role: 'ADMIN' })).toBeDefined();
+    expect(() => membershipCreateSchema.parse({ email: 'a@b.local', role: 'OWNER' })).toThrow();
     expect(() =>
       membershipCreateSchema.parse({ email: 'a@b.local', role: 'PLATFORM_ADMIN' }),
     ).toThrow();
@@ -128,6 +138,16 @@ describe('membershipRoleUpdateSchema', () => {
     expect(membershipRoleUpdateSchema.parse({ role: 'ADMIN' })).toEqual({ role: 'ADMIN' });
     expect(membershipRoleUpdateSchema.parse({ role: 'STAFF' })).toEqual({ role: 'STAFF' });
     expect(() => membershipRoleUpdateSchema.parse({ role: 'OWNER' })).toThrow();
+  });
+});
+
+describe('membershipOwnershipTransferSchema', () => {
+  it('exige un email válido como confirmación', () => {
+    expect(membershipOwnershipTransferSchema.parse({ email: '  NUEVO@B.LOCAL ' })).toEqual({
+      email: 'nuevo@b.local',
+    });
+    expect(() => membershipOwnershipTransferSchema.parse({})).toThrow();
+    expect(() => membershipOwnershipTransferSchema.parse({ email: 'no-es-email' })).toThrow();
   });
 });
 
@@ -398,6 +418,172 @@ describe('cartValidateSchema', () => {
   });
 });
 
+describe('cartRecoverSchema', () => {
+  it('acepta solo un token hexadecimal de 64 caracteres', () => {
+    expect(cartRecoverSchema.parse({ token: 'a'.repeat(64) })).toEqual({ token: 'a'.repeat(64) });
+    expect(() => cartRecoverSchema.parse({ token: 'a'.repeat(63) })).toThrow();
+    expect(() => cartRecoverSchema.parse({ token: 'Z'.repeat(64) })).toThrow();
+    expect(() => cartRecoverSchema.parse({})).toThrow();
+  });
+});
+
+describe('abandonedScanSchema', () => {
+  it('aplica un lote por defecto y acota el máximo', () => {
+    expect(abandonedScanSchema.parse(undefined)).toEqual({ limit: 50 });
+    expect(abandonedScanSchema.parse({})).toEqual({ limit: 50 });
+    expect(abandonedScanSchema.parse({ limit: '10' })).toEqual({ limit: 10 });
+    expect(() => abandonedScanSchema.parse({ limit: 0 })).toThrow();
+    expect(() => abandonedScanSchema.parse({ limit: 101 })).toThrow();
+  });
+});
+
+describe('notificationResolutionSchema', () => {
+  it('solo acepta FAILED con un motivo suficientemente explícito', () => {
+    expect(
+      notificationResolutionSchema.parse({
+        outcome: 'FAILED',
+        reason: 'El proveedor confirmó que no aceptó el mensaje',
+      }),
+    ).toEqual({
+      outcome: 'FAILED',
+      reason: 'El proveedor confirmó que no aceptó el mensaje',
+    });
+    expect(() =>
+      notificationResolutionSchema.parse({ outcome: 'SENT', reason: 'x'.repeat(20) }),
+    ).toThrow();
+    expect(() =>
+      notificationResolutionSchema.parse({ outcome: 'FAILED', reason: 'corto' }),
+    ).toThrow();
+  });
+});
+
+describe('abandonedCartQuerySchema', () => {
+  it('aplica estado abandonado y paginación por defecto', () => {
+    expect(abandonedCartQuerySchema.parse({})).toEqual({
+      status: 'ABANDONED',
+      page: 1,
+      pageSize: 20,
+    });
+  });
+
+  it('acepta estado y período ISO con offset', () => {
+    expect(
+      abandonedCartQuerySchema.parse({
+        status: 'CONVERTED',
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-30T23:59:59.999Z',
+        page: '2',
+        pageSize: '10',
+      }),
+    ).toEqual({
+      status: 'CONVERTED',
+      from: new Date('2026-11-01T00:00:00.000Z'),
+      to: new Date('2026-11-30T23:59:59.999Z'),
+      page: 2,
+      pageSize: 10,
+    });
+  });
+
+  it('rechaza estados desconocidos, rangos invertidos y páginas inválidas', () => {
+    expect(() => abandonedCartQuerySchema.parse({ status: 'DELETED' })).toThrow();
+    expect(() =>
+      abandonedCartQuerySchema.parse({
+        from: '2026-12-02T00:00:00.000Z',
+        to: '2026-12-01T00:00:00.000Z',
+      }),
+    ).toThrow();
+    expect(() => abandonedCartQuerySchema.parse({ page: 0 })).toThrow();
+    expect(() => abandonedCartQuerySchema.parse({ pageSize: 101 })).toThrow();
+  });
+});
+
+describe('operationsReportQuerySchema', () => {
+  it('acepta un período ISO y normaliza la tienda opcional', () => {
+    expect(
+      operationsReportQuerySchema.parse({
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-30T23:59:59.999Z',
+        storeId: '  store-1  ',
+      }),
+    ).toEqual({
+      from: new Date('2026-11-01T00:00:00.000Z'),
+      to: new Date('2026-11-30T23:59:59.999Z'),
+      storeId: 'store-1',
+    });
+  });
+
+  it('exige ambas fechas ISO con offset', () => {
+    expect(() => operationsReportQuerySchema.parse({})).toThrow();
+    expect(() =>
+      operationsReportQuerySchema.parse({
+        from: '2026-11-01T00:00:00.000Z',
+      }),
+    ).toThrow();
+    expect(() =>
+      operationsReportQuerySchema.parse({
+        from: '2026-11-01',
+        to: '2026-11-30T23:59:59.999Z',
+      }),
+    ).toThrow();
+  });
+
+  it('rechaza un rango invertido o sin duración', () => {
+    expect(() =>
+      operationsReportQuerySchema.parse({
+        from: '2026-12-02T00:00:00.000Z',
+        to: '2026-12-01T00:00:00.000Z',
+      }),
+    ).toThrow();
+    expect(() =>
+      operationsReportQuerySchema.parse({
+        from: '2026-12-01T00:00:00.000Z',
+        to: '2026-12-01T00:00:00.000Z',
+      }),
+    ).toThrow();
+  });
+
+  it('acepta hasta 90 días y rechaza un día más', () => {
+    expect(
+      operationsReportQuerySchema.parse({
+        from: '2026-01-01T00:00:00.000Z',
+        to: '2026-04-01T00:00:00.000Z',
+      }),
+    ).toMatchObject({
+      from: new Date('2026-01-01T00:00:00.000Z'),
+      to: new Date('2026-04-01T00:00:00.000Z'),
+    });
+    expect(() =>
+      operationsReportQuerySchema.parse({
+        from: '2026-01-01T00:00:00.000Z',
+        to: '2026-04-01T00:00:00.001Z',
+      }),
+    ).toThrow();
+  });
+
+  it('rechaza una tienda vacía', () => {
+    expect(() =>
+      operationsReportQuerySchema.parse({
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-30T23:59:59.999Z',
+        storeId: '   ',
+      }),
+    ).toThrow();
+  });
+});
+
+describe('checkoutContactSchema', () => {
+  const base = { name: 'Ana Gómez', email: 'ana@mail.com', phone: '1100000000' };
+
+  it('trata el consentimiento como opcional y estrictamente booleano', () => {
+    expect(checkoutContactSchema.parse(base).recoveryOptIn).toBeUndefined();
+    expect(checkoutContactSchema.parse({ ...base, recoveryOptIn: true }).recoveryOptIn).toBe(true);
+    expect(checkoutContactSchema.parse({ ...base, recoveryOptIn: false }).recoveryOptIn).toBe(
+      false,
+    );
+    expect(() => checkoutContactSchema.parse({ ...base, recoveryOptIn: 'true' })).toThrow();
+  });
+});
+
 describe('acciones administrativas de pedidos', () => {
   it('exige un motivo de cancelación de al menos 3 caracteres', () => {
     expect(adminOrderCancelSchema.parse({ reason: '  Pago no recibido  ' })).toEqual({
@@ -490,6 +676,25 @@ describe('filtros de auditoría', () => {
     expect(parsed.from).toBeInstanceOf(Date);
     expect(parsed.page).toBe(1);
     expect(parsed.pageSize).toBe(20);
+  });
+
+  it('la exportación reutiliza los filtros sin paginación', () => {
+    const parsed = auditLogExportQuerySchema.parse({
+      action: ' order.exported ',
+      from: '2026-11-01T03:00:00.000Z',
+      to: '2026-11-30T02:59:59.999Z',
+    });
+    expect(parsed).toEqual({
+      action: 'order.exported',
+      from: new Date('2026-11-01T03:00:00.000Z'),
+      to: new Date('2026-11-30T02:59:59.999Z'),
+    });
+    expect(() =>
+      auditLogExportQuerySchema.parse({
+        from: '2026-11-30T00:00:00.000Z',
+        to: '2026-11-01T00:00:00.000Z',
+      }),
+    ).toThrow();
   });
 
   it('rechaza acciones vacías, fechas sin offset y rangos invertidos', () => {
