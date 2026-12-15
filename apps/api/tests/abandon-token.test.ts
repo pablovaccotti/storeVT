@@ -90,6 +90,10 @@ describe('generación de tokens de abandono', () => {
     const token = await generateAbandonToken(deps, 'cart-1', 'tenant-1');
 
     expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(mocks.abandonToken.updateMany).toHaveBeenCalledWith({
+      where: { cartId: 'cart-1', tenantId: 'tenant-1', used: false },
+      data: { used: true },
+    });
     expect(mocks.abandonToken.create).toHaveBeenCalledTimes(1);
     const call = mocks.abandonToken.create.mock.calls[0] as
       | [
@@ -122,6 +126,7 @@ describe('generación de tokens de abandono', () => {
       status: 404,
       code: 'CART_NOT_FOUND',
     });
+    expect(mocks.abandonToken.updateMany).not.toHaveBeenCalled();
     expect(mocks.abandonToken.create).not.toHaveBeenCalled();
   });
 

@@ -1,11 +1,27 @@
 import { z } from 'zod';
 import { assertGeoConfigReady, readGeoConfig } from '../modules/geo/config.js';
+import { readEmailConfig } from '../modules/notifications/email-config.js';
+import {
+  DEFAULT_EMAIL_PROVIDER,
+  emailProviderSchema,
+} from '../modules/notifications/email-provider-name.js';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3001),
   API_PREFIX: z.string().min(1).default('/api/v1'),
   CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
+  // Base pública del storefront para construir enlaces de recuperación de
+  // carrito (B5.3). El default es solo para desarrollo local: producción debe
+  // definir el dominio real. El token viaja en el fragmento, nunca en la URL
+  // que recibe el servidor.
+  STOREFRONT_PUBLIC_URL: z.string().url().default('http://localhost:5173'),
+  // Email transaccional (B5.4b-R2). No hay proveedor real todavía: `none`
+  // mantiene las notificaciones PENDING/NO_PROVIDER y `mock` solo se permite
+  // fuera de producción para simular sin afirmar un envío real.
+  EMAIL_PROVIDER: emailProviderSchema.default(DEFAULT_EMAIL_PROVIDER),
+  EMAIL_FROM: z.string().trim().default(''),
+  EMAIL_REPLY_TO: z.string().trim().default(''),
   DATABASE_URL: z.string().default(''),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
@@ -51,6 +67,9 @@ let cached: Env | null = null;
 export function getEnv(): Env {
   if (!cached) {
     cached = envSchema.parse(process.env);
+    // Validación de arranque de email (B5.4c-R0): formato del remitente/respuesta
+    // y coherencia con el proveedor. No elige proveedor ni envía nada.
+    readEmailConfig(process.env);
     // Validación de arranque de la configuración geográfica (M7/M8): un valor
     // inválido o una combinación incompleta con el flag activo detiene el
     // proceso con un mensaje sanitizado, antes de aceptar solicitudes.
