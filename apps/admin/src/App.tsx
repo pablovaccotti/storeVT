@@ -2,6 +2,7 @@ import { Route, BrowserRouter, Routes } from 'react-router-dom';
 import { AuthProvider } from './auth/AuthContext.js';
 import { RequireAuth } from './auth/RequireAuth.js';
 import { Layout } from './components/Layout.js';
+import { AbandonedPage } from './pages/AbandonedPage.js';
 import { CategoriesPage } from './pages/CategoriesPage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { AuditPage } from './pages/AuditPage.js';
@@ -12,6 +13,7 @@ import { OrderDetailPage } from './pages/OrderDetailPage.js';
 import { OrdersPage } from './pages/OrdersPage.js';
 import { ProductFormPage } from './pages/ProductFormPage.js';
 import { ProductsPage } from './pages/ProductsPage.js';
+import { ReportsPage } from './pages/ReportsPage.js';
 import { ShippingPage } from './pages/ShippingPage.js';
 import { TeamPage } from './pages/TeamPage.js';
 
@@ -31,6 +33,8 @@ export function App() {
             <Route index element={<DashboardPage />} />
             <Route path="pedidos" element={<OrdersPage />} />
             <Route path="pedidos/:orderId" element={<OrderDetailPage />} />
+            <Route path="abandonados" element={<AbandonedPage />} />
+            <Route path="reportes" element={<ReportsPage />} />
             <Route path="productos" element={<ProductsPage />} />
             <Route path="productos/nuevo" element={<ProductFormPage />} />
             <Route path="productos/:productId" element={<ProductFormPage />} />

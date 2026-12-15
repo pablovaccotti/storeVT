@@ -4,6 +4,10 @@ import { useAuth } from '../auth/AuthContext.js';
 const LINKS: Array<{ to: string; label: string; end?: boolean; manageOnly?: boolean }> = [
   { to: '/', label: 'Resumen', end: true },
   { to: '/pedidos', label: 'Pedidos' },
+  // El barrido de abandonados ejecuta una acción operativa: solo gestión.
+  { to: '/abandonados', label: 'Abandonados', manageOnly: true },
+  // Los reportes agregan la operación del comercio: solo dueños y administradores.
+  { to: '/reportes', label: 'Reportes', manageOnly: true },
   { to: '/productos', label: 'Productos' },
   { to: '/categorias', label: 'Categorías' },
   { to: '/inventario', label: 'Inventario' },

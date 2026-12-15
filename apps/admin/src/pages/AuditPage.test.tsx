@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuditPage } from './AuditPage.js';
 import { ApiError } from '../lib/api.js';
+import { downloadFile } from '../lib/download.js';
 import * as api from '../lib/resources.js';
 import type { AuditLogEntry } from '../lib/resources.js';
 
@@ -21,9 +22,11 @@ const { authState } = vi.hoisted(() => ({
 }));
 
 vi.mock('../auth/AuthContext.js', () => ({ useAuth: () => authState }));
+vi.mock('../lib/download.js', () => ({ downloadFile: vi.fn() }));
 vi.mock('../lib/resources.js', async (original) => ({
   ...((await original()) as object),
   listAuditLogs: vi.fn(),
+  exportAuditCsv: vi.fn(),
 }));
 
 function entry(overrides: Partial<AuditLogEntry> = {}): AuditLogEntry {
@@ -56,6 +59,8 @@ function renderPage(path = '/auditoria') {
 
 beforeEach(() => {
   vi.mocked(api.listAuditLogs).mockReset();
+  vi.mocked(api.exportAuditCsv).mockReset();
+  vi.mocked(downloadFile).mockClear();
   authState.canManage = true;
   authState.activeTenant = {
     id: 't1',
@@ -141,6 +146,40 @@ describe('AuditPage', () => {
         expect.objectContaining({ action: 'shipping.zone_created', page: 1 }),
       ),
     );
+  });
+
+  it('exporta el CSV con los filtros activos y avisa el truncamiento', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listAuditLogs).mockResolvedValue({
+      items: [entry()],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    });
+    vi.mocked(api.exportAuditCsv).mockResolvedValue({
+      blob: new Blob(['csv']),
+      filename: 'auditoria.csv',
+      rows: 5000,
+      truncated: true,
+    });
+
+    renderPage('/auditoria?action=order.exported&from=2026-11-01&to=2026-11-30');
+    await screen.findByText('Pedidos exportados');
+    await user.click(screen.getByRole('button', { name: 'Exportar CSV' }));
+
+    await waitFor(() =>
+      expect(api.exportAuditCsv).toHaveBeenCalledWith('t1', {
+        action: 'order.exported',
+        from: new Date(2026, 10, 1, 0, 0, 0, 0).toISOString(),
+        to: new Date(2026, 10, 30, 23, 59, 59, 999).toISOString(),
+        page: 1,
+        pageSize: 20,
+      }),
+    );
+    expect(downloadFile).toHaveBeenCalledWith(expect.any(Blob), 'auditoria.csv');
+    expect(
+      await screen.findByText(/El archivo incluye los primeros 5000 eventos/),
+    ).toBeInTheDocument();
   });
 
   it('no consulta la API con un rango invertido', async () => {

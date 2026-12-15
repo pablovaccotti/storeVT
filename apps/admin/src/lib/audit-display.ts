@@ -11,6 +11,9 @@ const LABELS: Record<string, string> = {
   'store.created': 'Tienda creada',
   'store.updated': 'Tienda actualizada',
   'membership.granted': 'Acceso otorgado',
+  'membership.role_changed': 'Rol de miembro actualizado',
+  'membership.revoked': 'Acceso revocado',
+  'membership.ownership_transferred': 'Propiedad del comercio transferida',
   'category.created': 'Categoría creada',
   'category.updated': 'Categoría actualizada',
   'category.deleted': 'Categoría eliminada',
@@ -28,6 +31,9 @@ const LABELS: Record<string, string> = {
   'import.previewed': 'Importación previsualizada',
   'import.confirmed': 'Importación confirmada',
   'order.exported': 'Pedidos exportados',
+  'audit.exported': 'Auditoría exportada',
+  'cart.abandoned': 'Carrito marcado como abandonado',
+  'cart.recovery_notified': 'Recordatorio de carrito procesado',
 };
 
 export function auditActionLabel(action: string): string {

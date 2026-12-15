@@ -5,6 +5,7 @@ import { Button, EmptyState, ErrorBox, Pagination, Spinner, TextInput } from '..
 import { ApiError } from '../lib/api.js';
 import { auditActionLabel, auditActorLabel, auditMetadataText } from '../lib/audit-display.js';
 import { isoDayRange } from '../lib/date-range.js';
+import { downloadFile } from '../lib/download.js';
 import { formatDateTime } from '../lib/format.js';
 import * as api from '../lib/resources.js';
 import type { AuditLogFilters, AuditLogEntry, Paginated } from '../lib/resources.js';
@@ -26,6 +27,8 @@ export function AuditPage() {
   const [result, setResult] = useState<Paginated<AuditLogEntry> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const loadSequence = useRef(0);
   const tenantRef = useRef(activeTenant?.id);
 
@@ -37,6 +40,7 @@ export function AuditPage() {
       next.set(key, value);
     }
     next.delete('page');
+    setExportNotice(null);
     setSearchParams(next, { replace: true });
   };
 
@@ -136,6 +140,36 @@ export function AuditPage() {
 
   const clearFilters = () => {
     setSearchParams(new URLSearchParams(), { replace: true });
+    setExportNotice(null);
+  };
+
+  // La exportación reutiliza los filtros visibles pero no la paginación. El
+  // servidor acota el volumen y avisa si truncó para que se acoten las fechas.
+  const handleExport = async () => {
+    if (!activeTenant) {
+      return;
+    }
+    const built = buildFilters();
+    if (!built.filters) {
+      setError(built.error ?? 'Revisá los filtros.');
+      return;
+    }
+    setExporting(true);
+    setError(null);
+    setExportNotice(null);
+    try {
+      const exported = await api.exportAuditCsv(activeTenant.id, built.filters);
+      downloadFile(exported.blob, exported.filename);
+      setExportNotice(
+        exported.truncated
+          ? `El archivo incluye los primeros ${exported.rows ?? 0} eventos. Acotá el período o la acción para exportar el resto.`
+          : `Se exportaron ${exported.rows ?? 0} eventos.`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'No se pudo exportar la auditoría');
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -170,11 +204,24 @@ export function AuditPage() {
           <Button variant="secondary" onClick={() => void load()}>
             Actualizar
           </Button>
+          <Button
+            variant="secondary"
+            onClick={() => void handleExport()}
+            disabled={exporting || loading}
+          >
+            {exporting ? 'Exportando…' : 'Exportar CSV'}
+          </Button>
           <Button variant="secondary" onClick={clearFilters}>
             Limpiar filtros
           </Button>
         </div>
       </div>
+
+      {exportNotice && (
+        <p role="status" className="text-sm text-slate-700">
+          {exportNotice}
+        </p>
+      )}
 
       {error && <ErrorBox message={error} onRetry={() => void load()} />}
 

@@ -24,7 +24,7 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 // Solo los roles que el backend acepta para invitaciones desde el panel. Dar
-// OWNER queda fuera de la UI: no hay flujo definido para transferir propiedad.
+// OWNER queda fuera: la propiedad se transfiere con un flujo explícito.
 const INVITABLE_ROLES: Array<'ADMIN' | 'STAFF'> = ['ADMIN', 'STAFF'];
 
 function roleLabel(role: Role): string {
@@ -43,8 +43,16 @@ export function TeamPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [rowBusy, setRowBusy] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
+  const [transferTarget, setTransferTarget] = useState<Membership | null>(null);
+  const [transferEmail, setTransferEmail] = useState('');
+  const [transferring, setTransferring] = useState(false);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  // Tras ceder la propiedad, el rol del contexto sigue siendo OWNER hasta
+  // recargar la sesión. Este flag oculta de inmediato las acciones que el
+  // backend ya no autoriza (el servidor sigue siendo la fuente de verdad).
+  const [ownershipTransferred, setOwnershipTransferred] = useState(false);
   const loadSequence = useRef(0);
-  const isOwner = activeTenant?.role === 'OWNER';
+  const isOwner = activeTenant?.role === 'OWNER' && !ownershipTransferred;
 
   const load = useCallback(async () => {
     const sequence = ++loadSequence.current;
@@ -80,6 +88,10 @@ export function TeamPage() {
     setFormError(null);
     setRowError(null);
     setRowBusy(null);
+    setTransferTarget(null);
+    setTransferEmail('');
+    setTransferError(null);
+    setOwnershipTransferred(false);
   }, [activeTenant?.id]);
 
   if (!activeTenant) {
@@ -161,6 +173,44 @@ export function TeamPage() {
     }
   };
 
+  // Transferencia de propiedad (B8.1-R1): el dueño elige un ADMIN y confirma
+  // escribiendo su email. El backend vuelve OWNER al destino y ADMIN al dueño
+  // actual en una transacción; acá solo se pide confirmación explícita.
+  const handleTransfer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!activeTenant || !transferTarget) {
+      return;
+    }
+    const confirmedEmail = transferEmail.trim().toLowerCase();
+    if (confirmedEmail !== transferTarget.user.email.toLowerCase()) {
+      setTransferError('El email no coincide con el administrador elegido.');
+      return;
+    }
+    const confirmed = window.confirm(
+      `¿Transferir la propiedad a ${transferTarget.user.email}? Vas a pasar a Administrador y no podrás revertirlo por tu cuenta.`,
+    );
+    if (!confirmed) {
+      return;
+    }
+    setTransferring(true);
+    setTransferError(null);
+    setNotice(null);
+    try {
+      await api.transferOwnership(activeTenant.id, transferTarget.id, confirmedEmail);
+      setTransferTarget(null);
+      setTransferEmail('');
+      setOwnershipTransferred(true);
+      setNotice(`${transferTarget.user.email} ahora es dueño del comercio.`);
+      await load();
+    } catch (err) {
+      setTransferError(
+        err instanceof ApiError ? err.message : 'No se pudo transferir la propiedad',
+      );
+    } finally {
+      setTransferring(false);
+    }
+  };
+
   return (
     <section className="space-y-4">
       <div>
@@ -206,15 +256,16 @@ export function TeamPage() {
               {formError}
             </p>
           )}
-          {notice && (
-            <p role="status" className="text-sm text-green-700 md:col-span-3">
-              {notice}
-            </p>
-          )}
         </form>
       ) : (
         <p className="rounded border border-dashed border-slate-300 p-3 text-sm text-slate-600">
           Solo el dueño puede agregar miembros. Podés consultar el equipo actual.
+        </p>
+      )}
+
+      {notice && (
+        <p role="status" className="text-sm text-green-700">
+          {notice}
         </p>
       )}
 
@@ -223,6 +274,52 @@ export function TeamPage() {
         <p role="alert" className="text-sm text-red-600">
           {rowError}
         </p>
+      )}
+
+      {transferTarget && (
+        <form
+          onSubmit={(event) => void handleTransfer(event)}
+          className="space-y-3 rounded border border-amber-300 bg-amber-50 p-4"
+        >
+          <div>
+            <h2 className="font-semibold">Transferir la propiedad</h2>
+            <p className="text-sm text-slate-700">
+              Vas a ceder el comercio a {transferTarget.user.email}. Después de la transferencia
+              vas a quedar como Administrador. Para confirmar, escribí el email del destinatario.
+            </p>
+          </div>
+          <Field label="Email del nuevo dueño">
+            <TextInput
+              type="email"
+              autoComplete="off"
+              value={transferEmail}
+              onChange={(event) => setTransferEmail(event.target.value)}
+              placeholder={transferTarget.user.email}
+            />
+          </Field>
+          {transferError && (
+            <p role="alert" className="text-sm text-red-600">
+              {transferError}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={transferring}>
+              {transferring ? 'Transfiriendo…' : 'Confirmar transferencia'}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={transferring}
+              onClick={() => {
+                setTransferTarget(null);
+                setTransferEmail('');
+                setTransferError(null);
+              }}
+            >
+              Cancelar
+            </Button>
+          </div>
+        </form>
       )}
 
       {loading && <Spinner />}
@@ -284,6 +381,20 @@ export function TeamPage() {
                         >
                           Quitar
                         </Button>
+                        {membership.role === 'ADMIN' && (
+                          <Button
+                            variant="secondary"
+                            disabled={rowBusy === membership.id || transferring}
+                            onClick={() => {
+                              setTransferTarget(membership);
+                              setTransferEmail('');
+                              setTransferError(null);
+                              setNotice(null);
+                            }}
+                          >
+                            Transferir propiedad
+                          </Button>
+                        )}
                       </div>
                     ) : (
                       <span className="text-xs text-slate-500">—</span>

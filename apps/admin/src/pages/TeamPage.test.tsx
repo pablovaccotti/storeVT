@@ -26,6 +26,7 @@ vi.mock('../lib/resources.js', async (original) => ({
   addMembership: vi.fn(),
   updateMembershipRole: vi.fn(),
   removeMembership: vi.fn(),
+  transferOwnership: vi.fn(),
 }));
 
 const members: Membership[] = [
@@ -115,6 +116,70 @@ describe('TeamPage', () => {
 
     expect(confirm).toHaveBeenCalled();
     expect(api.removeMembership).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it('transfiere la propiedad solo con email confirmado', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.mocked(api.transferOwnership).mockResolvedValue({
+      membership: { ...members[1]!, role: 'OWNER' },
+    });
+    render(<TeamPage />);
+
+    const row = (await screen.findByText('admin@n.local')).closest('tr');
+    await user.click(
+      within(row as HTMLElement).getByRole('button', { name: 'Transferir propiedad' }),
+    );
+
+    const input = screen.getByLabelText('Email del nuevo dueño');
+    await user.type(input, 'admin@n.local');
+    await user.click(screen.getByRole('button', { name: 'Confirmar transferencia' }));
+
+    expect(confirm).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(api.transferOwnership).toHaveBeenCalledWith('t1', 'm-admin', 'admin@n.local'),
+    );
+    expect(
+      await screen.findByText('admin@n.local ahora es dueño del comercio.'),
+    ).toBeInTheDocument();
+    confirm.mockRestore();
+  });
+
+  it('no transfiere si el email no coincide', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<TeamPage />);
+
+    const row = (await screen.findByText('admin@n.local')).closest('tr');
+    await user.click(
+      within(row as HTMLElement).getByRole('button', { name: 'Transferir propiedad' }),
+    );
+    await user.type(screen.getByLabelText('Email del nuevo dueño'), 'otra@n.local');
+    await user.click(screen.getByRole('button', { name: 'Confirmar transferencia' }));
+
+    expect(
+      screen.getByText('El email no coincide con el administrador elegido.'),
+    ).toBeInTheDocument();
+    expect(api.transferOwnership).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it('no transfiere si se cancela la confirmación', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<TeamPage />);
+
+    const row = (await screen.findByText('admin@n.local')).closest('tr');
+    await user.click(
+      within(row as HTMLElement).getByRole('button', { name: 'Transferir propiedad' }),
+    );
+    await user.type(screen.getByLabelText('Email del nuevo dueño'), 'admin@n.local');
+    await user.click(screen.getByRole('button', { name: 'Confirmar transferencia' }));
+
+    expect(confirm).toHaveBeenCalled();
+    expect(api.transferOwnership).not.toHaveBeenCalled();
     confirm.mockRestore();
   });
 

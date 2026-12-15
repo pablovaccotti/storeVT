@@ -671,8 +671,36 @@ export const listAuditLogs = (
     })}`,
   );
 
-// Equipo (B8.1). El backend expone listado, alta, cambio de rol y baja. La
-// propiedad (OWNER) no se modifica desde este flujo.
+export interface AuditLogExportResult {
+  blob: Blob;
+  filename: string;
+  rows: number | null;
+  truncated: boolean;
+}
+
+// Exporta las filas que cumplen los filtros actuales, sin paginar. El servidor
+// acota el volumen e informa el truncamiento.
+export const exportAuditCsv = async (
+  tenantId: string,
+  filters: AuditLogFilters,
+): Promise<AuditLogExportResult> => {
+  const result = await apiDownload(
+    `/tenants/${tenantId}/audit/export${toQuery({
+      action: filters.action,
+      from: filters.from,
+      to: filters.to,
+    })}`,
+  );
+  return {
+    blob: result.blob,
+    filename: result.filename ?? 'auditoria.csv',
+    rows: result.rows,
+    truncated: result.truncated,
+  };
+};
+
+// Equipo (B8.1). El backend expone listado, alta, cambio de rol, baja y
+// transferencia explícita de la propiedad (OWNER → ADMIN).
 export interface Membership {
   id: string;
   role: Role;
@@ -698,3 +726,199 @@ export const removeMembership = (
   tenantId: string,
   membershipId: string,
 ): Promise<{ ok: boolean }> => apiDelete(`/tenants/${tenantId}/memberships/${membershipId}`);
+
+// Transferencia de propiedad (B8.1-R1). El email confirma el destino y el
+// backend intercambia los roles en una transacción.
+export const transferOwnership = (
+  tenantId: string,
+  membershipId: string,
+  email: string,
+): Promise<{ membership: Membership }> =>
+  apiPost(`/tenants/${tenantId}/memberships/${membershipId}/ownership`, { email });
+
+// Carritos abandonados (B5.3): barrido operativo acotado por tienda. El
+// servidor decide los candidatos y no envía recordatorios sin consentimiento.
+export interface AbandonedScanSummary {
+  scanned: number;
+  abandoned: number;
+  notified: number;
+  skippedNoProvider: number;
+  skippedNoConsent: number;
+  skippedExistingToken: number;
+  failed: number;
+}
+
+export const scanAbandonedCarts = (
+  tenantId: string,
+  storeId: string,
+  limit?: number,
+): Promise<AbandonedScanSummary> =>
+  apiPost<AbandonedScanSummary>(
+    `/tenants/${tenantId}/stores/${storeId}/abandoned-carts/scan`,
+    limit === undefined ? {} : { limit },
+  );
+
+// Listado operativo (B5.4a). No incluye contacto, token ni hash; el servidor
+// acota por tenant/tienda y devuelve solo identificadores y estados.
+export type AbandonedCartStatus = 'ACTIVE' | 'ABANDONED' | 'CONVERTED' | 'EXPIRED';
+
+export type AbandonedRecoveryState = 'ACTIVE' | 'USED' | 'EXPIRED' | 'NONE';
+
+export interface AbandonedCartListItem {
+  id: string;
+  status: AbandonedCartStatus;
+  lastActivityAt: string;
+  itemCount: number;
+  recovery: {
+    state: AbandonedRecoveryState;
+    expiresAt: string | null;
+  };
+  order: { id: string; status: OrderStatus } | null;
+}
+
+export interface AbandonedCartSummary {
+  totalAbandoned: number;
+  byStatus: Record<AbandonedCartStatus, number>;
+  tokens: { active: number; used: number; expired: number };
+  cartsWithOrders: number;
+}
+
+export interface AbandonedCartFilters {
+  status?: AbandonedCartStatus;
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export const listAbandonedCarts = (
+  tenantId: string,
+  storeId: string,
+  filters: AbandonedCartFilters,
+): Promise<Paginated<AbandonedCartListItem>> =>
+  apiGet(
+    `/tenants/${tenantId}/stores/${storeId}/abandoned-carts${toQuery({
+      status: filters.status,
+      from: filters.from,
+      to: filters.to,
+      page: filters.page,
+      pageSize: filters.pageSize,
+    })}`,
+  );
+
+export const getAbandonedSummary = (
+  tenantId: string,
+  storeId: string,
+): Promise<AbandonedCartSummary> =>
+  apiGet(`/tenants/${tenantId}/stores/${storeId}/abandoned-carts/summary`);
+
+// Trazabilidad de recuperación (B5.4b-R1). Solo estados, fechas y códigos
+// sanitizados: nunca contacto, token ni hash. Una notificación PENDING no es un
+// envío real y la UI debe distinguirlo.
+export type RecoveryConsent = 'GRANTED' | 'MISSING';
+
+export type RecoveryAttemptStatus = 'PENDING' | 'BLOCKED' | 'FAILED' | 'SENT';
+
+export type RecoveryAttemptOrigin = 'MANUAL' | 'SCAN';
+
+export type RecoveryAttemptResult = 'PENDING_PROVIDER' | 'NO_CONSENT' | 'FAILED' | 'SENT';
+
+export type RecoveryNotificationType = 'RECOVERY_EMAIL';
+
+export type RecoveryNotificationStatus =
+  | 'PENDING'
+  | 'SENDING'
+  | 'SIMULATED'
+  | 'SENT'
+  | 'FAILED'
+  | 'AMBIGUOUS'
+  | 'BLOCKED';
+
+export interface RecoveryNotificationLogItem {
+  id: string;
+  type: RecoveryNotificationType;
+  status: RecoveryNotificationStatus;
+  provider: string | null;
+  errorCode: string | null;
+  externalId: string | null;
+  createdAt: string;
+}
+
+export interface RecoveryAttemptItem {
+  id: string;
+  status: RecoveryAttemptStatus;
+  origin: RecoveryAttemptOrigin;
+  result: RecoveryAttemptResult;
+  createdAt: string;
+  updatedAt: string;
+  notifications: RecoveryNotificationLogItem[];
+}
+
+export interface RecoveryHistory {
+  cartId: string;
+  cartStatus: AbandonedCartStatus;
+  consent: RecoveryConsent;
+  total: number;
+  items: RecoveryAttemptItem[];
+}
+
+export interface RecoveryAttemptCreationResult {
+  cartId: string;
+  cartStatus: AbandonedCartStatus;
+  consent: RecoveryConsent;
+  attempt: RecoveryAttemptItem;
+}
+
+export const getRecoveryHistory = (
+  tenantId: string,
+  storeId: string,
+  cartId: string,
+): Promise<RecoveryHistory> =>
+  apiGet(`/tenants/${tenantId}/stores/${storeId}/abandoned-carts/${cartId}/recovery-attempts`);
+
+export const createRecoveryAttempt = (
+  tenantId: string,
+  storeId: string,
+  cartId: string,
+): Promise<RecoveryAttemptCreationResult> =>
+  apiPost(`/tenants/${tenantId}/stores/${storeId}/abandoned-carts/${cartId}/recovery-attempts`, {});
+
+// Reportes operativos (B7.3f). Solo conteos: no hay importes, conversión ni
+// datos de compradores. Los pedidos se agrupan por creación y los carritos por
+// última actividad; el servidor fija ambos criterios.
+export interface OperationsReport {
+  period: { from: string; to: string };
+  generatedAt: string;
+  scope: {
+    storeId: string | null;
+    storeName: string | null;
+    allStores: boolean;
+  };
+  orders: {
+    total: number;
+    byStatus: Record<OrderStatus, number>;
+    byPaymentStatus: Record<PaymentStatus, number>;
+  };
+  carts: {
+    total: number;
+    byStatus: Record<AbandonedCartStatus, number>;
+  };
+}
+
+export interface OperationsReportFilters {
+  from: string;
+  to: string;
+  storeId?: string;
+}
+
+export const getOperationsReport = (
+  tenantId: string,
+  filters: OperationsReportFilters,
+): Promise<OperationsReport> =>
+  apiGet(
+    `/tenants/${tenantId}/reports/operations${toQuery({
+      from: filters.from,
+      to: filters.to,
+      storeId: filters.storeId,
+    })}`,
+  );
