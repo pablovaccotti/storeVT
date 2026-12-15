@@ -3,16 +3,20 @@ import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
+import { normalizeEmail } from '../apps/api/src/lib/normalize-email.js';
 import { hashPassword } from '../apps/api/src/modules/identity/password.js';
+import { DuplicateOwnerError } from '../apps/api/src/lib/membership-invariants.js';
 import { createIdentityRepository } from '../apps/api/src/modules/identity/repository.js';
+import { recoverTenantOwnerAccess } from '../apps/api/src/modules/tenants/owner-recovery.js';
 import { createTenantsRepository } from '../apps/api/src/modules/tenants/repository.js';
 
 // Recuperación de acceso del propietario (uso local, manual).
 // - Lee el correo y la contraseña SOLO de variables de entorno locales
 //   (nunca van en código, docs ni Git).
 // - Sin --apply: solo diagnostica y muestra lo que haría (no escribe).
-// - Con --apply: crea el usuario o actualiza ÚNICAMENTE su passwordHash,
-//   y asegura tenant + membresía OWNER + tienda (upserts, sin duplicar).
+// - Con --apply: valida el OWNER y, bajo el mismo bloqueo/transacción que la
+//   transferencia, asegura usuario, passwordHash, tienda y auditoría (B8.1-R2:
+//   nunca un segundo OWNER). Si hay otro OWNER, no se escribe nada.
 // - No borra nada: sin deleteMany/truncate/reset.
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'Falta DATABASE_URL'),
@@ -34,7 +38,7 @@ if (!parsed.success) {
   process.exit(2);
 }
 const env = parsed.data;
-const email = env.OWNER_EMAIL ?? env.SEED_OWNER_EMAIL;
+const email = normalizeEmail(env.OWNER_EMAIL ?? env.SEED_OWNER_EMAIL);
 const password = env.OWNER_PASSWORD ?? env.SEED_OWNER_PASSWORD;
 if (!password) {
   console.error(
@@ -47,67 +51,64 @@ const apply = process.argv.includes('--apply');
 const pool = new Pool({ connectionString: env.DATABASE_URL });
 const db = new PrismaClient({ adapter: new PrismaPg(pool) });
 try {
-  const identity = createIdentityRepository(db);
   const tenants = createTenantsRepository(db);
 
-  const existing = await identity.findUserByEmail(email);
-  const tenant = await db.tenant.findUnique({ where: { slug: env.SEED_TENANT_SLUG } });
-  const membership =
-    existing && tenant
-      ? await db.membership.findUnique({
-          where: { userId_tenantId: { userId: existing.id, tenantId: tenant.id } },
-        })
-      : null;
-  const store =
-    tenant != null
-      ? await db.store.findFirst({ where: { tenantId: tenant.id, slug: env.SEED_STORE_SLUG } })
-      : null;
-
-  console.log(
-    `Usuario ${email}: ${existing ? 'EXISTE (se actualizará solo passwordHash)' : 'NO EXISTE (se creará)'}`,
-  );
-  console.log(`Tenant ${env.SEED_TENANT_SLUG}: ${tenant ? 'EXISTE' : 'se creará'}`);
-  console.log(
-    `Membresía OWNER: ${membership ? `EXISTE (rol ${membership.role})` : 'se asegurará'}`,
-  );
-  console.log(`Tienda ${env.SEED_STORE_SLUG}: ${store ? 'EXISTE' : 'se creará'}`);
-
   if (!apply) {
+    const identity = createIdentityRepository(db);
+    const existing = await identity.findUserByNormalizedEmail(email);
+    const tenant = await db.tenant.findUnique({ where: { slug: env.SEED_TENANT_SLUG } });
+    const membership =
+      existing && tenant ? await identity.findMembership(existing.id, tenant.id) : null;
+    const currentOwner = tenant ? await tenants.findOwnerMembership(tenant.id) : null;
+    const store =
+      tenant != null
+        ? await db.store.findFirst({ where: { tenantId: tenant.id, slug: env.SEED_STORE_SLUG } })
+        : null;
+
+    console.log(
+      `Usuario ${email}: ${existing ? 'EXISTE (se actualizará solo passwordHash)' : 'NO EXISTE (se creará)'}`,
+    );
+    console.log(`Tenant ${env.SEED_TENANT_SLUG}: ${tenant ? 'EXISTE' : 'se creará'}`);
+    console.log(
+      `Membresía de ${email}: ${membership ? `EXISTE (rol ${membership.role})` : 'no existe'}`,
+    );
+    console.log(
+      `OWNER actual: ${currentOwner ? currentOwner.user.email : 'sin OWNER (se asignará)'}`,
+    );
+    console.log(`Tienda ${env.SEED_STORE_SLUG}: ${store ? 'EXISTE' : 'se creará'}`);
     console.log(
       'Modo diagnóstico: sin --apply no se escribió nada. Reejecutá con --apply para aplicar.',
     );
-    process.exit(0);
-  }
-
-  let user = existing;
-  if (!user) {
-    user = await identity.createUser({
-      email,
-      name: 'Dueño',
-      passwordHash: await hashPassword(password),
-    });
-    console.log('Usuario creado.');
   } else {
-    await identity.updatePasswordHash(user.id, await hashPassword(password));
-    console.log('Contraseña actualizada (solo passwordHash).');
+    try {
+      const ensured = await recoverTenantOwnerAccess(tenants, {
+        tenant: { name: env.SEED_TENANT_NAME, slug: env.SEED_TENANT_SLUG },
+        owner: {
+          email,
+          name: 'Dueño',
+          passwordHash: await hashPassword(password),
+        },
+        store: { slug: env.SEED_STORE_SLUG, name: env.SEED_STORE_NAME },
+      });
+      console.log(`Tenant: ${ensured.tenant.slug}`);
+      console.log('Membresía OWNER verificada (sin duplicados).');
+      console.log(`Tienda: ${env.SEED_STORE_SLUG}`);
+      console.log('Contraseña establecida o actualizada (solo passwordHash).');
+      console.log('Auditoría de recuperación registrada.');
+      console.log('Listo: tenant + membresía OWNER + tienda verificados. Podés ingresar al panel.');
+    } catch (err) {
+      if (err instanceof DuplicateOwnerError) {
+        console.error(
+          'El comercio ya tiene un OWNER distinto. No se creó un segundo dueño y no se ' +
+            'modificó la contraseña. Para transferir la propiedad, ingresá con el OWNER ' +
+            'actual y usá /equipo.',
+        );
+        process.exitCode = 1;
+      } else {
+        throw err;
+      }
+    }
   }
-  const upsertedTenant = await tenants.upsertTenant(
-    { slug: env.SEED_TENANT_SLUG },
-    { name: env.SEED_TENANT_NAME, slug: env.SEED_TENANT_SLUG },
-  );
-  await tenants.ensureOwnerMembership(upsertedTenant.id, user.id);
-  await tenants.upsertStore(
-    { tenantId: upsertedTenant.id, slug: env.SEED_STORE_SLUG },
-    { name: env.SEED_STORE_NAME },
-  );
-  await identity.insertAudit({
-    action: 'owner.access_recovered',
-    actorUserId: user.id,
-    tenantId: upsertedTenant.id,
-    entity: 'User',
-    entityId: user.id,
-  });
-  console.log('Listo: tenant + membresía OWNER + tienda verificados. Podés ingresar al panel.');
 } finally {
   await db.$disconnect();
   await pool.end();

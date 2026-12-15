@@ -1,6 +1,7 @@
-import { Prisma } from '@prisma/client';
+import type { User } from '@prisma/client';
 import type {
   MembershipCreateInput,
+  MembershipOwnershipTransferInput,
   MembershipRoleUpdateInput,
   StoreCreateInput,
   StoreUpdateInput,
@@ -8,12 +9,21 @@ import type {
 } from '@tienda-saas/validation';
 import { AppError } from '../../lib/errors.js';
 import { safeAudit } from '../../lib/audit.js';
+import { OwnershipTransferConflict } from '../../lib/membership-invariants.js';
+import { normalizeEmail } from '../../lib/normalize-email.js';
+import { isOwnerMembershipViolation, isUniqueViolation } from '../../lib/prisma-errors.js';
 import type { RequestContext } from '../../lib/validation.js';
-import type { IdentityRepository } from '../identity/repository.js';
+import { AmbiguousEmailIdentityError, type IdentityRepository } from '../identity/repository.js';
 import type { TenantsRepository } from './repository.js';
 
-function isUniqueConflict(err: unknown): boolean {
-  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
+// B8.1-R2: si el índice parcial de OWNER es el que rechazó la escritura, la
+// operación cambió de estado o se intentó crear un segundo dueño. Se traduce
+// con los mismos contratos HTTP existentes; el error nunca se descarta.
+function membershipWriteConflict(err: unknown): AppError | null {
+  if (!isOwnerMembershipViolation(err)) {
+    return null;
+  }
+  return new AppError(409, 'MEMBERSHIP_CONFLICT', 'La membresía cambió; volvé a intentar');
 }
 
 export async function createTenant(
@@ -35,7 +45,7 @@ export async function createTenant(
     });
     return tenant;
   } catch (err) {
-    if (isUniqueConflict(err)) {
+    if (isUniqueViolation(err)) {
       throw new AppError(409, 'TENANT_SLUG_TAKEN', 'El identificador del comercio ya existe');
     }
     throw err;
@@ -62,7 +72,7 @@ export async function createStore(
     });
     return store;
   } catch (err) {
-    if (isUniqueConflict(err)) {
+    if (isUniqueViolation(err)) {
       throw new AppError(409, 'STORE_SLUG_TAKEN', 'El identificador de la tienda ya existe');
     }
     throw err;
@@ -104,7 +114,19 @@ export async function addMember(
   input: MembershipCreateInput,
   ctx: RequestContext,
 ) {
-  const user = await identity.findUserByEmail(input.email);
+  let user: User | null;
+  try {
+    user = await identity.findUserByNormalizedEmail(normalizeEmail(input.email));
+  } catch (err) {
+    if (err instanceof AmbiguousEmailIdentityError) {
+      throw new AppError(
+        409,
+        'EMAIL_IDENTITY_AMBIGUOUS',
+        'No se pudo identificar unívocamente al usuario por email',
+      );
+    }
+    throw err;
+  }
   if (!user) {
     throw new AppError(404, 'USER_NOT_FOUND', 'Usuario no encontrado');
   }
@@ -124,7 +146,13 @@ export async function addMember(
     });
     return { membership, user };
   } catch (err) {
-    if (isUniqueConflict(err)) {
+    // El alta nunca pide OWNER (Zod y el tipo lo impiden); si igual llegara a
+    // violar el índice parcial, no se disfraza de "ya pertenece".
+    const ownershipConflict = membershipWriteConflict(err);
+    if (ownershipConflict) {
+      throw ownershipConflict;
+    }
+    if (isUniqueViolation(err)) {
       throw new AppError(409, 'MEMBERSHIP_EXISTS', 'El usuario ya pertenece al comercio');
     }
     throw err;
@@ -165,8 +193,8 @@ function selfChange(): never {
 }
 
 // Cambio de rol de un miembro. Solo se admiten ADMIN/STAFF (validado en el
-// borde) y nunca se toca la membresía OWNER: la transferencia de propiedad
-// requiere un flujo explícito que todavía no está definido.
+// borde) y nunca se toca la membresía OWNER: la propiedad se cede únicamente
+// con `transferOwnership`.
 export async function changeMemberRole(
   tenants: TenantsRepository,
   identity: IdentityRepository,
@@ -186,7 +214,18 @@ export async function changeMemberRole(
   if (target.userId === actorUserId) {
     selfChange();
   }
-  const changed = await tenants.updateMembershipRole(tenantId, membershipId, input.role);
+  let changed: number;
+  try {
+    changed = await tenants.updateMembershipRole(tenantId, membershipId, input.role);
+  } catch (err) {
+    // B8.1-R2: el índice parcial puede rechazar la escritura si la membresía
+    // pasó a OWNER entre la lectura y el update. Se responde conflicto, no 500.
+    const ownershipConflict = membershipWriteConflict(err);
+    if (ownershipConflict) {
+      throw ownershipConflict;
+    }
+    throw err;
+  }
   if (changed !== 1) {
     throw new AppError(409, 'MEMBERSHIP_CONFLICT', 'La membresía cambió; volvé a intentar');
   }
@@ -204,6 +243,78 @@ export async function changeMemberRole(
     ipAddress: ctx.ip,
   });
   return serializeMembership(membership);
+}
+
+// Transferencia de propiedad (B8.1-R1). Solo el OWNER actual puede cederla a
+// un ADMIN del mismo comercio. El email del destino se exige como confirmación
+// explícita y el intercambio de roles es atómico: el comercio nunca queda sin
+// dueño ni con dos. No se permite autotransferencia.
+export async function transferOwnership(
+  tenants: TenantsRepository,
+  identity: IdentityRepository,
+  tenantId: string,
+  actorUserId: string,
+  membershipId: string,
+  input: MembershipOwnershipTransferInput,
+  ctx: RequestContext,
+) {
+  return tenants.transaction(async (tx) => {
+    const target = await tenants.findMembershipWithUserTx(tx, tenantId, membershipId);
+    if (!target) {
+      throw new AppError(404, 'NOT_FOUND', 'Recurso no encontrado');
+    }
+    if (target.userId === actorUserId) {
+      throw new AppError(
+        422,
+        'OWNERSHIP_SELF_TRANSFER',
+        'No podés transferirte la propiedad a vos mismo',
+      );
+    }
+    if (target.role !== 'ADMIN') {
+      throw new AppError(
+        422,
+        'OWNERSHIP_TARGET_NOT_ADMIN',
+        'La propiedad solo se transfiere a un administrador del comercio',
+      );
+    }
+    if (target.user.email.trim().toLowerCase() !== input.email) {
+      throw new AppError(
+        422,
+        'OWNERSHIP_CONFIRMATION_MISMATCH',
+        'El email de confirmación no coincide con el administrador elegido',
+      );
+    }
+    const actor = await tenants.findMembershipByUserTx(tx, tenantId, actorUserId);
+    if (!actor || actor.role !== 'OWNER') {
+      throw new AppError(
+        403,
+        'OWNERSHIP_ACTOR_NOT_OWNER',
+        'Solo el dueño actual puede transferir la propiedad',
+      );
+    }
+    try {
+      await tenants.transferOwnershipTx(tx, tenantId, actor.id, membershipId);
+    } catch (err) {
+      if (err instanceof OwnershipTransferConflict) {
+        throw new AppError(
+          409,
+          'OWNERSHIP_CONFLICT',
+          'La membresía cambió; volvé a intentar la transferencia',
+        );
+      }
+      throw err;
+    }
+    await identity.insertAuditTx(tx, {
+      action: 'membership.ownership_transferred',
+      actorUserId,
+      tenantId,
+      entity: 'Membership',
+      entityId: membershipId,
+      metadata: { previousOwnerUserId: actorUserId, newOwnerUserId: target.userId },
+      ipAddress: ctx.ip,
+    });
+    return serializeMembership({ ...target, role: 'OWNER' });
+  });
 }
 
 // Baja de un miembro. El OWNER no se elimina por este flujo para no dejar el

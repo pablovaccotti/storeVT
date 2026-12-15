@@ -13,6 +13,7 @@ import {
 const app = createApp();
 const PASSWORD = 'contraseña-segura-123';
 
+// API integration tests: requieren PostgreSQL real mediante requireTestDb().
 function registerAgent(email: string, password: string = PASSWORD) {
   return request(app).post('/api/v1/auth/register').send({ email, password });
 }
@@ -49,6 +50,90 @@ describe('POST /api/v1/auth/register', () => {
     });
   });
 
+  it('detecta el email histórico normalizado y no crea otra identidad', async () => {
+    const email = uniqueEmail('registro-historico');
+    await registerAgent(email).expect(201);
+    const db = getPrisma();
+    if (!db) {
+      throw new Error('Sin conexión a la base de datos de pruebas');
+    }
+    const user = await db.user.findUniqueOrThrow({ where: { email } });
+    const historicalEmail = `  ${email.toUpperCase()}  `;
+    await db.user.update({
+      where: { id: user.id },
+      data: { email: historicalEmail },
+    });
+    const usersBefore = await db.user.findMany({
+      orderBy: { id: 'asc' },
+      select: { id: true, email: true, passwordHash: true },
+    });
+    const sessionsBefore = await db.session.count();
+    const auditBefore = await db.auditLog.count();
+
+    const response = await registerAgent(email).expect(409);
+
+    expect(response.body.error.code).toBe('EMAIL_TAKEN');
+    expect(
+      await db.user.findMany({
+        orderBy: { id: 'asc' },
+        select: { id: true, email: true, passwordHash: true },
+      }),
+    ).toEqual(usersBefore);
+    expect(await db.session.count()).toBe(sessionsBefore);
+    expect(await db.auditLog.count()).toBe(auditBefore);
+    expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).email).toBe(
+      historicalEmail,
+    );
+  });
+
+  it('serializa registros concurrentes con diferencias de mayúsculas y espacios', async () => {
+    const email = uniqueEmail('registro-carrera');
+    const responses = await Promise.all([
+      registerAgent(email),
+      registerAgent(`  ${email.toUpperCase()}  `),
+    ]);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+    const db = getPrisma();
+    if (!db) {
+      throw new Error('Sin conexión a la base de datos de pruebas');
+    }
+    expect(await db.user.count({ where: { email } })).toBe(1);
+    expect(await db.session.count()).toBe(1);
+  });
+
+  it('aborta explícitamente el alta si varias identidades coinciden al normalizar', async () => {
+    const email = uniqueEmail('registro-ambiguo');
+    const db = getPrisma();
+    if (!db) {
+      throw new Error('Sin conexión a la base de datos de pruebas');
+    }
+    await db.user.createMany({
+      data: [
+        { email: `  ${email.toUpperCase()}  `, passwordHash: 'hash-1' },
+        { email: email.toUpperCase(), passwordHash: 'hash-2' },
+      ],
+    });
+    const usersBefore = await db.user.findMany({
+      orderBy: { id: 'asc' },
+      select: { id: true, email: true, passwordHash: true },
+    });
+    const sessionsBefore = await db.session.count();
+    const auditBefore = await db.auditLog.count();
+
+    const response = await registerAgent(email).expect(409);
+
+    expect(response.body.error.code).toBe('EMAIL_IDENTITY_AMBIGUOUS');
+    expect(
+      await db.user.findMany({
+        orderBy: { id: 'asc' },
+        select: { id: true, email: true, passwordHash: true },
+      }),
+    ).toEqual(usersBefore);
+    expect(await db.session.count()).toBe(sessionsBefore);
+    expect(await db.auditLog.count()).toBe(auditBefore);
+  });
+
   it('valida email y contraseña (400)', async () => {
     const badEmail = await registerAgent('no-es-email', PASSWORD).expect(400);
     expect(badEmail.body.error.code).toBe('VALIDATION_ERROR');
@@ -67,6 +152,69 @@ describe('POST /api/v1/auth/login', () => {
       .expect(200);
     expect(res.body.data.user.email).toBe(email);
     expect(parseCookies(res)['sid']).toBeTruthy();
+  });
+
+  it('inicia sesión con una identidad histórica con mayúsculas y espacios exteriores', async () => {
+    const email = uniqueEmail('login-historico');
+    await registerAgent(email).expect(201);
+    const db = getPrisma();
+    if (!db) {
+      throw new Error('Sin conexión a la base de datos de pruebas');
+    }
+    const user = await db.user.findUniqueOrThrow({ where: { email } });
+    const historicalEmail = `  ${email.toUpperCase()}  `;
+    await db.user.update({
+      where: { id: user.id },
+      data: { email: historicalEmail },
+    });
+
+    const response = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email, password: PASSWORD })
+      .expect(200);
+
+    expect(response.body.data.user.id).toBe(user.id);
+    expect(response.body.data.user.email).toBe(historicalEmail);
+    expect(parseCookies(response)['sid']).toBeTruthy();
+    expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).email).toBe(
+      historicalEmail,
+    );
+  });
+
+  it('no autentica ni registra sesiones si el email normalizado es ambiguo', async () => {
+    const email = uniqueEmail('login-ambiguo');
+    const db = getPrisma();
+    if (!db) {
+      throw new Error('Sin conexión a la base de datos de pruebas');
+    }
+    await db.user.createMany({
+      data: [
+        { email: `  ${email.toUpperCase()}  `, passwordHash: 'hash-1' },
+        { email: email.toUpperCase(), passwordHash: 'hash-2' },
+      ],
+    });
+    const usersBefore = await db.user.findMany({
+      orderBy: { id: 'asc' },
+      select: { id: true, email: true, passwordHash: true },
+    });
+    const sessionsBefore = await db.session.count();
+    const auditBefore = await db.auditLog.count();
+
+    const response = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email, password: PASSWORD })
+      .expect(401);
+
+    expect(response.body.error.code).toBe('INVALID_CREDENTIALS');
+    expect(
+      await db.user.findMany({
+        orderBy: { id: 'asc' },
+        select: { id: true, email: true, passwordHash: true },
+      }),
+    ).toEqual(usersBefore);
+    expect(await db.session.count()).toBe(sessionsBefore);
+    expect(await db.auditLog.count()).toBe(auditBefore);
+    expect(await db.membership.count()).toBe(0);
   });
 
   it('responde 401 genérico con contraseña incorrecta o usuario inexistente', async () => {

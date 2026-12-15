@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import {
   membershipCreateSchema,
+  membershipOwnershipTransferSchema,
   membershipRoleUpdateSchema,
   storeCreateSchema,
   storeUpdateSchema,
@@ -18,6 +19,7 @@ import {
   createTenant,
   listMembers,
   removeMember,
+  transferOwnership,
   updateStore,
 } from './service.js';
 
@@ -178,6 +180,24 @@ export const updateMembershipHandler = asyncHandler(async (req: Request, res: Re
   const input = parseBody(membershipRoleUpdateSchema, req.body);
   const { identity, tenants } = repos();
   const membership = await changeMemberRole(
+    tenants,
+    identity,
+    tenant.tenantId,
+    auth.userId,
+    membershipId,
+    input,
+    requestContext(req),
+  );
+  res.status(200).json({ data: { membership } });
+});
+
+export const transferOwnershipHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const membershipId = membershipIdParam(req);
+  const input = parseBody(membershipOwnershipTransferSchema, req.body);
+  const { identity, tenants } = repos();
+  const membership = await transferOwnership(
     tenants,
     identity,
     tenant.tenantId,

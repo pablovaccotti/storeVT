@@ -4,9 +4,14 @@ import type { LoginInput, RegisterInput } from '@tienda-saas/validation';
 import { getEnv } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
 import { safeAudit } from '../../lib/audit.js';
+import { normalizeEmail } from '../../lib/normalize-email.js';
 import type { RequestContext } from '../../lib/validation.js';
 import { hashPassword, verifyPassword } from './password.js';
-import type { IdentityRepository } from './repository.js';
+import {
+  AmbiguousEmailIdentityError,
+  isUserEmailUniqueViolation,
+  type IdentityRepository,
+} from './repository.js';
 import { hashToken, newCsrfToken, newSessionToken } from './tokens.js';
 
 export type { RequestContext };
@@ -45,15 +50,36 @@ export async function registerUser(
   input: RegisterInput,
   ctx: RequestContext,
 ): Promise<{ user: CurrentUser; session: IssuedSession }> {
-  const existing = await repo.findUserByEmail(input.email);
+  const email = normalizeEmail(input.email);
+  let existing: User | null;
+  try {
+    existing = await repo.findUserByNormalizedEmail(email);
+  } catch (err) {
+    if (err instanceof AmbiguousEmailIdentityError) {
+      throw new AppError(
+        409,
+        'EMAIL_IDENTITY_AMBIGUOUS',
+        'No se pudo identificar unívocamente la identidad del correo',
+      );
+    }
+    throw err;
+  }
   if (existing) {
     throw new AppError(409, 'EMAIL_TAKEN', 'El correo ya está registrado');
   }
-  const user = await repo.createUser({
-    email: input.email,
-    name: input.name ?? null,
-    passwordHash: await hashPassword(input.password),
-  });
+  let user: User;
+  try {
+    user = await repo.createUser({
+      email,
+      name: input.name ?? null,
+      passwordHash: await hashPassword(input.password),
+    });
+  } catch (err) {
+    if (isUserEmailUniqueViolation(err)) {
+      throw new AppError(409, 'EMAIL_TAKEN', 'El correo ya está registrado');
+    }
+    throw err;
+  }
   const session = await issueSession(repo, user.id, ctx);
   await safeAudit(repo, {
     action: 'auth.register',
@@ -70,7 +96,16 @@ export async function loginUser(
   input: LoginInput,
   ctx: RequestContext,
 ): Promise<{ user: CurrentUser; session: IssuedSession }> {
-  const user = await repo.findUserByEmail(input.email);
+  let user: User | null;
+  try {
+    user = await repo.findUserByNormalizedEmail(normalizeEmail(input.email));
+  } catch (err) {
+    if (err instanceof AmbiguousEmailIdentityError) {
+      // No se elige un actor ni se escribe sesión/auditoría para una identidad ambigua.
+      throw new AppError(401, 'INVALID_CREDENTIALS', 'Credenciales inválidas');
+    }
+    throw err;
+  }
   const valid = user ? await verifyPassword(input.password, user.passwordHash) : false;
   if (!user || !valid) {
     // Mensaje genérico para no enumerar usuarios (SECURITY.md §1).

@@ -4,8 +4,9 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import { hashPassword } from '../apps/api/src/modules/identity/password.js';
-import { createIdentityRepository } from '../apps/api/src/modules/identity/repository.js';
+import { DuplicateOwnerError } from '../apps/api/src/lib/membership-invariants.js';
 import { createTenantsRepository } from '../apps/api/src/modules/tenants/repository.js';
+import { seedTenantWithOwner } from '../apps/api/src/modules/tenants/seed-tenant.js';
 
 // Seed del negocio propio (D22): tenant + tienda + usuario OWNER.
 // Idempotente: usa upserts y solo crea lo que falta.
@@ -16,7 +17,7 @@ const seedEnvSchema = z.object({
   SEED_TENANT_NAME: z.string().default('Mi negocio'),
   SEED_STORE_SLUG: z.string().default('tienda'),
   SEED_STORE_NAME: z.string().default('Tienda'),
-  SEED_OWNER_EMAIL: z.string().default('dueno@negocio.local'),
+  SEED_OWNER_EMAIL: z.string().trim().toLowerCase().email().default('dueno@negocio.local'),
   SEED_OWNER_PASSWORD: z.string().min(10, 'SEED_OWNER_PASSWORD debe tener al menos 10 caracteres'),
 });
 
@@ -25,35 +26,33 @@ const pool = new Pool({ connectionString: env.DATABASE_URL });
 const db = new PrismaClient({ adapter: new PrismaPg(pool) });
 
 try {
-  const identity = createIdentityRepository(db);
   const tenants = createTenantsRepository(db);
-
-  let user = await identity.findUserByEmail(env.SEED_OWNER_EMAIL);
-  if (!user) {
-    user = await identity.createUser({
+  const passwordHash = await hashPassword(env.SEED_OWNER_PASSWORD);
+  const ensured = await seedTenantWithOwner(tenants, {
+    tenant: { name: env.SEED_TENANT_NAME, slug: env.SEED_TENANT_SLUG },
+    owner: {
       email: env.SEED_OWNER_EMAIL,
       name: 'Dueño',
-      passwordHash: await hashPassword(env.SEED_OWNER_PASSWORD),
-    });
-    console.log(`Usuario creado: ${user.email}`);
-  } else {
-    console.log(`Usuario existente: ${user.email} (sin cambios)`);
-  }
-
-  const tenant = await tenants.upsertTenant(
-    { slug: env.SEED_TENANT_SLUG },
-    { name: env.SEED_TENANT_NAME, slug: env.SEED_TENANT_SLUG },
-  );
-  console.log(`Tenant: ${tenant.slug}`);
-
-  await tenants.ensureOwnerMembership(tenant.id, user.id);
+      passwordHash,
+    },
+    store: { slug: env.SEED_STORE_SLUG, name: env.SEED_STORE_NAME },
+  });
+  console.log(`Tenant: ${ensured.tenant.slug}`);
   console.log('Membresía OWNER verificada');
-
-  const store = await tenants.upsertStore(
-    { tenantId: tenant.id, slug: env.SEED_STORE_SLUG },
-    { name: env.SEED_STORE_NAME },
-  );
-  console.log(`Tienda: ${store.slug}`);
+  console.log(`Tienda: ${env.SEED_STORE_SLUG}`);
+} catch (err) {
+  // Un seed repetido es idempotente; un comercio con otro OWNER es un
+  // conflicto real y no se resuelve creando un segundo dueño.
+  if (err instanceof DuplicateOwnerError) {
+    console.error(
+      'El comercio del seed ya tiene un OWNER distinto al configurado. ' +
+        'No se creó un segundo dueño. Para cambiar la propiedad, usá el OWNER ' +
+        'actual y la transferencia desde /equipo.',
+    );
+    process.exitCode = 1;
+  } else {
+    throw err;
+  }
 } finally {
   await db.$disconnect();
   await pool.end();

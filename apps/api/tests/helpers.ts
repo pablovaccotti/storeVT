@@ -74,6 +74,24 @@ export function uniqueEmail(prefix: string): string {
   return `${prefix}-${Date.now()}-${rand}@test.local`;
 }
 
+// Error P2002 simulable para tests sin PostgreSQL: replica la forma pública
+// que expone Prisma (`name`, `code`, `meta.target`) para poder probar la
+// traducción centralizada de conflictos sin depender del motor.
+export type PrismaUniqueViolation = Error & {
+  code: 'P2002';
+  meta: { target?: string[] | string };
+};
+
+export function prismaUniqueViolation(
+  options: { target?: string[] | string; message?: string } = {},
+): PrismaUniqueViolation {
+  const err = new Error(options.message ?? 'Unique constraint failed') as PrismaUniqueViolation;
+  err.name = 'PrismaClientKnownRequestError';
+  err.code = 'P2002';
+  err.meta = options.target === undefined ? {} : { target: options.target };
+  return err;
+}
+
 export function parseCookies(res: Response): Record<string, string> {
   const raw = (res.headers['set-cookie'] ?? []) as unknown as string[];
   const out: Record<string, string> = {};

@@ -1,4 +1,34 @@
-import type { Prisma, PrismaClient, Role } from '@prisma/client';
+import type { Prisma, PrismaClient, User } from '@prisma/client';
+import {
+  assertAssignableRole,
+  type AssignableMembershipRole,
+} from '../../lib/membership-invariants.js';
+import { normalizeEmail } from '../../lib/normalize-email.js';
+import { isUniqueViolation, uniqueViolationTarget } from '../../lib/prisma-errors.js';
+
+export const USER_EMAIL_UNIQUE_INDEX = 'users_email_key';
+
+export class AmbiguousEmailIdentityError extends Error {
+  constructor() {
+    super('Hay varias cuentas con el mismo correo normalizado; no se modificó ninguna.');
+    this.name = 'AmbiguousEmailIdentityError';
+  }
+}
+
+export function isUserEmailUniqueViolation(err: unknown): boolean {
+  if (!isUniqueViolation(err)) {
+    return false;
+  }
+  const target = uniqueViolationTarget(err);
+  if ((target.length === 1 && target[0] === 'email') || target.includes(USER_EMAIL_UNIQUE_INDEX)) {
+    return true;
+  }
+  const message =
+    typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string'
+      ? err.message
+      : '';
+  return message.includes(USER_EMAIL_UNIQUE_INDEX);
+}
 
 export interface CreateUserData {
   email: string;
@@ -25,10 +55,23 @@ export interface CreateAuditData {
   ipAddress?: string | null;
 }
 
-export function createIdentityRepository(db: PrismaClient) {
+export function createIdentityRepository(db: PrismaClient | Prisma.TransactionClient) {
   return {
     findUserByEmail(email: string) {
       return db.user.findUnique({ where: { email } });
+    },
+    async findUserByNormalizedEmail(email: string): Promise<User | null> {
+      const normalizedEmail = normalizeEmail(email);
+      const matches = await db.$queryRaw<User[]>`
+        SELECT "id", "email", "name", "passwordHash", "emailVerifiedAt", "createdAt", "updatedAt"
+        FROM "users"
+        WHERE LOWER(REGEXP_REPLACE("email", '^[[:space:]]+|[[:space:]]+$', '', 'g')) = ${normalizedEmail}
+        LIMIT 2
+      `;
+      if (matches.length > 1) {
+        throw new AmbiguousEmailIdentityError();
+      }
+      return matches[0] ?? null;
     },
     createUser(data: CreateUserData) {
       return db.user.create({ data });
@@ -63,11 +106,28 @@ export function createIdentityRepository(db: PrismaClient) {
         include: { tenant: true },
       });
     },
-    createMembership(data: { userId: string; tenantId: string; role: Role }) {
+    // B8.1-R2: el alta de equipo nunca crea OWNER. El tipo lo excluye y la
+    // guarda cubre callers JS (scripts/seeds); la propiedad se crea con el
+    // tenant o se transfiere con `transferOwnership`.
+    createMembership(data: { userId: string; tenantId: string; role: AssignableMembershipRole }) {
+      assertAssignableRole(data.role);
       return db.membership.create({ data });
     },
     insertAudit(data: CreateAuditData) {
       return db.auditLog.create({
+        data: {
+          action: data.action,
+          actorUserId: data.actorUserId ?? null,
+          tenantId: data.tenantId ?? null,
+          entity: data.entity ?? null,
+          entityId: data.entityId ?? null,
+          metadata: data.metadata ?? undefined,
+          ipAddress: data.ipAddress ?? null,
+        },
+      });
+    },
+    insertAuditTx(tx: Prisma.TransactionClient, data: CreateAuditData) {
+      return tx.auditLog.create({
         data: {
           action: data.action,
           actorUserId: data.actorUserId ?? null,

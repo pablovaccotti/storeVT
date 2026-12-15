@@ -56,6 +56,15 @@ tenantsRouter.patch(
   requireRole('OWNER'),
   controller.updateMembershipHandler,
 );
+tenantsRouter.post(
+  '/tenants/:tenantId/memberships/:membershipId/ownership',
+  noStore,
+  requireAuth,
+  requireTenant,
+  requireCsrf,
+  requireRole('OWNER'),
+  controller.transferOwnershipHandler,
+);
 tenantsRouter.delete(
   '/tenants/:tenantId/memberships/:membershipId',
   noStore,
