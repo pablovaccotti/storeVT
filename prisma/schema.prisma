@@ -34,26 +34,28 @@ enum StoreStatus {
 }
 
 model Tenant {
-  id            String              @id @default(cuid())
-  name          String
-  slug          String              @unique
-  status        TenantStatus        @default(ACTIVE)
-  orderSequence Int                 @default(0)
-  createdAt     DateTime            @default(now())
-  updatedAt     DateTime            @updatedAt
-  memberships   Membership[]
-  auditLogs     AuditLog[]
-  stores        Store[]
-  categories    Category[]
-  products      Product[]
-  carts         Cart[]
-  checkouts     CheckoutSession[]
-  orders        Order[]
-  abandonTokens AbandonToken[]
-  reservations  StockReservation[]
-  imports       ProductImport[]
-  movements     InventoryMovement[]
-  shippingZones ShippingZone[]
+  id               String              @id @default(cuid())
+  name             String
+  slug             String              @unique
+  status           TenantStatus        @default(ACTIVE)
+  orderSequence    Int                 @default(0)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  memberships      Membership[]
+  auditLogs        AuditLog[]
+  stores           Store[]
+  categories       Category[]
+  products         Product[]
+  carts            Cart[]
+  checkouts        CheckoutSession[]
+  orders           Order[]
+  abandonTokens    AbandonToken[]
+  recoveryAttempts RecoveryAttempt[]
+  notificationLogs NotificationLog[]
+  reservations     StockReservation[]
+  imports          ProductImport[]
+  movements        InventoryMovement[]
+  shippingZones    ShippingZone[]
 
   @@map("tenants")
 }
@@ -70,6 +72,8 @@ model User {
   sessions         Session[]
   carts            Cart[]
   auditActions     AuditLog[]          @relation("AuditActor")
+  recoveryAttempts RecoveryAttempt[]   @relation("RecoveryAttemptActor")
+  notificationResolutions NotificationLog[] @relation("NotificationResolutionActor")
   inventoryActions InventoryMovement[]
   createdImports   ProductImport[]
 
@@ -88,6 +92,9 @@ model Membership {
   @@unique([userId, tenantId])
   @@index([tenantId])
   @@index([userId])
+  // B8.1-R2: como máximo un OWNER por tenant. El índice único parcial vive en
+  // la migración `20261202120000_membership_single_owner` porque Prisma no lo
+  // expresa. "Al menos un OWNER" no está garantizado por la base (ver D45).
   @@map("memberships")
 }
 
@@ -405,27 +412,32 @@ enum CartStatus {
 }
 
 model Cart {
-  id             String            @id @default(cuid())
-  tenantId       String
-  storeId        String
-  ownerUserId    String?
-  guestTokenHash String?
-  ownerKey       String
-  currency       String            @default("ARS")
-  status         CartStatus        @default(ACTIVE)
-  lastActivityAt DateTime          @default(now())
-  createdAt      DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
-  tenant         Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  store          Store             @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  owner          User?             @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
-  items          CartItem[]
-  checkouts      CheckoutSession[]
-  orders         Order[]
-  abandonTokens  AbandonToken[]
+  id               String            @id @default(cuid())
+  tenantId         String
+  storeId          String
+  ownerUserId      String?
+  guestTokenHash   String?
+  ownerKey         String
+  currency         String            @default("ARS")
+  status           CartStatus        @default(ACTIVE)
+  lastActivityAt   DateTime          @default(now())
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store            Store             @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  owner            User?             @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  items            CartItem[]
+  checkouts        CheckoutSession[]
+  orders           Order[]
+  abandonTokens    AbandonToken[]
+  recoveryAttempts RecoveryAttempt[]
+  notificationLogs NotificationLog[]
 
   // Como máximo un ACTIVE por (tienda, dueño); el resto de estados admite
   // historial. El parcial vive en la migración (Prisma no lo expresa).
+  // `[id, tenantId]` es destino de las FKs compuestas de recuperación: impide
+  // asociar un intento o una notificación a un carrito de otro tenant.
+  @@unique([id, tenantId])
   @@index([storeId, status])
   @@index([storeId, ownerKey, status])
   @@index([lastActivityAt])
@@ -449,6 +461,125 @@ model AbandonToken {
   @@index([tenantId])
   @@index([expiresAt])
   @@map("abandon_tokens")
+}
+
+// Recuperación accionable (B5.4b-R1): cada intento manual queda trazado y,
+// como todavía no hay proveedor real, la notificación asociada queda PENDING.
+// No se persisten tokens, hashes ni datos de contacto en estos modelos.
+enum RecoveryAttemptStatus {
+  PENDING
+  BLOCKED
+  FAILED
+  SENT
+}
+
+enum RecoveryAttemptOrigin {
+  MANUAL
+  SCAN
+}
+
+enum RecoveryAttemptResult {
+  PENDING_PROVIDER
+  NO_CONSENT
+  FAILED
+  SENT
+}
+
+enum NotificationType {
+  RECOVERY_EMAIL
+}
+
+// PENDING, SENDING, SIMULATED, SENT, FAILED, AMBIGUOUS y BLOCKED son estados
+// distintos a propósito. PENDING es una operación encolada; SENDING es el
+// reclamo atómico de un solo despachador; SIMULATED es una prueba de desarrollo
+// que nunca cuenta como envío; SENT solo se alcanza con confirmación del
+// proveedor real; FAILED es un rechazo definitivo; AMBIGUOUS indica que el
+// resultado externo es desconocido y requiere reconciliación; BLOCKED indica
+// que el consentimiento no estaba vigente y no hubo llamada externa.
+enum NotificationStatus {
+  PENDING
+  SENDING
+  SIMULATED
+  SENT
+  FAILED
+  AMBIGUOUS
+  BLOCKED
+}
+
+// Resultado explícito de una resolución de AMBIGUOUS. Una resolución manual
+// solo admite FAILED; SENT queda reservado a confirmación del proveedor.
+enum NotificationResolutionOutcome {
+  SENT
+  FAILED
+}
+
+model RecoveryAttempt {
+  id            String                @id @default(cuid())
+  tenantId      String
+  cartId        String
+  actorUserId   String?
+  status        RecoveryAttemptStatus @default(PENDING)
+  origin        RecoveryAttemptOrigin
+  result        RecoveryAttemptResult
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  tenant        Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  // FK compuesta: el carrito debe pertenecer al mismo tenant que el intento.
+  cart          Cart                  @relation(fields: [cartId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  actor         User?                 @relation("RecoveryAttemptActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  notifications NotificationLog[]
+
+  // Como máximo un intento PENDING por carrito. El índice único parcial vive
+  // en la migración porque Prisma no expresa índices parciales.
+  // `[id, cartId, tenantId]` es destino de la FK compuesta de notificaciones.
+  @@unique([id, cartId, tenantId])
+  @@index([tenantId, cartId, createdAt])
+  @@index([tenantId, status])
+  @@map("recovery_attempts")
+}
+
+model NotificationLog {
+  id         String             @id @default(cuid())
+  tenantId   String
+  cartId     String
+  attemptId  String
+  type       NotificationType   @default(RECOVERY_EMAIL)
+  status     NotificationStatus @default(PENDING)
+  provider   String?
+  errorCode  String?
+  externalId String?
+  claimedAt  DateTime?
+  leaseExpiresAt DateTime?
+  // La resolución de un AMBIGUOUS deja trazabilidad explícita. El actor y el
+  // motivo son obligatorios para una resolución manual; una confirmación del
+  // proveedor puede registrar resultado y fecha sin actor humano.
+  resolutionOutcome     NotificationResolutionOutcome?
+  resolutionReason      String?
+  resolutionActorUserId String?
+  resolvedAt            DateTime?
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+  tenant     Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  // Ambas FKs son compuestas: la notificación, el intento y el carrito deben
+  // compartir tenant y carrito. La FK del intento incluye `cartId` y `tenantId`,
+  // así que también cierra la combinación intento/carrito.
+  cart       Cart               @relation(fields: [cartId, tenantId], references: [id, tenantId], onDelete: Cascade)
+  attempt    RecoveryAttempt    @relation(fields: [attemptId, cartId, tenantId], references: [id, cartId, tenantId], onDelete: Cascade)
+  resolutionActor User?        @relation("NotificationResolutionActor", fields: [resolutionActorUserId], references: [id], onDelete: SetNull)
+
+  // Integridad de lease (CHECK en la migración): `SENDING` exige
+  // `claimedAt` y `leaseExpiresAt` no nulos; cualquier otro estado exige
+  // `leaseExpiresAt` nulo. Prisma no expresa CHECK.
+  //
+  // Un solo registro de cada tipo por intento: evita duplicar el envío si el
+  // llamador reintenta la creación de la notificación.
+  @@unique([attemptId, type])
+  @@index([tenantId, cartId, createdAt])
+  @@index([attemptId])
+  @@index([status, createdAt])
+  @@index([status, leaseExpiresAt])
+  @@index([resolutionActorUserId])
+  @@map("notification_logs")
 }
 
 model CartItem {
