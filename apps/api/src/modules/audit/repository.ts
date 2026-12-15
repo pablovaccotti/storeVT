@@ -54,6 +54,16 @@ export function createAuditRepository(db: PrismaClient) {
         take,
       });
     },
+    // Exportación (B8.1-R1): mismas filas y orden que el listado, sin paginar.
+    // El servicio pide `limit + 1` para detectar truncamiento.
+    listForExport(filter: AuditLogFilter, take: number) {
+      return db.auditLog.findMany({
+        where: whereOf(filter),
+        select: auditSelect,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take,
+      });
+    },
   };
 }
 

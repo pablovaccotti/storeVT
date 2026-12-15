@@ -10,4 +10,5 @@ export const auditRouter = Router();
 
 const read = [noStore, requireAuth, requireTenant, requireRole('OWNER', 'ADMIN')] as const;
 
+auditRouter.get('/tenants/:tenantId/audit/export', ...read, controller.exportHandler);
 auditRouter.get('/tenants/:tenantId/audit', ...read, controller.listHandler);

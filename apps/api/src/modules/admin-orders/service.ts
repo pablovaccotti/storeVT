@@ -7,6 +7,7 @@ import type {
   AdminOrderStatusTarget,
   AdminOrderTransferRejectInput,
 } from '@tienda-saas/validation';
+import { csvCell } from '../../lib/csv.js';
 import { AppError } from '../../lib/errors.js';
 import { expireOrderReservationsLocked, releaseReservation } from '../storefront/order-service.js';
 import type {
@@ -173,22 +174,6 @@ const CSV_HEADER = [
   'payment_method',
   'item_count',
 ] as const;
-
-// Excel interpreta como fórmula cualquier celda que empiece con `=`, `@` o un
-// signo. Se antepone un apóstrofo a las que no son números (los importes y los
-// teléfonos en formato internacional se conservan intactos).
-const NUMERIC_CELL = /^[+-]?\d+(?:[.,]\d+)?$/;
-
-function csvCell(value: string | number | null): string {
-  if (value === null) {
-    return '';
-  }
-  let text = String(value);
-  if (/^[=@\t\r]/.test(text) || (/^[+-]/.test(text) && !NUMERIC_CELL.test(text))) {
-    text = `'${text}`;
-  }
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
 
 // Exporta solo datos que el panel ya muestra. Las fechas van en ISO-8601 UTC y
 // los estados conservan el código canónico de la API para no duplicar las
