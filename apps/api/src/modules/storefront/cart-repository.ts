@@ -98,6 +98,54 @@ export function createCartRepository(db: PrismaClient) {
     countItems(cartId: string): Promise<number> {
       return db.cartItem.count({ where: { cartId } });
     },
+    // Candidatos a abandono (B5.3): carritos ACTIVE inactivos con al menos una
+    // línea. Se excluyen los que tienen una operación en curso o por conciliar
+    // (D16): checkout ACTIVE vigente o cualquier pedido no cancelado. Un
+    // checkout vencido no bloquea el abandono. El umbral y el límite los
+    // impone el servicio; aquí no se inventan estados.
+    listAbandonmentCandidates(
+      storeId: string,
+      cutoff: Date,
+      now: Date,
+      limit: number,
+    ): Promise<CartRow[]> {
+      return db.cart.findMany({
+        where: {
+          storeId,
+          status: 'ACTIVE',
+          lastActivityAt: { lte: cutoff },
+          items: { some: {} },
+          checkouts: { none: { status: 'ACTIVE', expiresAt: { gt: now } } },
+          orders: { none: { status: { not: 'CANCELLED' } } },
+        },
+        orderBy: { lastActivityAt: 'asc' },
+        take: limit,
+        select: cartSelect,
+      });
+    },
+    markAbandoned(
+      storeId: string,
+      tenantId: string,
+      cartId: string,
+      cutoff: Date,
+      now: Date,
+    ): Promise<boolean> {
+      return db.cart
+        .updateMany({
+          where: {
+            id: cartId,
+            tenantId,
+            storeId,
+            status: 'ACTIVE',
+            lastActivityAt: { lte: cutoff },
+            items: { some: {} },
+            checkouts: { none: { status: 'ACTIVE', expiresAt: { gt: now } } },
+            orders: { none: { status: { not: 'CANCELLED' } } },
+          },
+          data: { status: 'ABANDONED' },
+        })
+        .then((result) => result.count === 1);
+    },
   };
 }
 

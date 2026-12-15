@@ -11,6 +11,7 @@ import {
   type CheckoutRepository,
   type CheckoutRow,
 } from './checkout-repository.js';
+import { lockActiveCheckoutSession } from './checkout-session-lock.js';
 import {
   cartDeps,
   findUsableCart,
@@ -325,15 +326,21 @@ export async function advanceCheckout(
   requireUsableCartView(cart);
 
   const updated = await db.$transaction(async (tx) => {
-    // Serializa los avances de la misma compra. Sin este lock, dos requests
-    // podrían leer el mismo currentStep y pisarse con estados obsoletos.
-    const locked = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT "id" FROM "checkout_sessions" WHERE "id" = ${resolved.session.id} FOR UPDATE
-    `;
-    if (locked.length === 0) {
+    // Serializa los avances de la misma compra y la revocación de
+    // `recoveryOptIn` contra la autorización final del despacho. El lock se
+    // toma siempre sobre la única CheckoutSession ACTIVE del carrito, que es la
+    // misma fila canónica que lee el despacho (ver
+    // `notification-dispatch-repository.ts`). Una sesión histórica o
+    // reemplazada no puede usarse para escribir consentimiento.
+    const canonical = await lockActiveCheckoutSession(tx, {
+      tenantId: resolved.session.tenantId,
+      storeId: resolved.session.storeId,
+      cartId: resolved.session.cartId,
+    });
+    if (!canonical || canonical.id !== resolved.session.id) {
       throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
     }
-    const session = await tx.checkoutSession.findUnique({ where: { id: resolved.session.id } });
+    const session = await tx.checkoutSession.findUnique({ where: { id: canonical.id } });
     if (!session || session.status !== 'ACTIVE') {
       throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
     }

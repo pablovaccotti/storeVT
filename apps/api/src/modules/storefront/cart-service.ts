@@ -43,12 +43,15 @@ export function ownerForUser(userId: string): CartOwner {
   return { kind: 'user', userId, ownerKey: `u:${userId}` };
 }
 
-export function ownerForGuestToken(token: string): CartOwner {
+export function ownerForGuestToken(token: string): Extract<CartOwner, { kind: 'guest' }> {
   const tokenHash = hashToken(token);
   return { kind: 'guest', tokenHash, ownerKey: `g:${tokenHash}` };
 }
 
-export function newGuestOwner(): { owner: CartOwner; token: string } {
+export function newGuestOwner(): {
+  owner: Extract<CartOwner, { kind: 'guest' }>;
+  token: string;
+} {
   // Token de 256 bits (D31); solo el hash se persiste, nunca el token.
   const token = newSessionToken();
   return { owner: ownerForGuestToken(token), token };
@@ -106,7 +109,7 @@ function isForeignKeyViolation(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003';
 }
 
-const ABANDON_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+export const ABANDON_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 // Estado del carrito después de intentar la recuperación.
 // 'SUCCESS' -> recuperación exitosa, carrito reactivado a ACTIVE.
@@ -136,14 +139,23 @@ export async function generateAbandonToken(
   const token = newAbandonToken();
   const tokenHash = hashAbandonToken(token);
   try {
-    await db.abandonToken.create({
-      data: {
-        tokenHash,
-        cartId,
-        tenantId,
-        expiresAt: new Date(Date.now() + ABANDON_TOKEN_TTL_MS),
-        used: false,
-      },
+    await db.$transaction(async (tx) => {
+      // Un solo recupero activo por carrito (D16): al emitir un enlace nuevo
+      // se invalidan los tokens anteriores sin usar. El enlace más reciente
+      // gana; los viejos dejan de servir.
+      await tx.abandonToken.updateMany({
+        where: { cartId, tenantId, used: false },
+        data: { used: true },
+      });
+      await tx.abandonToken.create({
+        data: {
+          tokenHash,
+          cartId,
+          tenantId,
+          expiresAt: new Date(Date.now() + ABANDON_TOKEN_TTL_MS),
+          used: false,
+        },
+      });
     });
   } catch (err) {
     // El carrito o el tenant puedieron eliminarse entre la lectura y el

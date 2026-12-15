@@ -182,6 +182,18 @@ export function CheckoutPage() {
           changed = true;
         }
       }
+      // El consentimiento de recuperación es booleano en el servidor y el
+      // formulario lo maneja como checkbox ('on'/''). Al reanudar se refleja
+      // el valor guardado para no revocarlo sin querer al reenviar.
+      if (
+        typeof contact === 'object' &&
+        contact !== null &&
+        (contact as { recoveryOptIn?: unknown }).recoveryOptIn === true &&
+        (next['recoveryOptIn'] ?? '') === ''
+      ) {
+        next['recoveryOptIn'] = 'on';
+        changed = true;
+      }
       return changed ? next : previous;
     });
   }, [view]);
@@ -457,6 +469,9 @@ export function CheckoutPage() {
               name: form['name'] ?? '',
               email: form['email'] ?? '',
               phone: form['phone'] ?? '',
+              // Consentimiento explícito (D16/D21): sin marcar, no se envía
+              // ningún recordatorio de carrito abandonado.
+              recoveryOptIn: form['recoveryOptIn'] === 'on',
             });
           }}
         >
@@ -479,6 +494,19 @@ export function CheckoutPage() {
             value={form['phone'] ?? ''}
             onChange={(event) => setField('phone', event.target.value)}
           />
+          <label className="flex items-start gap-2 text-sm text-slate-300">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={form['recoveryOptIn'] === 'on'}
+              onChange={(event) =>
+                setField('recoveryOptIn', event.target.checked ? 'on' : '')
+              }
+            />
+            <span>
+              Quiero recibir un recordatorio por email si dejo mi carrito sin terminar.
+            </span>
+          </label>
           <Button type="submit" disabled={saving}>
             {saving ? 'Guardando…' : 'Continuar'}
           </Button>

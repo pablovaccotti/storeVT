@@ -1,5 +1,10 @@
 import type { Request, Response } from 'express';
-import { cartAddSchema, cartSyncSchema, cartUpdateSchema } from '@tienda-saas/validation';
+import {
+  cartAddSchema,
+  cartRecoverSchema,
+  cartSyncSchema,
+  cartUpdateSchema,
+} from '@tienda-saas/validation';
 import { getEnv } from '../../config/env.js';
 import { AppError, asyncHandler } from '../../lib/errors.js';
 import { parseBody } from '../../lib/validation.js';
@@ -19,6 +24,7 @@ import {
   updateCartItem,
   type CartOwner,
 } from './cart-service.js';
+import { recoverCart } from './recovery-service.js';
 
 export const CART_COOKIE = 'cart';
 const CART_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -193,4 +199,36 @@ export const mergeCartHandler = asyncHandler(async (req: Request, res: Response)
   }
   const view = await toCartView(deps, store, ensured.cart);
   res.status(200).json({ data: { ...view, merge: report } });
+});
+
+// Recupero de carrito abandonado (B5.3). El token es la autorización: no se
+// exige CSRF de sesión porque la operación no actúa sobre la sesión actual.
+// El enlace trae el token en el fragmento y el cliente lo envía por POST.
+export const recoverCartHandler = asyncHandler(async (req: Request, res: Response) => {
+  const deps = cartDeps();
+  const store = await loadStore(req);
+  const input = parseBody(cartRecoverSchema, req.body);
+  const outcome = await recoverCart(deps, store, input.token, req.auth?.userId ?? null);
+
+  switch (outcome.result) {
+    case 'INVALID':
+      throw new AppError(404, 'RECOVERY_INVALID', 'El enlace de recuperación no es válido');
+    case 'EXPIRED':
+      throw new AppError(410, 'RECOVERY_EXPIRED', 'El enlace de recuperación venció');
+    case 'USED':
+      throw new AppError(409, 'RECOVERY_USED', 'El enlace de recuperación ya fue usado');
+    case 'UNAVAILABLE':
+      throw new AppError(409, 'RECOVERY_UNAVAILABLE', 'El carrito ya no se puede recuperar');
+    case 'AUTH_REQUIRED':
+      res.status(200).json({ data: { recovered: false, authRequired: true, cart: null } });
+      return;
+    case 'SUCCESS': {
+      if (outcome.guestToken) {
+        setCartCookie(res, outcome.guestToken);
+      }
+      const view = await toCartView(deps, store, outcome.cart);
+      res.status(200).json({ data: { recovered: true, authRequired: false, ...view } });
+      return;
+    }
+  }
 });

@@ -269,6 +269,26 @@ export const syncServerCart = (
     body: JSON.stringify({ items }),
   });
 
+// Recupero de carrito abandonado (B5.3). El token se envía por POST; nunca se
+// registra en la URL del servidor porque el enlace lo lleva en el fragmento.
+export interface CartRecoveryView {
+  recovered: boolean;
+  authRequired: boolean;
+  cart: ServerCartView['cart'] | null;
+  items?: ServerCartView['items'];
+  subtotal?: string;
+  currency?: string;
+  okCount?: number;
+  totalCount?: number;
+}
+
+export const recoverCart = (storeSlug: string, token: string): Promise<CartRecoveryView> =>
+  cartRequest(storeSlug, '/cart/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+
 // Checkout (B5.1): prepara la compra desde el carrito. Sin pedido ni pago.
 export interface CheckoutReviewInfo {
   subtotal: string | null;

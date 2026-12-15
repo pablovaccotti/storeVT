@@ -62,6 +62,15 @@ storefrontRouter.post(
   requireCsrf,
   cart.mergeCartHandler,
 );
+// Recupero de carrito abandonado (B5.3). La autorización es el token de un
+// solo uso, no la sesión: por eso no lleva CSRF. `noStore` evita cachear la
+// vista del carrito devuelta.
+storefrontRouter.post(
+  '/public/stores/:storeSlug/cart/recover',
+  noStore,
+  optionalAuth,
+  cart.recoverCartHandler,
+);
 
 // Checkout (B5.1): prepara la compra desde el carrito validado. Sin pedido,
 // sin pago, sin reserva de stock. Mutaciones con sesión exigen CSRF.

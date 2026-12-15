@@ -1,4 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { ReactNode } from 'react';
 import { STORE_SLUG } from '../lib/config.js';
 import {
@@ -83,6 +91,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [validation, setValidation] = useState<CartValidation | null>(null);
   const [validating, setValidating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Descarta respuestas viejas: al recuperar un carrito, la carga inicial del
+  // proveedor puede resolver después y no debe pisar la vista recuperada.
+  const loadSeq = useRef(0);
 
   useEffect(() => {
     try {
@@ -102,23 +113,35 @@ export function CartProvider({ children }: { children: ReactNode }) {
   // líneas locales (caché previa), las sube una vez y adopta la respuesta
   // canónica; nunca se pisa un carrito del servidor con datos locales.
   const revalidate = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setValidating(true);
     setError(null);
     try {
       const view = await getServerCart(STORE_SLUG);
+      if (seq !== loadSeq.current) {
+        return;
+      }
       if (view.totalCount === 0) {
         const local = loadLines();
         if (local.length > 0) {
           const synced = await syncServerCart(STORE_SLUG, local);
+          if (seq !== loadSeq.current) {
+            return;
+          }
           applyView(synced);
           return;
         }
       }
       applyView(view);
     } catch (err) {
+      if (seq !== loadSeq.current) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'No se pudo cargar el carrito');
     } finally {
-      setValidating(false);
+      if (seq === loadSeq.current) {
+        setValidating(false);
+      }
     }
   }, [applyView]);
 
@@ -130,6 +153,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   // respuesta canónica, nunca un estado local divergente.
   const mutate = useCallback(
     async (run: () => Promise<ServerCartView>) => {
+      // Invalida cualquier carga previa en vuelo: la mutación es más reciente.
+      loadSeq.current += 1;
       setValidating(true);
       try {
         const view = await run();

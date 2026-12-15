@@ -383,7 +383,7 @@ describe('admin de pedidos', () => {
 
   it('devuelve el resumen agregado del tenant y los últimos pedidos', async () => {
     const { variantId } = await setupProduct(shopA);
-    const cookies = await startReviewSession(shopA.storeSlug, variantId);
+    const cookies = await startReviewSession(shopA.storeSlug, variantId, 2);
     const created = await createOrder(shopA.storeSlug, cookies).expect(201);
     const orderId = created.body.data.order.id as string;
 

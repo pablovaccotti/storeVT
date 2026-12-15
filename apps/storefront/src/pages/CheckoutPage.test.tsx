@@ -120,6 +120,20 @@ describe('CheckoutPage', () => {
     expect(screen.queryByText(/pago exitoso/i)).not.toBeInTheDocument();
   });
 
+  it('envía el consentimiento de recuperación solo si se marca', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.advanceCheckout).mockResolvedValue(checkoutView('ADDRESS'));
+    renderPage();
+    await screen.findByLabelText('Correo');
+    await user.click(screen.getByRole('checkbox', { name: /recordatorio/i }));
+    await user.click(screen.getByRole('button', { name: 'Continuar' }));
+    expect(api.advanceCheckout).toHaveBeenLastCalledWith(
+      'tienda',
+      'CONTACT',
+      expect.objectContaining({ recoveryOptIn: true }),
+    );
+  });
+
   it('avanza el paso de contacto y conserva el formulario ante errores', async () => {
     const user = userEvent.setup();
     vi.mocked(api.advanceCheckout)
