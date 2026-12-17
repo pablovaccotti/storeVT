@@ -447,7 +447,7 @@ function Get-ContainerFreeKb {
   param([Parameter(Mandatory = $true)][string]$Path)
   if ([string]::IsNullOrWhiteSpace($Path) -or -not $Path.StartsWith('/')) { throw "ABORT: ruta invalida para df: '$Path'." }
   $res = Invoke-ProcessCapture -FilePath 'docker' -ArgumentList @('exec', $script:SharedTestContainer, 'sh', '-c', 'df -Pk "$1"', 'sh', $Path) -TimeoutSeconds 30
-  if ($res.ExitCode -ne 0) { throw "ABORT: df fallo para $Path: $(Format-SanitizedText $res.StdErr)" }
+  if ($res.ExitCode -ne 0) { throw "ABORT: df fallo para ${Path}: $(Format-SanitizedText $res.StdErr)" }
   $lines = @($res.StdOut.Replace("`r`n", "`n").Trim() -split "`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
   if ($lines.Count -lt 2) { throw "ABORT: salida df inesperada para $Path." }
   $match = [regex]::Match($lines[$lines.Count - 1], '^\S+\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(.+)$')
@@ -1421,7 +1421,7 @@ function Assert-SnapshotValid {
     }
     if ($records.Count -ne $count) { throw "ABORT: $Label.$name.count no coincide con records." }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
-    $sorted = Sort-Ordinal ([string[]]$records)
+    $sorted = @(Sort-Ordinal ([string[]]$records))
     $list = New-Object System.Collections.Generic.List[object]
     for ($i = 0; $i -lt $records.Count; $i++) {
       $rec = $records[$i]
@@ -1433,7 +1433,7 @@ function Assert-SnapshotValid {
       Assert-SectionRecord -SectionName $name -RecordText ([string]$rec) -Index $i
       $list.Add(([string]$rec | ConvertFrom-Json))
     }
-    $parsed[$name] = $list
+    $parsed[$name] = [object[]]$list.ToArray()
     $recordSets[$name] = [string[]]$records
   }
 
