@@ -83,6 +83,7 @@ function detail(): OrderDetail {
       canCancel: false,
       canConfirmTransfer: false,
       canRejectTransfer: false,
+      canCollectCash: false,
       statusTransitions: [],
     },
   };

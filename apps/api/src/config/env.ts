@@ -6,7 +6,9 @@ import {
   emailProviderSchema,
 } from '../modules/notifications/email-provider-name.js';
 
-const envSchema = z.object({
+// Se exporta para las pruebas de configuración: `parse` valida sólo el entorno
+// declarado, sin disparar las verificaciones de arranque de `getEnv()`.
+export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3001),
   API_PREFIX: z.string().min(1).default('/api/v1'),

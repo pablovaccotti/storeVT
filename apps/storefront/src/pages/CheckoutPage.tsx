@@ -22,10 +22,65 @@ const SHIPPING_LABELS: Record<string, string> = {
   standard_shipping: 'Envío estándar',
 };
 
-const PAYMENT_OPTIONS = [
-  { value: 'cash', label: 'Efectivo al retirar' },
-  { value: 'transfer', label: 'Transferencia' },
-];
+const PAYMENT_LABELS: Record<string, string> = {
+  cash: 'Efectivo al retirar',
+  transfer: 'Transferencia bancaria',
+};
+
+function paymentOptions(payment: CheckoutView['payment']) {
+  const options: Array<{ value: string; label: string }> = [];
+  if (payment.cashEnabled) {
+    options.push({ value: 'cash', label: 'Efectivo al retirar' });
+  }
+  if (payment.transferEnabled) {
+    options.push({ value: 'transfer', label: 'Transferencia' });
+  }
+  return options;
+}
+
+function selectedPaymentOf(
+  value: string | undefined,
+  options: Array<{ value: string; label: string }>,
+): string {
+  if (value && options.some((option) => option.value === value)) {
+    return value;
+  }
+  return options[0]?.value ?? '';
+}
+
+function TransferDetails({ payment }: { payment: CheckoutView['payment'] }) {
+  if (!payment.transferAlias && !payment.transferHolder && !payment.transferInstructions) {
+    return (
+      <p className="text-xs text-slate-400">
+        La tienda no cargó datos bancarios todavía: coordiná los datos de transferencia antes de
+        pagar.
+      </p>
+    );
+  }
+  return (
+    <dl className="space-y-1 rounded border border-white/15 p-3 text-sm">
+      <p className="font-semibold text-[var(--sv-cyan)]">Datos para transferir</p>
+      {payment.transferAlias && (
+        <div className="flex justify-between gap-3">
+          <dt className="text-slate-400">Alias / CBU</dt>
+          <dd>{payment.transferAlias}</dd>
+        </div>
+      )}
+      {payment.transferHolder && (
+        <div className="flex justify-between gap-3">
+          <dt className="text-slate-400">Titular</dt>
+          <dd>{payment.transferHolder}</dd>
+        </div>
+      )}
+      {payment.transferInstructions && (
+        <div>
+          <dt className="text-slate-400">Instrucciones</dt>
+          <dd className="whitespace-pre-line">{payment.transferInstructions}</dd>
+        </div>
+      )}
+    </dl>
+  );
+}
 
 function shippingLabel(method: string | null): string {
   return (method && SHIPPING_LABELS[method]) ?? 'Sin método';
@@ -121,7 +176,7 @@ function errorMessage(err: unknown): string {
     return shippingIssue.message;
   }
   if (err instanceof ApiError && err.code === 'PAYMENT_METHOD_UNAVAILABLE') {
-    return 'Mercado Pago no está disponible: elegí efectivo o transferencia.';
+    return 'El método de pago elegido no está disponible: elegí otra opción.';
   }
   if (err instanceof ApiError && err.code === 'ORDER_NOT_CANCELLABLE') {
     return 'Este pedido ya no se puede cancelar.';
@@ -300,7 +355,9 @@ export function CheckoutPage() {
     );
   }
 
-  const { session, cart, shipping } = view;
+  const { session, cart, shipping, payment } = view;
+  const availablePaymentOptions = paymentOptions(payment);
+  const selectedPayment = selectedPaymentOf(form['payment'], availablePaymentOptions);
   const stepIndex = STEPS.indexOf(session.currentStep as (typeof STEPS)[number]);
   const invalidItems = cart.items.filter((item) => !item.ok);
 
@@ -499,13 +556,9 @@ export function CheckoutPage() {
               type="checkbox"
               className="mt-1"
               checked={form['recoveryOptIn'] === 'on'}
-              onChange={(event) =>
-                setField('recoveryOptIn', event.target.checked ? 'on' : '')
-              }
+              onChange={(event) => setField('recoveryOptIn', event.target.checked ? 'on' : '')}
             />
-            <span>
-              Quiero recibir un recordatorio por email si dejo mi carrito sin terminar.
-            </span>
+            <span>Quiero recibir un recordatorio por email si dejo mi carrito sin terminar.</span>
           </label>
           <Button type="submit" disabled={saving}>
             {saving ? 'Guardando…' : 'Continuar'}
@@ -699,21 +752,30 @@ export function CheckoutPage() {
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            void submitStep('PAYMENT', { method: form['payment'] ?? 'cash' });
+            if (selectedPayment) {
+              void submitStep('PAYMENT', { method: selectedPayment });
+            }
           }}
         >
-          <SelectInput
-            aria-label="Método de pago"
-            value={form['payment'] ?? 'cash'}
-            onChange={(event) => setField('payment', event.target.value)}
-          >
-            {PAYMENT_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </SelectInput>
-          <Button type="submit" disabled={saving}>
+          {availablePaymentOptions.length === 0 ? (
+            <p role="alert" className="text-sm text-amber-300">
+              La tienda no tiene métodos de pago habilitados en este momento.
+            </p>
+          ) : (
+            <SelectInput
+              aria-label="Método de pago"
+              value={selectedPayment}
+              onChange={(event) => setField('payment', event.target.value)}
+            >
+              {availablePaymentOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </SelectInput>
+          )}
+          {selectedPayment === 'transfer' && <TransferDetails payment={payment} />}
+          <Button type="submit" disabled={saving || availablePaymentOptions.length === 0}>
             {saving ? 'Guardando…' : 'Continuar'}
           </Button>
         </form>
@@ -725,6 +787,21 @@ export function CheckoutPage() {
             Revisá tu compra: al confirmar se crea el pedido pendiente de pago. Todavía no se
             confirmó ninguna compra ni se realizó ningún pago.
           </p>
+          {session.paymentMethod && (
+            <p className="text-sm text-slate-300">
+              Método de pago:{' '}
+              <span className="font-semibold text-white">
+                {PAYMENT_LABELS[session.paymentMethod] ?? session.paymentMethod}
+              </span>
+            </p>
+          )}
+          {session.paymentMethod === 'transfer' && <TransferDetails payment={payment} />}
+          {session.paymentMethod === 'cash' && (
+            <p className="text-xs text-[var(--sv-fog)]">
+              El pago en efectivo se abona al retirar el pedido o al recibirlo. La tienda registra
+              el cobro al entregarlo.
+            </p>
+          )}
           {shippingIssue && (
             <p role="status" className="text-sm text-amber-300">
               {shippingIssueHint(shippingIssue.action)}

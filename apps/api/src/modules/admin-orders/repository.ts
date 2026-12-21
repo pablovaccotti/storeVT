@@ -242,6 +242,21 @@ export function createAdminOrderRepository(db: PrismaClient) {
         .then((result) => result.count);
     },
 
+    collectCash(tx: Prisma.TransactionClient, tenantId: string, orderId: string): Promise<number> {
+      return tx.order
+        .updateMany({
+          where: {
+            id: orderId,
+            tenantId,
+            paymentMethod: 'cash',
+            paymentStatus: 'PENDING',
+            status: { in: ['CONFIRMED', 'PREPARING', 'SHIPPED', 'DELIVERED'] },
+          },
+          data: { paymentStatus: 'APPROVED' },
+        })
+        .then((result) => result.count);
+    },
+
     rejectTransfer(
       tx: Prisma.TransactionClient,
       tenantId: string,

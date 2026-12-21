@@ -11,6 +11,7 @@ import { adminOrdersRouter } from './modules/admin-orders/routes.js';
 import { auditRouter } from './modules/audit/routes.js';
 import { identityRouter } from './modules/identity/routes.js';
 import { reportsRouter } from './modules/reports/routes.js';
+import { paymentRouter } from './modules/payments/routes.js';
 import { shippingRouter } from './modules/shipping/routes.js';
 import { tenantsRouter } from './modules/tenants/routes.js';
 import { catalogRouter } from './modules/catalog/routes.js';
@@ -45,6 +46,7 @@ export function createApp(): express.Express {
   app.use(env.API_PREFIX, reportsRouter);
   app.use(env.API_PREFIX, auditRouter);
   app.use(env.API_PREFIX, shippingRouter);
+  app.use(env.API_PREFIX, paymentRouter);
   app.use(env.API_PREFIX, catalogRouter);
   app.use(env.API_PREFIX, storefrontRouter);
 

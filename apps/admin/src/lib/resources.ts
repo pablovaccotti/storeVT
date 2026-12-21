@@ -154,6 +154,14 @@ export interface ShippingSettings {
   freeShippingThreshold: string | null;
 }
 
+export interface PaymentSettings {
+  cashEnabled: boolean;
+  transferEnabled: boolean;
+  transferAlias: string | null;
+  transferHolder: string | null;
+  transferInstructions: string | null;
+}
+
 export interface ShippingZoneMethod {
   method: 'local_delivery' | 'standard_shipping';
   price: string | null;
@@ -301,6 +309,7 @@ export interface OrderActions {
   canCancel: boolean;
   canConfirmTransfer: boolean;
   canRejectTransfer: boolean;
+  canCollectCash: boolean;
   statusTransitions: OrderStatus[];
 }
 
@@ -399,6 +408,20 @@ export const updateShippingZone = (
   body: ShippingZoneBody,
 ): Promise<{ zone: ShippingZone }> =>
   apiPut(`/tenants/${tenantId}/stores/${storeId}/shipping/zones/${zoneId}`, body);
+
+// Pagos manuales por tienda (D55)
+export const getPaymentSettings = (
+  tenantId: string,
+  storeId: string,
+): Promise<{ settings: PaymentSettings }> =>
+  apiGet(`/tenants/${tenantId}/stores/${storeId}/payment`);
+
+export const updatePaymentSettings = (
+  tenantId: string,
+  storeId: string,
+  body: PaymentSettings,
+): Promise<{ settings: PaymentSettings }> =>
+  apiPut(`/tenants/${tenantId}/stores/${storeId}/payment`, body);
 
 // Categorías
 export const listCategories = (tenantId: string): Promise<{ categories: Category[] }> =>
@@ -635,6 +658,9 @@ export const changeAdminOrderStatus = (
   reason?: string,
 ): Promise<OrderDetail> =>
   apiPost(`/tenants/${tenantId}/orders/${orderId}/status`, { status, reason });
+
+export const collectOrderCash = (tenantId: string, orderId: string): Promise<OrderDetail> =>
+  apiPost(`/tenants/${tenantId}/orders/${orderId}/payment/cash/collect`, {});
 
 export const confirmOrderTransfer = (tenantId: string, orderId: string): Promise<OrderDetail> =>
   apiPost(`/tenants/${tenantId}/orders/${orderId}/payment/transfer/confirm`, {});

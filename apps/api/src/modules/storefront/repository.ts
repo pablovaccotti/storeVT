@@ -108,6 +108,18 @@ export function createStorefrontRepository(db: PrismaClient) {
         },
       });
     },
+    findPaymentConfig(storeId: string) {
+      return db.storePaymentConfig.findUnique({
+        where: { storeId },
+        select: {
+          cashEnabled: true,
+          transferEnabled: true,
+          transferAlias: true,
+          transferHolder: true,
+          transferInstructions: true,
+        },
+      });
+    },
   };
 }
 

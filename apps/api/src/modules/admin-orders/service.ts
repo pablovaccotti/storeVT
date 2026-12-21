@@ -364,6 +364,7 @@ export interface AdminOrderActions {
   canCancel: boolean;
   canConfirmTransfer: boolean;
   canRejectTransfer: boolean;
+  canCollectCash: boolean;
   statusTransitions: AdminOrderStatusTarget[];
 }
 
@@ -402,6 +403,21 @@ export function statusTransitionsFor(row: ActionableOrder): AdminOrderStatusTarg
   return [];
 }
 
+const CASH_COLLECTABLE_STATUSES: readonly ActionableOrder['status'][] = [
+  'CONFIRMED',
+  'PREPARING',
+  'SHIPPED',
+  'DELIVERED',
+];
+
+export function canCollectCashFor(row: ActionableOrder): boolean {
+  return (
+    row.paymentMethod === 'cash' &&
+    row.paymentStatus === 'PENDING' &&
+    CASH_COLLECTABLE_STATUSES.includes(row.status)
+  );
+}
+
 // El panel consume estas banderas en lugar de replicar reglas en React.
 export function adminOrderActionsFor(row: ActionableOrder): AdminOrderActions {
   const transferPending =
@@ -410,6 +426,7 @@ export function adminOrderActionsFor(row: ActionableOrder): AdminOrderActions {
     canCancel: row.status === 'PENDING' && row.paymentStatus !== 'APPROVED',
     canConfirmTransfer: transferPending,
     canRejectTransfer: transferPending,
+    canCollectCash: canCollectCashFor(row),
     statusTransitions: statusTransitionsFor(row),
   };
 }
@@ -680,6 +697,59 @@ export async function confirmAdminTransfer(
 
 // Rechazo de transferencia: no libera stock por sí solo. El pedido sigue
 // PENDING con pago rechazado hasta que se cancele o venza la reserva.
+// Registro manual del cobro en efectivo (retiro o entrega). Solo se admite un
+// pedido ya confirmado (la reserva se consumió) y con el pago pendiente; la
+// aprobación del pago queda registrada en el mismo evento/transacción.
+export async function collectAdminCash(
+  repo: AdminOrderRepository,
+  tenantId: string,
+  orderId: string,
+  actorUserId: string,
+) {
+  await repo.transaction(async (tx) => {
+    const row = await repo.lockForMutation(tx, tenantId, orderId);
+    if (!row) {
+      notFound();
+    }
+    if (row.paymentMethod !== 'cash') {
+      throw new AppError(
+        422,
+        'PAYMENT_METHOD_INVALID',
+        'Solo se registra el cobro de pedidos en efectivo',
+      );
+    }
+    if (row.paymentStatus !== 'PENDING') {
+      throw new AppError(
+        422,
+        'PAYMENT_NOT_COLLECTABLE',
+        'El pago del pedido ya no está pendiente de cobro',
+      );
+    }
+    if (!CASH_COLLECTABLE_STATUSES.includes(row.status)) {
+      throw new AppError(
+        422,
+        'PAYMENT_NOT_COLLECTABLE',
+        row.status === 'PENDING'
+          ? 'Confirmá el pedido antes de registrar el cobro en efectivo'
+          : 'El pedido ya no admite el registro del cobro en efectivo',
+      );
+    }
+    const changed = await repo.collectCash(tx, tenantId, row.id);
+    if (changed !== 1) {
+      staleOrder();
+    }
+    await repo.createEvent(tx, row.id, 'payment.cash_collected', {
+      actorUserId,
+      source: 'admin',
+      previousStatus: row.status,
+      status: row.status,
+      previousPaymentStatus: 'PENDING',
+      paymentStatus: 'APPROVED',
+    });
+  });
+  return getAdminOrder(repo, tenantId, orderId);
+}
+
 export async function rejectAdminTransfer(
   repo: AdminOrderRepository,
   tenantId: string,

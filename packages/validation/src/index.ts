@@ -18,6 +18,14 @@ export const healthResponseSchema = z.object({
 
 export type HealthResponseInput = z.infer<typeof healthResponseSchema>;
 
+export const readinessResponseSchema = z.object({
+  status: z.enum(['ready', 'not_ready']),
+  version: z.string().min(1),
+  db: z.enum(['up', 'down']),
+});
+
+export type ReadinessResponseInput = z.infer<typeof readinessResponseSchema>;
+
 const emailSchema = z
   .string()
   .trim()
@@ -796,6 +804,31 @@ export const shippingSettingsSchema = z
   }));
 
 export type ShippingSettingsInput = z.infer<typeof shippingSettingsSchema>;
+
+const paymentSettingsText = (max: number) =>
+  z
+    .union([z.string().trim().max(max), z.null()])
+    .transform((value) => (value && value.length > 0 ? value : null));
+
+export const storePaymentSettingsInputSchema = z
+  .object({
+    cashEnabled: z.boolean(),
+    transferEnabled: z.boolean(),
+    transferAlias: paymentSettingsText(120),
+    transferHolder: paymentSettingsText(120),
+    transferInstructions: paymentSettingsText(500),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.cashEnabled && !value.transferEnabled) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Habilit\u00e1 al menos un m\u00e9todo de pago',
+        path: ['transferEnabled'],
+      });
+    }
+  });
+
+export type StorePaymentSettingsInput = z.infer<typeof storePaymentSettingsInputSchema>;
 
 // Prueba de cobertura del panel: exige la dirección mínima de la cotización
 // (provincia, ciudad y código postal) y acepta calle/altura opcionales para

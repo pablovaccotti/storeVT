@@ -7,13 +7,17 @@ import { getTestDatabaseHarness } from './test-db-harness.js';
 let prisma: PrismaClient | null = null;
 let initialized = false;
 
+export const DB_HEALTH_TIMEOUT_MS = 2_000;
+
 function createClient(): PrismaClient | null {
   const url = process.env['DATABASE_URL'];
   if (!url) {
     return null;
   }
   const harness = getTestDatabaseHarness();
-  const pool = harness ? harness.createPool(url) : new Pool({ connectionString: url });
+  const pool = harness
+    ? harness.createPool(url)
+    : new Pool({ connectionString: url, connectionTimeoutMillis: 5_000 });
   const adapter = new PrismaPg(pool);
   const client = new PrismaClient({ adapter });
   return harness ? harness.trackClient(client) : client;
@@ -36,15 +40,26 @@ export function requireDb(): PrismaClient {
   return client;
 }
 
-export async function checkDatabase(): Promise<boolean> {
+export async function checkDatabase(timeoutMs: number = DB_HEALTH_TIMEOUT_MS): Promise<boolean> {
   const client = getPrisma();
   if (!client) {
     return false;
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await client.$queryRaw`SELECT 1`;
-    return true;
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), Math.max(1, Math.floor(timeoutMs)));
+    });
+    const query = client.$queryRaw`SELECT 1`.then(
+      () => true,
+      () => false,
+    );
+    return await Promise.race([query, timeout]);
   } catch {
     return false;
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
   }
 }

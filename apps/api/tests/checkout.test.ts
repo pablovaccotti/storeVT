@@ -9,6 +9,7 @@ import {
   cookieHeader,
   parseCookies,
   requireTestDb,
+  testTenantIds,
   uniqueEmail,
   uniqueTestSlug,
 } from './helpers.js';
@@ -125,6 +126,12 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await cleanCatalogTables();
+  const db = getPrisma();
+  if (db) {
+    await db.storePaymentConfig.deleteMany({
+      where: { store: { tenantId: { in: await testTenantIds() } } },
+    });
+  }
 });
 
 describe('checkout: creación y consulta', () => {
@@ -400,6 +407,87 @@ describe('checkout: pasos y validación', () => {
       .send({ step: 'PAYMENT', data: { method: 'mercadopago' } })
       .expect(400);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('expone la configuración de pagos y rechaza un método deshabilitado', async () => {
+    const { cookies } = await startGuest();
+    const db = getPrisma();
+    const store = await db!.store.findFirstOrThrow({
+      where: { tenantId: shopA.tenantId, slug: shopA.storeSlug },
+    });
+    await db!.storePaymentConfig.create({
+      data: {
+        storeId: store.id,
+        cashEnabled: false,
+        transferEnabled: true,
+        transferAlias: 'negocio.alias',
+        transferHolder: 'Comercio Demo',
+        transferInstructions: 'Enviá el comprobante.',
+      },
+    });
+    for (const [step, data] of [
+      ['CONTACT', CONTACT],
+      ['ADDRESS', { fulfillment: 'pickup' }],
+      ['SHIPPING', { method: 'pickup' }],
+    ] as const) {
+      await request(app)
+        .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+        .set(checkoutHeader(cookies))
+        .send({ step, data })
+        .expect(200);
+    }
+    const rejected = await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'PAYMENT', data: { method: 'cash' } })
+      .expect(422);
+    expect(rejected.body.error).toMatchObject({
+      code: 'PAYMENT_METHOD_UNAVAILABLE',
+      message: 'El método de pago elegido no está disponible en esta tienda',
+    });
+
+    const accepted = await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'PAYMENT', data: { method: 'transfer' } })
+      .expect(200);
+    expect(accepted.body.data.session).toMatchObject({ paymentMethod: 'transfer' });
+    expect(accepted.body.data.payment).toEqual({
+      cashEnabled: false,
+      transferEnabled: true,
+      transferAlias: 'negocio.alias',
+      transferHolder: 'Comercio Demo',
+      transferInstructions: 'Enviá el comprobante.',
+    });
+  });
+
+  it('rechaza en REVIEW un método deshabilitado después de elegirlo', async () => {
+    const { cookies } = await startGuest();
+    for (const [step, data] of [
+      ['CONTACT', CONTACT],
+      ['ADDRESS', { fulfillment: 'pickup' }],
+      ['SHIPPING', { method: 'pickup' }],
+      ['PAYMENT', { method: 'cash' }],
+    ] as const) {
+      await request(app)
+        .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+        .set(checkoutHeader(cookies))
+        .send({ step, data })
+        .expect(200);
+    }
+    const db = getPrisma();
+    const store = await db!.store.findFirstOrThrow({
+      where: { tenantId: shopA.tenantId, slug: shopA.storeSlug },
+    });
+    await db!.storePaymentConfig.create({
+      data: { storeId: store.id, cashEnabled: false, transferEnabled: true },
+    });
+    const res = await request(app)
+      .patch(`/api/v1/public/stores/${shopA.storeSlug}/checkout`)
+      .set(checkoutHeader(cookies))
+      .send({ step: 'REVIEW', data: {} })
+      .expect(422);
+    expect(res.body.error.code).toBe('PAYMENT_METHOD_UNAVAILABLE');
   });
 
   it('no ofrece entrega si la tienda no tiene zonas activas', async () => {

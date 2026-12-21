@@ -16,6 +16,7 @@ import {
   checkoutContactSchema,
   csvRowSchema,
   healthResponseSchema,
+  readinessResponseSchema,
   loginSchema,
   membershipCreateSchema,
   membershipOwnershipTransferSchema,
@@ -30,6 +31,7 @@ import {
   registerSchema,
   shippingCoveragePreviewSchema,
   shippingSettingsSchema,
+  storePaymentSettingsInputSchema,
   shippingZoneInputSchema,
   stockAdjustSchema,
   stockInboundSchema,
@@ -47,6 +49,28 @@ describe('paginationSchema', () => {
   it('rechaza página y tamaños inválidos', () => {
     expect(() => paginationSchema.parse({ page: 0 })).toThrow();
     expect(() => paginationSchema.parse({ pageSize: 101 })).toThrow();
+  });
+});
+
+describe('readinessResponseSchema', () => {
+  it('acepta readiness y not_ready con base arriba o abajo', () => {
+    expect(readinessResponseSchema.parse({ status: 'ready', version: '0.1.0', db: 'up' })).toEqual({
+      status: 'ready',
+      version: '0.1.0',
+      db: 'up',
+    });
+    expect(
+      readinessResponseSchema.parse({ status: 'not_ready', version: '0.1.0', db: 'down' }),
+    ).toEqual({ status: 'not_ready', version: '0.1.0', db: 'down' });
+  });
+
+  it('rechaza estados o versiones inválidas', () => {
+    expect(() =>
+      readinessResponseSchema.parse({ status: 'ok', version: '0.1.0', db: 'up' }),
+    ).toThrow();
+    expect(() =>
+      readinessResponseSchema.parse({ status: 'ready', version: '', db: 'up' }),
+    ).toThrow();
   });
 });
 
@@ -411,6 +435,55 @@ describe('shippingSettingsSchema', () => {
       freeShippingEnabled: false,
       freeShippingThreshold: null,
     });
+  });
+});
+
+describe('storePaymentSettingsInputSchema', () => {
+  it('normaliza textos opcionales y exige al menos un método habilitado', () => {
+    const parsed = storePaymentSettingsInputSchema.parse({
+      cashEnabled: false,
+      transferEnabled: true,
+      transferAlias: '  alias.demo  ',
+      transferHolder: '   ',
+      transferInstructions: null,
+    });
+    expect(parsed).toEqual({
+      cashEnabled: false,
+      transferEnabled: true,
+      transferAlias: 'alias.demo',
+      transferHolder: null,
+      transferInstructions: null,
+    });
+    expect(() =>
+      storePaymentSettingsInputSchema.parse({
+        cashEnabled: false,
+        transferEnabled: false,
+        transferAlias: null,
+        transferHolder: null,
+        transferInstructions: null,
+      }),
+    ).toThrow('Habilitá al menos un método de pago');
+  });
+
+  it('rechaza campos demasiado largos o de tipo inválido', () => {
+    expect(() =>
+      storePaymentSettingsInputSchema.parse({
+        cashEnabled: true,
+        transferEnabled: true,
+        transferAlias: 'a'.repeat(121),
+        transferHolder: null,
+        transferInstructions: null,
+      }),
+    ).toThrow();
+    expect(() =>
+      storePaymentSettingsInputSchema.parse({
+        cashEnabled: 'true',
+        transferEnabled: true,
+        transferAlias: null,
+        transferHolder: null,
+        transferInstructions: null,
+      }),
+    ).toThrow();
   });
 });
 

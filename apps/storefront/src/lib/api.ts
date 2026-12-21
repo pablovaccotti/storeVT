@@ -342,10 +342,19 @@ export interface CheckoutSessionInfo {
   review: CheckoutReviewInfo;
 }
 
+export interface PaymentConfigView {
+  cashEnabled: boolean;
+  transferEnabled: boolean;
+  transferAlias: string | null;
+  transferHolder: string | null;
+  transferInstructions: string | null;
+}
+
 export interface CheckoutView {
   session: CheckoutSessionInfo;
   cart: ServerCartView;
   shipping: ShippingQuote | null;
+  payment: PaymentConfigView;
 }
 
 export const startCheckout = (storeSlug: string): Promise<CheckoutView> =>
@@ -408,6 +417,7 @@ export interface OrderView {
   };
   items: OrderItemView[];
   reservation: ReservationView;
+  payment: PaymentConfigView;
 }
 
 export const createOrder = (storeSlug: string): Promise<OrderView> =>

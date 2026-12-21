@@ -94,6 +94,13 @@ function checkoutView(step: string, contact: Record<string, unknown> | null = nu
       },
       freeShipping: { enabled: false, threshold: null, applied: false },
     },
+    payment: {
+      cashEnabled: true,
+      transferEnabled: true,
+      transferAlias: null,
+      transferHolder: null,
+      transferInstructions: null,
+    },
   };
 }
 
@@ -199,6 +206,72 @@ describe('CheckoutPage', () => {
     await user.click(await screen.findByRole('button', { name: 'Confirmar compra' }));
     expect(api.createOrder).toHaveBeenCalledWith('tienda');
     expect(await screen.findByText('Pedido confirmado')).toBeInTheDocument();
+  });
+
+  it('oculta el efectivo deshabilitado y muestra los datos para transferir', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.startCheckout).mockResolvedValue({
+      ...checkoutView('PAYMENT'),
+      payment: {
+        cashEnabled: false,
+        transferEnabled: true,
+        transferAlias: 'negocio.alias',
+        transferHolder: 'Comercio Demo',
+        transferInstructions: 'Enviá el comprobante por WhatsApp.',
+      },
+    });
+    vi.mocked(api.advanceCheckout).mockResolvedValue(checkoutView('REVIEW'));
+    renderPage();
+
+    const select = await screen.findByRole('combobox', { name: 'Método de pago' });
+    expect(select).toHaveValue('transfer');
+    expect(screen.queryByRole('option', { name: 'Efectivo al retirar' })).not.toBeInTheDocument();
+    expect(screen.getAllByText('negocio.alias').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Comercio Demo').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Enviá el comprobante por WhatsApp.').length).toBeGreaterThanOrEqual(
+      1,
+    );
+    await user.click(screen.getByRole('button', { name: 'Continuar' }));
+    expect(api.advanceCheckout).toHaveBeenCalledWith('tienda', 'PAYMENT', { method: 'transfer' });
+  });
+
+  it('bloquea el pago si la tienda no tiene métodos habilitados', async () => {
+    vi.mocked(api.startCheckout).mockResolvedValue({
+      ...checkoutView('PAYMENT'),
+      payment: {
+        cashEnabled: false,
+        transferEnabled: false,
+        transferAlias: null,
+        transferHolder: null,
+        transferInstructions: null,
+      },
+    });
+    renderPage();
+    expect(
+      await screen.findByText('La tienda no tiene métodos de pago habilitados en este momento.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Método de pago' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continuar' })).toBeDisabled();
+  });
+
+  it('muestra el método y los datos de transferencia al revisar', async () => {
+    vi.mocked(api.startCheckout).mockResolvedValue({
+      ...checkoutView('REVIEW'),
+      session: { ...checkoutView('REVIEW').session, paymentMethod: 'transfer' },
+      payment: {
+        cashEnabled: true,
+        transferEnabled: true,
+        transferAlias: 'negocio.alias',
+        transferHolder: 'Comercio Demo',
+        transferInstructions: 'Enviá el comprobante.',
+      },
+    });
+    renderPage();
+    expect(await screen.findByText('Transferencia bancaria')).toBeInTheDocument();
+    expect(screen.getByText('negocio.alias')).toBeInTheDocument();
+    expect(screen.getByText('Comercio Demo')).toBeInTheDocument();
+    expect(screen.getByText('Enviá el comprobante.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Pagar ahora' })).not.toBeInTheDocument();
   });
 
   it('el doble clic confirma una sola vez', async () => {

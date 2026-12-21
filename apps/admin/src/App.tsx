@@ -12,6 +12,7 @@ import { InventoryPage } from './pages/InventoryPage.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { OrderDetailPage } from './pages/OrderDetailPage.js';
 import { OrdersPage } from './pages/OrdersPage.js';
+import { PaymentSettingsPage } from './pages/PaymentSettingsPage.js';
 import { ProductFormPage } from './pages/ProductFormPage.js';
 import { ProductsPage } from './pages/ProductsPage.js';
 import { ReportsPage } from './pages/ReportsPage.js';
@@ -42,6 +43,7 @@ export function App() {
             <Route path="categorias" element={<CategoriesPage />} />
             <Route path="inventario" element={<InventoryPage />} />
             <Route path="envios" element={<ShippingPage />} />
+            <Route path="pagos" element={<PaymentSettingsPage />} />
             <Route path="apariencia" element={<AppearancePage />} />
             <Route path="importacion" element={<ImportsPage />} />
             <Route path="auditoria" element={<AuditPage />} />

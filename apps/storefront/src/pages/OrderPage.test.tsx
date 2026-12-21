@@ -47,6 +47,13 @@ const baseOrder: OrderView = {
     expiresAt: new Date(Date.now() + 3600000).toISOString(),
     isActive: true,
   },
+  payment: {
+    cashEnabled: true,
+    transferEnabled: true,
+    transferAlias: null,
+    transferHolder: null,
+    transferInstructions: null,
+  },
 };
 
 function renderOrder(number = '12') {
@@ -75,6 +82,45 @@ describe('OrderPage', () => {
       screen.queryByText(/pagado con éxito|pago confirmado|pago aprobado/i),
     ).not.toBeInTheDocument();
     expect(api.getOrder).toHaveBeenCalledWith('tienda', 12);
+  });
+
+  it('muestra los datos para transferir mientras el pago está pendiente', async () => {
+    vi.mocked(api.getOrder).mockResolvedValue({
+      ...structuredClone(baseOrder),
+      order: { ...baseOrder.order, paymentMethod: 'transfer' },
+      payment: {
+        cashEnabled: true,
+        transferEnabled: true,
+        transferAlias: 'negocio.alias',
+        transferHolder: 'Comercio Demo',
+        transferInstructions: 'Enviá el comprobante por WhatsApp.',
+      },
+    });
+    renderOrder();
+    const section = await screen.findByRole('region', { name: 'Datos para pagar' });
+    expect(section).toHaveTextContent('negocio.alias');
+    expect(section).toHaveTextContent('Comercio Demo');
+    expect(section).toHaveTextContent('Enviá el comprobante por WhatsApp.');
+    expect(screen.getByText(/todavía no pagado/)).toBeInTheDocument();
+  });
+
+  it('indica el pago en efectivo pendiente sin inventar cobro', async () => {
+    renderOrder();
+    const section = await screen.findByRole('region', { name: 'Pago en efectivo' });
+    expect(section).toHaveTextContent('Pagás el total en efectivo al recibir el pedido');
+    expect(screen.queryByRole('region', { name: 'Datos para pagar' })).not.toBeInTheDocument();
+  });
+
+  it('no muestra instrucciones de pago de un pedido cancelado', async () => {
+    vi.mocked(api.getOrder).mockResolvedValue({
+      ...structuredClone(baseOrder),
+      order: { ...baseOrder.order, status: 'CANCELLED' as const },
+      reservation: { status: 'RELEASED' as const, expiresAt: null, isActive: false },
+    });
+    renderOrder();
+    expect(await screen.findByText('Pedido #12')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Pago en efectivo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Datos para pagar' })).not.toBeInTheDocument();
   });
 
   it('muestra reserva vencida sin acciones de pago', async () => {

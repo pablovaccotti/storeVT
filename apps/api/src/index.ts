@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getEnv } from './config/env.js';
+import { assertProductionConfigReady } from './config/production.js';
 import { getLogger } from './lib/logger.js';
 import { createApp } from './app.js';
 import { geoConfigSummary, readGeoConfig } from './modules/geo/config.js';
@@ -16,6 +17,7 @@ dotenv.config({
 });
 
 const env = getEnv();
+assertProductionConfigReady(env);
 const app = createApp();
 
 app.listen(env.PORT, () => {

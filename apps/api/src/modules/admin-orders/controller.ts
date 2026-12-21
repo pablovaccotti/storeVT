@@ -15,6 +15,7 @@ import { createAdminOrderRepository } from './repository.js';
 import {
   cancelAdminOrder,
   changeAdminOrderStatus,
+  collectAdminCash,
   confirmAdminTransfer,
   exportAdminOrders,
   exportAuditMetadata,
@@ -134,6 +135,19 @@ export const statusHandler = asyncHandler(async (req: Request, res: Response) =>
     orderId,
     actorUserId,
     input,
+  );
+  res.status(200).json({ data: result });
+});
+
+export const collectCashHandler = asyncHandler(async (req: Request, res: Response) => {
+  const tenant = requireTenantContext(req);
+  const actorUserId = requireActor(req);
+  const orderId = requireOrderId(req);
+  const result = await collectAdminCash(
+    createAdminOrderRepository(requireDb()),
+    tenant.tenantId,
+    orderId,
+    actorUserId,
   );
   res.status(200).json({ data: result });
 });

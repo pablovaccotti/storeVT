@@ -536,6 +536,48 @@ describe('acciones administrativas de pedidos', () => {
     expect(await db.stockReservation.count({ where: { orderId, status: 'CONSUMED' } })).toBe(1);
   });
 
+  it('registra el cobro en efectivo tras confirmar y no lo duplica', async () => {
+    const { variantId } = await setupProduct(shopA);
+    const cookies = await startReviewSession(shopA.storeSlug, variantId, 2);
+    const created = await createOrder(shopA.storeSlug, cookies).expect(201);
+    const orderId = created.body.data.order.id as string;
+
+    const early = await orderAction(shopA, orderId, 'payment/cash/collect').expect(422);
+    expect(early.body.error.code).toBe('PAYMENT_NOT_COLLECTABLE');
+
+    await orderAction(shopA, orderId, 'status', { status: 'CONFIRMED' }).expect(200);
+    const collected = await orderAction(shopA, orderId, 'payment/cash/collect').expect(200);
+    expect(collected.body.data.order).toMatchObject({
+      status: 'CONFIRMED',
+      paymentStatus: 'APPROVED',
+      paymentMethod: 'cash',
+    });
+    expect(collected.body.data.actions).toMatchObject({
+      canCollectCash: false,
+      statusTransitions: ['PREPARING'],
+    });
+
+    const duplicate = await orderAction(shopA, orderId, 'payment/cash/collect').expect(422);
+    expect(duplicate.body.error.code).toBe('PAYMENT_NOT_COLLECTABLE');
+
+    const db = testDb();
+    expect(
+      await db.orderEvent.count({ where: { orderId, action: 'payment.cash_collected' } }),
+    ).toBe(1);
+    expect(
+      await db.orderEvent.findFirstOrThrow({
+        where: { orderId, action: 'payment.cash_collected' },
+      }),
+    ).toMatchObject({
+      metadata: expect.objectContaining({
+        source: 'admin',
+        previousPaymentStatus: 'PENDING',
+        paymentStatus: 'APPROVED',
+      }),
+    });
+    expect(await db.stockReservation.count({ where: { orderId, status: 'CONSUMED' } })).toBe(1);
+  });
+
   it('confirma una transferencia una sola vez y confirma el pedido', async () => {
     const { variantId } = await setupProduct(shopA);
     const cookies = await startReviewSession(shopA.storeSlug, variantId, 1, 'transfer');

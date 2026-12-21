@@ -6,6 +6,13 @@ import { hashToken } from '../identity/tokens.js';
 import { createCheckoutRepository, type CheckoutRepository } from './checkout-repository.js';
 import { createOrderRepository, type OrderRepository, type OrderRow } from './order-repository.js';
 import { cartDeps, type CartDeps, type CartOwner } from './cart-service.js';
+import {
+  isPaymentMethodEnabled,
+  loadStorePaymentConfig,
+  lockStorePaymentConfigShared,
+  toStorePaymentConfigView,
+  type StorePaymentConfigView,
+} from './payment-config.js';
 import { storefrontDeps, type ResolvedStore, type StorefrontDeps } from './service.js';
 import {
   getShippingQuote,
@@ -74,6 +81,7 @@ export interface OrderView {
   };
   items: OrderItemView[];
   reservation: ReservationView;
+  payment: StorePaymentConfigView;
 }
 
 export type ReservationState = 'NONE' | 'ACTIVE' | 'EXPIRED' | 'RELEASED' | 'CONSUMED';
@@ -133,9 +141,10 @@ export async function toOrderView(
   order: OrderRow,
   now: Date = new Date(),
 ): Promise<OrderView> {
-  const [items, reservations] = await Promise.all([
+  const [items, reservations, paymentConfig] = await Promise.all([
     deps.orders.listItems(order.id),
     deps.orders.listReservations(order.id),
+    deps.storefront.findPaymentConfig(order.storeId),
   ]);
   return {
     order: {
@@ -165,6 +174,7 @@ export async function toOrderView(
       lineTotal: moneyOf(item.lineTotal),
     })),
     reservation: summarizeReservations(reservations, now),
+    payment: toStorePaymentConfigView(paymentConfig),
   };
 }
 
@@ -207,14 +217,17 @@ export function reservationTtlMs(paymentMethod: string | null): number {
   return minutes * 60 * 1000;
 }
 
-function requireReviewComplete(session: {
-  currentStep: string;
-  contactJson: unknown;
-  addressJson: unknown;
-  fulfillmentType: 'PICKUP' | 'DELIVERY' | null;
-  shippingMethod: string | null;
-  paymentMethod: string | null;
-}): void {
+function requireReviewComplete(
+  session: {
+    currentStep: string;
+    contactJson: unknown;
+    addressJson: unknown;
+    fulfillmentType: 'PICKUP' | 'DELIVERY' | null;
+    shippingMethod: string | null;
+    paymentMethod: string | null;
+  },
+  payment: StorePaymentConfigView,
+): void {
   if (session.currentStep !== 'REVIEW') {
     throw new AppError(422, 'CHECKOUT_INCOMPLETE', 'La compra aún no está lista para confirmar');
   }
@@ -233,6 +246,13 @@ function requireReviewComplete(session: {
       422,
       'PAYMENT_METHOD_UNAVAILABLE',
       'Mercado Pago no está disponible: elegí efectivo o transferencia',
+    );
+  }
+  if (!isPaymentMethodEnabled(payment, session.paymentMethod)) {
+    throw new AppError(
+      422,
+      'PAYMENT_METHOD_UNAVAILABLE',
+      'El método de pago elegido ya no está disponible en esta tienda: volvé a elegirlo',
     );
   }
 }
@@ -313,7 +333,8 @@ export async function createOrder(
           throw new AppError(410, 'CHECKOUT_EXPIRED', 'La compra expiró');
         }
         if (current.status === 'ACTIVE') {
-          requireReviewComplete(current);
+          await lockStorePaymentConfigShared(tx, store.tenantId, store.id);
+          requireReviewComplete(current, await loadStorePaymentConfig(tx, store.id));
         }
         throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
       }
@@ -321,7 +342,9 @@ export async function createOrder(
       const session = await tx.checkoutSession.findUniqueOrThrow({
         where: { id: initial.id },
       });
-      requireReviewComplete(session);
+      await lockStorePaymentConfigShared(tx, store.tenantId, store.id);
+      const payment = await loadStorePaymentConfig(tx, store.id);
+      requireReviewComplete(session, payment);
       const cartRow = await tx.cart.findUnique({ where: { id: session.cartId } });
       if (!cartRow) {
         throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');

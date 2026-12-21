@@ -22,6 +22,12 @@ import {
   type CartOwner,
   type CartView,
 } from './cart-service.js';
+import {
+  loadStorePaymentConfig,
+  lockStorePaymentConfigShared,
+  isPaymentMethodEnabled,
+  type StorePaymentConfigView,
+} from './payment-config.js';
 import { storefrontDeps, type ResolvedStore, type StorefrontDeps } from './service.js';
 import {
   getShippingQuote,
@@ -100,6 +106,7 @@ export interface CheckoutView {
   };
   cart: CartView;
   shipping: ShippingQuote | null;
+  payment: StorePaymentConfigView;
 }
 
 function centsOf(amount: { toString(): string }): number {
@@ -124,6 +131,13 @@ export function toCheckoutView(
   session: CheckoutRow,
   cart: CartView,
   shipping: ShippingQuote | null = null,
+  payment: StorePaymentConfigView = {
+    cashEnabled: true,
+    transferEnabled: true,
+    transferAlias: null,
+    transferHolder: null,
+    transferInstructions: null,
+  },
 ): CheckoutView {
   const subtotalCents = session.reviewSubtotal === null ? null : centsOf(session.reviewSubtotal);
   const shippingCents =
@@ -154,6 +168,7 @@ export function toCheckoutView(
     },
     cart,
     shipping,
+    payment,
   };
 }
 
@@ -302,7 +317,8 @@ export async function getCheckoutView(
     fulfillment: fulfillmentOf(resolved.session.fulfillmentType, resolved.session.addressJson),
     address: resolved.session.addressJson,
   });
-  return toCheckoutView(resolved.session, cart, quote);
+  const payment = await loadStorePaymentConfig(requireDb(), store.id);
+  return toCheckoutView(resolved.session, cart, quote, payment);
 }
 
 // Avanza o reenvía el paso actual con datos validados. Reglas: sin saltos
@@ -372,6 +388,21 @@ export async function advanceCheckout(
     }
 
     let reviewed: { subtotal: string; shippingTotal: string; shippingMethod: string } | undefined;
+    if (input.step === 'PAYMENT') {
+      const parsed = checkoutStepDataSchemas.PAYMENT.safeParse(input.data);
+      if (!parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Datos del paso inválidos');
+      }
+      await lockStorePaymentConfigShared(tx, store.tenantId, store.id);
+      const payment = await loadStorePaymentConfig(tx, store.id);
+      if (!isPaymentMethodEnabled(payment, parsed.data.method)) {
+        throw new AppError(
+          422,
+          'PAYMENT_METHOD_UNAVAILABLE',
+          'El método de pago elegido no está disponible en esta tienda',
+        );
+      }
+    }
     if (input.step === 'SHIPPING' || input.step === 'REVIEW') {
       const quote = await getShippingQuote(
         tx,
@@ -402,6 +433,15 @@ export async function advanceCheckout(
             422,
             'PAYMENT_METHOD_UNAVAILABLE',
             'Mercado Pago no está disponible: elegí efectivo o transferencia',
+          );
+        }
+        await lockStorePaymentConfigShared(tx, store.tenantId, store.id);
+        const payment = await loadStorePaymentConfig(tx, store.id);
+        if (!isPaymentMethodEnabled(payment, session.paymentMethod)) {
+          throw new AppError(
+            422,
+            'PAYMENT_METHOD_UNAVAILABLE',
+            'El método de pago elegido no está disponible en esta tienda: elegí otro',
           );
         }
         // Baseline del total revisado: si los precios o la tarifa de envío
@@ -445,7 +485,8 @@ export async function advanceCheckout(
     fulfillment: fulfillmentOf(updated.fulfillmentType, updated.addressJson),
     address: updated.addressJson,
   });
-  return toCheckoutView(updated, freshCart, quote);
+  const payment = await loadStorePaymentConfig(db, store.id);
+  return toCheckoutView(updated, freshCart, quote, payment);
 }
 
 function stepComplete(

@@ -115,11 +115,26 @@ model Store {
   checkouts      CheckoutSession[]
   orders         Order[]
   shippingConfig StoreShippingConfig?
+  paymentConfig  StorePaymentConfig?
   shippingZones  ShippingZone[]
 
   @@unique([tenantId, slug])
   @@index([tenantId])
   @@map("stores")
+}
+
+model StorePaymentConfig {
+  id                   String   @id @default(cuid())
+  storeId              String   @unique
+  cashEnabled          Boolean  @default(true)
+  transferEnabled      Boolean  @default(true)
+  transferAlias        String?
+  transferHolder       String?
+  transferInstructions String?
+  updatedAt            DateTime @default(now()) @updatedAt
+  store                Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@map("store_payment_configs")
 }
 
 model StoreShippingConfig {

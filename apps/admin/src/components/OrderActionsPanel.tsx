@@ -5,7 +5,7 @@ import { orderStatusLabel } from '../lib/format.js';
 import * as api from '../lib/resources.js';
 import type { OrderDetail } from '../lib/resources.js';
 
-type ActionKind = 'cancel' | 'status' | 'confirm' | 'reject';
+type ActionKind = 'cancel' | 'status' | 'confirm' | 'reject' | 'collect';
 
 interface Props {
   tenantId: string;
@@ -28,6 +28,7 @@ export function OrderActionsPanel({ tenantId, detail, onUpdated }: Props) {
     actions.canCancel ||
     actions.canConfirmTransfer ||
     actions.canRejectTransfer ||
+    actions.canCollectCash ||
     actions.statusTransitions.length > 0;
 
   if (!hasActions && !success && !error) {
@@ -106,6 +107,42 @@ export function OrderActionsPanel({ tenantId, detail, onUpdated }: Props) {
               </Button>
             ))}
           </div>
+        </div>
+      )}
+
+      {actions.canCollectCash && (
+        <div className="space-y-2 border-t pt-3">
+          <h3 className="font-semibold">Registrar cobro en efectivo</h3>
+          <p className="text-sm text-slate-600">
+            Confirmá solo si recibiste el efectivo. El pago quedará aprobado sin cambiar el estado
+            del pedido.
+          </p>
+          {armed === 'collect' ? (
+            <div className="space-y-2 rounded border border-amber-300 bg-amber-50 p-2 text-sm">
+              <p className="font-medium text-amber-900">¿Confirmás que recibiste el efectivo?</p>
+              <div className="flex gap-2">
+                <Button
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void run(
+                      'collect',
+                      () => api.collectOrderCash(tenantId, order.id),
+                      'Cobro en efectivo registrado.',
+                    )
+                  }
+                >
+                  Sí, registrar cobro
+                </Button>
+                <Button variant="secondary" onClick={() => setArmed(null)}>
+                  No
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button disabled={busy !== null} onClick={() => setArmed('collect')}>
+              Registrar cobro en efectivo
+            </Button>
+          )}
         </div>
       )}
 

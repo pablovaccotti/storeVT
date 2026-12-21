@@ -11,6 +11,7 @@ import {
   adminOrderActionsFor,
   cancelAdminOrder,
   changeAdminOrderStatus,
+  collectAdminCash,
   confirmAdminTransfer,
   contactSummary,
   exportAdminOrders,
@@ -433,6 +434,7 @@ describe('admin de pedidos: reglas de acciones', () => {
       canCancel: true,
       canConfirmTransfer: false,
       canRejectTransfer: false,
+      canCollectCash: false,
       statusTransitions: ['CONFIRMED'],
     });
     expect(
@@ -445,6 +447,7 @@ describe('admin de pedidos: reglas de acciones', () => {
       canCancel: true,
       canConfirmTransfer: true,
       canRejectTransfer: true,
+      canCollectCash: false,
       statusTransitions: [],
     });
     expect(
@@ -457,6 +460,7 @@ describe('admin de pedidos: reglas de acciones', () => {
       canCancel: false,
       canConfirmTransfer: false,
       canRejectTransfer: false,
+      canCollectCash: false,
       statusTransitions: ['CONFIRMED'],
     });
     expect(
@@ -532,6 +536,46 @@ describe('admin de pedidos: reglas de acciones', () => {
       expect(repo.updateStatus).not.toHaveBeenCalled();
       expect(repo.consumeReservations).not.toHaveBeenCalled();
     }
+  });
+
+  it('habilita el cobro en efectivo solo con pedido confirmado y pago pendiente', () => {
+    expect(
+      adminOrderActionsFor({
+        status: 'PENDING',
+        paymentStatus: 'PENDING',
+        paymentMethod: 'cash',
+      }).canCollectCash,
+    ).toBe(false);
+    for (const status of ['CONFIRMED', 'PREPARING', 'SHIPPED', 'DELIVERED'] as const) {
+      expect(
+        adminOrderActionsFor({
+          status,
+          paymentStatus: 'PENDING',
+          paymentMethod: 'cash',
+        }).canCollectCash,
+      ).toBe(true);
+    }
+    expect(
+      adminOrderActionsFor({
+        status: 'DELIVERED',
+        paymentStatus: 'APPROVED',
+        paymentMethod: 'cash',
+      }).canCollectCash,
+    ).toBe(false);
+    expect(
+      adminOrderActionsFor({
+        status: 'DELIVERED',
+        paymentStatus: 'PENDING',
+        paymentMethod: 'transfer',
+      }).canCollectCash,
+    ).toBe(false);
+    expect(
+      adminOrderActionsFor({
+        status: 'CANCELLED',
+        paymentStatus: 'PENDING',
+        paymentMethod: 'cash',
+      }).canCollectCash,
+    ).toBe(false);
   });
 
   it('solo permite avanzar un paso y nunca retroceder', () => {
@@ -684,6 +728,66 @@ describe('admin de pedidos: reglas de acciones', () => {
         paymentStatus: 'APPROVED',
       }),
     );
+  });
+
+  it('registra el cobro en efectivo de un pedido confirmado sin cambiar su estado', async () => {
+    const tx = {};
+    const repo = mutationRepo(
+      { status: 'DELIVERED', paymentStatus: 'PENDING', paymentMethod: 'cash' },
+      {
+        tx,
+        detail: detailRow({
+          status: 'DELIVERED',
+          paymentStatus: 'APPROVED',
+          paymentMethod: 'cash',
+        }),
+      },
+    );
+
+    const result = await collectAdminCash(repo, 't1', 'o1', 'u1');
+
+    expect(result.order).toMatchObject({ status: 'DELIVERED', paymentStatus: 'APPROVED' });
+    expect(repo.collectCash).toHaveBeenCalledWith(tx, 't1', 'o1');
+    expect(repo.createEvent).toHaveBeenCalledWith(
+      tx,
+      'o1',
+      'payment.cash_collected',
+      expect.objectContaining({
+        actorUserId: 'u1',
+        source: 'admin',
+        previousStatus: 'DELIVERED',
+        status: 'DELIVERED',
+        previousPaymentStatus: 'PENDING',
+        paymentStatus: 'APPROVED',
+      }),
+    );
+  });
+
+  it('no registra cobro en efectivo de un pedido pendiente, otro medio o pago resuelto', async () => {
+    await expect(
+      collectAdminCash(
+        mutationRepo({ status: 'PENDING', paymentStatus: 'PENDING', paymentMethod: 'cash' }),
+        't1',
+        'o1',
+        'u1',
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'PAYMENT_NOT_COLLECTABLE' });
+    await expect(
+      collectAdminCash(
+        mutationRepo({ status: 'DELIVERED', paymentStatus: 'PENDING', paymentMethod: 'transfer' }),
+        't1',
+        'o1',
+        'u1',
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'PAYMENT_METHOD_INVALID' });
+    await expect(
+      collectAdminCash(
+        mutationRepo({ status: 'DELIVERED', paymentStatus: 'APPROVED', paymentMethod: 'cash' }),
+        't1',
+        'o1',
+        'u1',
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'PAYMENT_NOT_COLLECTABLE' });
   });
 
   it('rechaza una transferencia con motivo sin liberar stock', async () => {
@@ -918,6 +1022,7 @@ function mutationRepo(
     listActiveReservations: vi.fn().mockResolvedValue([]),
     consumeReservations: vi.fn().mockResolvedValue(1),
     confirmTransfer: vi.fn().mockResolvedValue(1),
+    collectCash: vi.fn().mockResolvedValue(1),
     rejectTransfer: vi.fn().mockResolvedValue(1),
     createEvent: vi.fn().mockResolvedValue({}),
     ...options.methods,

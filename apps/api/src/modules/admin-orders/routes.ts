@@ -36,6 +36,11 @@ adminOrdersRouter.post(
   controller.statusHandler,
 );
 adminOrdersRouter.post(
+  '/tenants/:tenantId/orders/:orderId/payment/cash/collect',
+  ...manage,
+  controller.collectCashHandler,
+);
+adminOrdersRouter.post(
   '/tenants/:tenantId/orders/:orderId/payment/transfer/confirm',
   ...manage,
   controller.confirmTransferHandler,

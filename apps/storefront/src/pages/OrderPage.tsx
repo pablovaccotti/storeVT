@@ -120,10 +120,18 @@ export function OrderPage() {
     );
   }
 
-  const { order, items, reservation } = view;
+  const { order, items, reservation, payment } = view;
   const isPending = order.status === 'PENDING';
   const canCancel = isPending && reservation.isActive;
   const expiredHold = isPending && !reservation.isActive && reservation.status !== 'NONE';
+  const awaitingPayment =
+    order.paymentStatus === 'PENDING' &&
+    order.status !== 'CANCELLED' &&
+    order.status !== 'REFUNDED';
+  const hasTransferDetails =
+    payment.transferAlias !== null ||
+    payment.transferHolder !== null ||
+    payment.transferInstructions !== null;
 
   return (
     <div className="space-y-5">
@@ -189,6 +197,59 @@ export function OrderPage() {
           </div>
         )}
       </section>
+
+      {awaitingPayment && order.paymentMethod === 'transfer' && (
+        <section
+          aria-label="Datos para pagar"
+          className="rounded-[var(--sv-radius-xl)] bg-[var(--sv-space)] p-4 text-white sm:p-6"
+          style={{ border: 'var(--sv-border-ghost)' }}
+        >
+          <h2 className="text-lg font-bold">Cómo pagar por transferencia</h2>
+          {hasTransferDetails ? (
+            <dl className="mt-3 space-y-2 text-sm">
+              {payment.transferAlias && (
+                <div className="flex flex-wrap justify-between gap-2">
+                  <dt className="text-[var(--sv-fog)]">Alias / CBU</dt>
+                  <dd className="font-semibold">{payment.transferAlias}</dd>
+                </div>
+              )}
+              {payment.transferHolder && (
+                <div className="flex flex-wrap justify-between gap-2">
+                  <dt className="text-[var(--sv-fog)]">Titular</dt>
+                  <dd className="font-semibold">{payment.transferHolder}</dd>
+                </div>
+              )}
+              {payment.transferInstructions && (
+                <div>
+                  <dt className="text-[var(--sv-fog)]">Instrucciones</dt>
+                  <dd className="mt-1 whitespace-pre-line">{payment.transferInstructions}</dd>
+                </div>
+              )}
+            </dl>
+          ) : (
+            <p className="mt-2 text-sm text-slate-300">
+              La tienda te compartirá los datos para transferir el total del pedido.
+            </p>
+          )}
+          <p className="mt-3 text-xs text-[var(--sv-fog)]">
+            El pedido sigue pendiente hasta que la tienda confirme la acreditación del pago.
+          </p>
+        </section>
+      )}
+
+      {awaitingPayment && order.paymentMethod === 'cash' && (
+        <section
+          aria-label="Pago en efectivo"
+          className="rounded-[var(--sv-radius-xl)] bg-[var(--sv-space)] p-4 text-white sm:p-6"
+          style={{ border: 'var(--sv-border-ghost)' }}
+        >
+          <h2 className="text-lg font-bold">Pago en efectivo</h2>
+          <p className="mt-2 text-sm text-slate-300">
+            Pagás el total en efectivo al recibir el pedido o al retirarlo. La tienda registra el
+            cobro cuando lo recibe.
+          </p>
+        </section>
+      )}
 
       <section
         aria-label="Productos del pedido"

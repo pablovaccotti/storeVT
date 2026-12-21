@@ -111,6 +111,7 @@ async function startReviewSession(
   variantId: string,
   quantity = 1,
   fulfillment: 'pickup' | 'delivery' = 'pickup',
+  paymentMethod: 'cash' | 'transfer' = 'cash',
 ): Promise<Record<string, string>> {
   const cartRes = await request(app)
     .post(`/api/v1/public/stores/${storeSlug}/cart/items`)
@@ -126,7 +127,7 @@ async function startReviewSession(
     ['CONTACT', CONTACT],
     ['ADDRESS', fulfillment === 'pickup' ? { fulfillment: 'pickup' } : ADDRESS],
     ['SHIPPING', { method: fulfillment === 'pickup' ? 'pickup' : 'local_delivery' }],
-    ['PAYMENT', { method: 'cash' }],
+    ['PAYMENT', { method: paymentMethod }],
     ['REVIEW', {}],
   ];
   for (const [step, data] of steps) {
@@ -162,6 +163,9 @@ beforeEach(async () => {
   // se reutiliza; aquí cada test parte de 1 para aserciones deterministas).
   const db = getPrisma();
   if (db) {
+    await db.storePaymentConfig.deleteMany({
+      where: { store: { tenantId: { in: await testTenantIds() } } },
+    });
     await db.tenant.updateMany({
       where: { id: { in: await testTenantIds() } },
       data: { orderSequence: 0 },
@@ -271,6 +275,64 @@ describe('pedido PENDING: creación', () => {
       paymentStatus: 'PENDING',
       total: '120000.00',
     });
+  });
+
+  it('expone los datos para transferir en el pedido y en su consulta', async () => {
+    const { variantId } = await setupProduct(shopA);
+    const db = getPrisma();
+    const store = await db!.store.findFirstOrThrow({
+      where: { tenantId: shopA.tenantId, slug: shopA.storeSlug },
+    });
+    await db!.storePaymentConfig.create({
+      data: {
+        storeId: store.id,
+        cashEnabled: false,
+        transferEnabled: true,
+        transferAlias: 'negocio.alias',
+        transferHolder: 'Comercio Demo',
+        transferInstructions: 'Enviá el comprobante por WhatsApp.',
+      },
+    });
+    const cookies = await startReviewSession(shopA.storeSlug, variantId, 1, 'pickup', 'transfer');
+    const res = await createOrder(shopA.storeSlug, cookies).expect(201);
+    const expectedPayment = {
+      cashEnabled: false,
+      transferEnabled: true,
+      transferAlias: 'negocio.alias',
+      transferHolder: 'Comercio Demo',
+      transferInstructions: 'Enviá el comprobante por WhatsApp.',
+    };
+    expect(res.body.data.payment).toEqual(expectedPayment);
+    expect(res.body.data.order).toMatchObject({
+      status: 'PENDING',
+      paymentStatus: 'PENDING',
+      paymentMethod: 'transfer',
+    });
+    const seen = await request(app)
+      .get(`/api/v1/public/stores/${shopA.storeSlug}/orders/${res.body.data.order.number}`)
+      .set(bothHeader(cookies))
+      .expect(200);
+    expect(seen.body.data.payment).toEqual(expectedPayment);
+  });
+
+  it('rechaza crear el pedido si la tienda deshabilita el método elegido', async () => {
+    const { variantId } = await setupProduct(shopA);
+    const cookies = await startReviewSession(shopA.storeSlug, variantId, 1);
+    const db = getPrisma();
+    const store = await db!.store.findFirstOrThrow({
+      where: { tenantId: shopA.tenantId, slug: shopA.storeSlug },
+    });
+    await db!.storePaymentConfig.create({
+      data: { storeId: store.id, cashEnabled: false, transferEnabled: true },
+    });
+    const res = await createOrder(shopA.storeSlug, cookies).expect(422);
+    expect(res.body.error).toMatchObject({
+      code: 'PAYMENT_METHOD_UNAVAILABLE',
+      message: 'El método de pago elegido ya no está disponible en esta tienda: volvé a elegirlo',
+    });
+    await expect(db!.order.count()).resolves.toBe(0);
+    const tenant = await db!.tenant.findUniqueOrThrow({ where: { id: shopA.tenantId } });
+    expect(tenant.orderSequence).toBe(0);
   });
 
   it('numera secuencial por tenant', async () => {

@@ -71,6 +71,7 @@ const EVENT_LABELS: Record<string, string> = {
   'order.status_changed': 'Estado actualizado',
   'payment.transfer_confirmed': 'Transferencia confirmada',
   'payment.transfer_rejected': 'Transferencia rechazada',
+  'payment.cash_collected': 'Cobro en efectivo registrado',
 };
 
 export function eventLabel(action: string): string {

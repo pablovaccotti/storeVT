@@ -60,6 +60,18 @@ describe('vista de checkout', () => {
     });
   });
 
+  it('expone la configuración de pagos y no expone datos ajenos', () => {
+    const view = toCheckoutView(session(), cart);
+
+    expect(view.payment).toEqual({
+      cashEnabled: true,
+      transferEnabled: true,
+      transferAlias: null,
+      transferHolder: null,
+      transferInstructions: null,
+    });
+  });
+
   it('no fabrica un total si falta el subtotal revisado', () => {
     const view = toCheckoutView(session({ reviewSubtotal: null }), cart);
 

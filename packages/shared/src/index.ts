@@ -10,6 +10,14 @@ export interface HealthResponse {
   db: 'up' | 'down';
 }
 
+export type ReadinessStatus = 'ready' | 'not_ready';
+
+export interface ReadinessResponse {
+  status: ReadinessStatus;
+  version: string;
+  db: 'up' | 'down';
+}
+
 export interface ApiErrorBody {
   error: {
     code: string;

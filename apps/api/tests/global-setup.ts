@@ -12,8 +12,8 @@ import {
   TEST_DB_LOCK_CLASS_ID,
 } from './test-db-pool.js';
 
-const EXPECTED_PUBLIC_TABLES = 27;
-const EXPECTED_MIGRATIONS = 22;
+const EXPECTED_PUBLIC_TABLES = 28;
+const EXPECTED_MIGRATIONS = 23;
 
 function clusterIdentifier(profile: 'local-isolated' | 'ci-ephemeral', containerId: string | null) {
   const command =
@@ -221,7 +221,7 @@ export default async function globalSetup({
       Number(counts.incomplete) !== 0 ||
       Number(counts.tables) !== EXPECTED_PUBLIC_TABLES
     ) {
-      throw new Error('El esquema TEST no coincide con las 22 migraciones y 27 tablas esperadas');
+      throw new Error('El esquema TEST no coincide con las 23 migraciones y 28 tablas esperadas');
     }
     const leftovers = await client.query<{ tenants: string; users: string }>(
       `SELECT

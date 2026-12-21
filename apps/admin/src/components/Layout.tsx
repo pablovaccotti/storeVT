@@ -12,6 +12,8 @@ const LINKS: Array<{ to: string; label: string; end?: boolean; manageOnly?: bool
   { to: '/categorias', label: 'Categorías' },
   { to: '/inventario', label: 'Inventario' },
   { to: '/envios', label: 'Envíos' },
+  // Los pagos manuales definen cómo cobra la tienda: solo dueños y administradores.
+  { to: '/pagos', label: 'Pagos', manageOnly: true },
   // La apariencia cambia la tienda pública: solo dueños y administradores.
   { to: '/apariencia', label: 'Apariencia', manageOnly: true },
   { to: '/importacion', label: 'Importación' },

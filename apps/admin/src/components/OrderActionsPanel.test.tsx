@@ -9,6 +9,7 @@ vi.mock('../lib/resources.js', async (original) => ({
   ...((await original()) as object),
   cancelAdminOrder: vi.fn(),
   changeAdminOrderStatus: vi.fn(),
+  collectOrderCash: vi.fn(),
   confirmOrderTransfer: vi.fn(),
   rejectOrderTransfer: vi.fn(),
 }));
@@ -40,6 +41,7 @@ function detail(actions: Partial<OrderActions> = {}): OrderDetail {
       canCancel: false,
       canConfirmTransfer: false,
       canRejectTransfer: false,
+      canCollectCash: false,
       statusTransitions: [],
       ...actions,
     },
@@ -149,5 +151,27 @@ describe('OrderActionsPanel', () => {
     );
     expect(onUpdated).toHaveBeenCalled();
     expect(await screen.findByText('Transferencia rechazada.')).toBeInTheDocument();
+  });
+
+  it('registra el cobro en efectivo solo tras confirmaci\u00f3n expl\u00edcita', async () => {
+    const user = userEvent.setup();
+    const onUpdated = vi.fn();
+    vi.mocked(api.collectOrderCash).mockResolvedValue(detail());
+
+    render(
+      <OrderActionsPanel
+        tenantId="t1"
+        detail={detail({ canCollectCash: true })}
+        onUpdated={onUpdated}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Registrar cobro en efectivo' }));
+    expect(screen.getByText('\u00bfConfirm\u00e1s que recibiste el efectivo?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'S\u00ed, registrar cobro' }));
+
+    await waitFor(() => expect(api.collectOrderCash).toHaveBeenCalledWith('t1', 'o1'));
+    expect(onUpdated).toHaveBeenCalled();
+    expect(await screen.findByText('Cobro en efectivo registrado.')).toBeInTheDocument();
   });
 });
