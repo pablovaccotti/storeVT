@@ -21,6 +21,7 @@ export interface ResolvedStore {
   slug: string;
   currency: string;
   timezone: string;
+  themePreset: string;
   tenantId: string;
   tenantName: string;
 }
@@ -70,6 +71,7 @@ export async function resolveStore(deps: StorefrontDeps, storeSlug: string) {
     slug: store.slug,
     currency: store.currency,
     timezone: store.timezone,
+    themePreset: store.themePreset,
     tenantId: store.tenantId,
     tenantName: store.tenant.name,
   };
@@ -84,6 +86,7 @@ export async function getStorefront(deps: StorefrontDeps, storeSlug: string) {
       slug: store.slug,
       currency: store.currency,
       timezone: store.timezone,
+      themePreset: store.themePreset,
     },
   };
 }

@@ -121,6 +121,7 @@ describe('tienda pública', () => {
     expect(res.body.data.store).toMatchObject({
       slug: 'tienda-a',
       currency: 'ARS',
+      themePreset: 'storevt',
     });
     expect(res.body.data.store).not.toHaveProperty('tenantId');
   });

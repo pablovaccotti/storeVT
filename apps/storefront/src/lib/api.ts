@@ -40,11 +40,14 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export type StoreThemePreset = 'storevt' | 'emerald' | 'amber';
+
 export interface StoreInfo {
   name: string;
   slug: string;
   currency: string;
   timezone: string;
+  themePreset: StoreThemePreset;
 }
 
 export interface Category {

@@ -63,6 +63,12 @@ export const tenantCreateSchema = z.object({
 
 export type TenantCreateInput = z.infer<typeof tenantCreateSchema>;
 
+// Lista controlada de apariencias (D52). Solo cambia el acento visual de la
+// tienda publica; no acepta CSS, HTML ni URLs arbitrarias.
+export const storeThemePresetSchema = z.enum(['storevt', 'emerald', 'amber']);
+
+export type StoreThemePreset = z.infer<typeof storeThemePresetSchema>;
+
 export const storeCreateSchema = z.object({
   name: nameSchema,
   slug: slugSchema,
@@ -74,10 +80,15 @@ export const storeUpdateSchema = z
   .object({
     name: nameSchema.optional(),
     status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+    themePreset: storeThemePresetSchema.optional(),
   })
-  .refine((value) => value.name !== undefined || value.status !== undefined, {
-    message: 'Nada para actualizar',
-  });
+  .refine(
+    (value) =>
+      value.name !== undefined || value.status !== undefined || value.themePreset !== undefined,
+    {
+      message: 'Nada para actualizar',
+    },
+  );
 
 export type StoreUpdateInput = z.infer<typeof storeUpdateSchema>;
 

@@ -137,11 +137,14 @@ export const me = (): Promise<{ user: CurrentUser }> => apiGet('/auth/me');
 
 export const myTenants = (): Promise<{ tenants: TenantMembership[] }> => apiGet('/tenants/mine');
 
+export type StoreThemePreset = 'storevt' | 'emerald' | 'amber';
+
 export interface StoreSummary {
   id: string;
   name: string;
   slug: string;
-  status: 'ACTIVE' | 'SUSPENDED';
+  status: 'ACTIVE' | 'INACTIVE';
+  themePreset?: StoreThemePreset;
 }
 
 export interface ShippingSettings {
@@ -345,6 +348,12 @@ export interface AdminOrderSummary {
 // Tiendas
 export const listStores = (tenantId: string): Promise<{ stores: StoreSummary[] }> =>
   apiGet(`/tenants/${tenantId}/stores`);
+
+export const updateStore = (
+  tenantId: string,
+  storeId: string,
+  input: { name?: string; status?: 'ACTIVE' | 'INACTIVE'; themePreset?: StoreThemePreset },
+): Promise<{ store: StoreSummary }> => apiPatch(`/tenants/${tenantId}/stores/${storeId}`, input);
 
 // Envíos
 export const getShipping = (tenantId: string, storeId: string): Promise<ShippingAdmin> =>

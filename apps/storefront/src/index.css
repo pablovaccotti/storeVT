@@ -30,9 +30,36 @@
   --sv-cta-gradient: linear-gradient(90deg, #00d2ff 0%, #00ffff 100%);
   --sv-cta-shadow: 0 4px 15px rgba(0, 255, 255, 0.2);
   --sv-cta-shadow-hover: 0 6px 20px rgba(0, 255, 255, 0.4);
+  --sv-accent-border: rgba(0, 210, 255, 0.35);
+  --sv-glow-strong: rgba(0, 210, 255, 0.16);
+  --sv-glow-soft: rgba(0, 210, 255, 0.04);
   --sv-ease: 220ms ease;
   --sv-ease-card: transform 0.3s ease, box-shadow 0.3s ease;
   --sv-font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+/* Apariencias controladas (D52): solo cambia el acento, no la estructura.
+   Los tres acentos mantienen contraste alto con texto negro sobre el CTA. */
+[data-theme='emerald'] {
+  --sv-cyan: #10b981;
+  --sv-cyan-bright: #34d399;
+  --sv-cta-gradient: linear-gradient(90deg, #10b981 0%, #34d399 100%);
+  --sv-cta-shadow: 0 4px 15px rgba(16, 185, 129, 0.25);
+  --sv-cta-shadow-hover: 0 6px 20px rgba(52, 211, 153, 0.4);
+  --sv-accent-border: rgba(16, 185, 129, 0.4);
+  --sv-glow-strong: rgba(16, 185, 129, 0.18);
+  --sv-glow-soft: rgba(52, 211, 153, 0.05);
+}
+
+[data-theme='amber'] {
+  --sv-cyan: #f59e0b;
+  --sv-cyan-bright: #fbbf24;
+  --sv-cta-gradient: linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%);
+  --sv-cta-shadow: 0 4px 15px rgba(245, 158, 11, 0.25);
+  --sv-cta-shadow-hover: 0 6px 20px rgba(251, 191, 36, 0.4);
+  --sv-accent-border: rgba(245, 158, 11, 0.4);
+  --sv-glow-strong: rgba(245, 158, 11, 0.18);
+  --sv-glow-soft: rgba(251, 191, 36, 0.05);
 }
 
 html {
@@ -116,18 +143,18 @@ body {
 @media (hover: hover) {
   .sv-card-lift:hover {
     transform: translateY(-5px);
-    border-color: rgba(0, 210, 255, 0.35);
+    border-color: var(--sv-accent-border);
     box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5);
   }
 }
 
-/* CTA cian con brillo controlado (texto negro: contraste ~11:1) */
+/* CTA con brillo controlado (texto negro: contraste alto en todos los acentos) */
 .sv-cta {
-  background: linear-gradient(90deg, #00d2ff 0%, #00ffff 100%);
+  background: var(--sv-cta-gradient);
   border: none;
   font-weight: 600;
   letter-spacing: -0.01em;
-  box-shadow: 0 4px 15px rgba(0, 255, 255, 0.2);
+  box-shadow: var(--sv-cta-shadow);
   transition:
     box-shadow 0.3s ease,
     transform 0.3s ease,
@@ -135,7 +162,7 @@ body {
 }
 @media (hover: hover) {
   .sv-cta:not(:disabled):hover {
-    box-shadow: 0 6px 20px rgba(0, 255, 255, 0.4);
+    box-shadow: var(--sv-cta-shadow-hover);
     transform: scale(1.02);
   }
 }
@@ -177,12 +204,12 @@ select option {
   }
 }
 
-/* Halo cian sutil para el hero (solo decorativo) */
+/* Halo sutil para el hero (solo decorativo) */
 .sv-glow {
   background: radial-gradient(
     closest-side,
-    rgba(0, 210, 255, 0.16),
-    rgba(0, 210, 255, 0.04) 55%,
+    var(--sv-glow-strong),
+    var(--sv-glow-soft) 55%,
     transparent 75%
   );
 }

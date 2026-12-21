@@ -41,6 +41,7 @@ export function createStorefrontRepository(db: PrismaClient) {
           status: true,
           currency: true,
           timezone: true,
+          themePreset: true,
           tenantId: true,
           tenant: { select: { id: true, name: true, status: true } },
         },

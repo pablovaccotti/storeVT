@@ -95,6 +95,7 @@ export async function updateStore(
   const store = await tenants.updateStore(storeId, {
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.status !== undefined ? { status: input.status } : {}),
+    ...(input.themePreset !== undefined ? { themePreset: input.themePreset } : {}),
   });
   await safeAudit(identity, {
     action: 'store.updated',
@@ -103,6 +104,7 @@ export async function updateStore(
     entity: 'Store',
     entityId: store.id,
     ipAddress: ctx.ip,
+    ...(input.themePreset !== undefined ? { metadata: { themePreset: input.themePreset } } : {}),
   });
   return store;
 }

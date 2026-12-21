@@ -120,6 +120,15 @@ describe('storeUpdateSchema', () => {
   it('rechaza estados desconocidos', () => {
     expect(() => storeUpdateSchema.parse({ status: 'ARCHIVED' })).toThrow();
   });
+
+  it('acepta solo la lista controlada de apariencias', () => {
+    expect(storeUpdateSchema.parse({ themePreset: 'storevt' })).toEqual({
+      themePreset: 'storevt',
+    });
+    expect(storeUpdateSchema.parse({ themePreset: 'emerald' }).themePreset).toBe('emerald');
+    expect(storeUpdateSchema.parse({ themePreset: 'amber' }).themePreset).toBe('amber');
+    expect(() => storeUpdateSchema.parse({ themePreset: 'css-libre' })).toThrow();
+  });
 });
 
 describe('membershipCreateSchema', () => {

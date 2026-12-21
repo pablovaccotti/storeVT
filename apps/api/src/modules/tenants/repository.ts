@@ -220,7 +220,10 @@ export function createTenantsRepository(db: PrismaClient) {
     findStore(tenantId: string, storeId: string) {
       return db.store.findFirst({ where: { id: storeId, tenantId } });
     },
-    updateStore(storeId: string, data: { name?: string; status?: StoreStatus }) {
+    updateStore(
+      storeId: string,
+      data: { name?: string; status?: StoreStatus; themePreset?: string },
+    ) {
       return db.store.update({ where: { id: storeId }, data });
     },
     // Gestión del equipo (B8.1). Todas las consultas exigen tenantId; el panel

@@ -106,6 +106,8 @@ model Store {
   status         StoreStatus          @default(ACTIVE)
   currency       String               @default("ARS")
   timezone       String               @default("America/Argentina/Buenos_Aires")
+  // Apariencia controlada (D52); CHECK en la migracion para la lista cerrada.
+  themePreset    String               @default("storevt")
   createdAt      DateTime             @default(now())
   updatedAt      DateTime             @updatedAt
   tenant         Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)

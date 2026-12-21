@@ -12,6 +12,8 @@ const LINKS: Array<{ to: string; label: string; end?: boolean; manageOnly?: bool
   { to: '/categorias', label: 'Categorías' },
   { to: '/inventario', label: 'Inventario' },
   { to: '/envios', label: 'Envíos' },
+  // La apariencia cambia la tienda pública: solo dueños y administradores.
+  { to: '/apariencia', label: 'Apariencia', manageOnly: true },
   { to: '/importacion', label: 'Importación' },
   // La auditoría expone IPs y actores: solo dueños y administradores.
   { to: '/auditoria', label: 'Auditoría', manageOnly: true },

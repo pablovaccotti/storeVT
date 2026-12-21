@@ -68,9 +68,19 @@ describe('stores', () => {
     const updated = await request(app)
       .patch(`/api/v1/tenants/${tenant.id}/stores/${created.body.data.store.id}`)
       .set(authedHeaders(cookies, true))
-      .send({ name: 'Tienda CBA', status: 'INACTIVE' })
+      .send({ name: 'Tienda CBA', status: 'INACTIVE', themePreset: 'emerald' })
       .expect(200);
-    expect(updated.body.data.store).toMatchObject({ name: 'Tienda CBA', status: 'INACTIVE' });
+    expect(updated.body.data.store).toMatchObject({
+      name: 'Tienda CBA',
+      status: 'INACTIVE',
+      themePreset: 'emerald',
+    });
+    const invalidTheme = await request(app)
+      .patch(`/api/v1/tenants/${tenant.id}/stores/${created.body.data.store.id}`)
+      .set(authedHeaders(cookies, true))
+      .send({ themePreset: 'css-libre' })
+      .expect(400);
+    expect(invalidTheme.body.error.code).toBe('VALIDATION_ERROR');
   });
 
   it('permite el mismo slug en comercios distintos pero no duplicado', async () => {

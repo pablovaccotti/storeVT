@@ -3,6 +3,7 @@ import { AuthProvider } from './auth/AuthContext.js';
 import { RequireAuth } from './auth/RequireAuth.js';
 import { Layout } from './components/Layout.js';
 import { AbandonedPage } from './pages/AbandonedPage.js';
+import { AppearancePage } from './pages/AppearancePage.js';
 import { CategoriesPage } from './pages/CategoriesPage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { AuditPage } from './pages/AuditPage.js';
@@ -41,6 +42,7 @@ export function App() {
             <Route path="categorias" element={<CategoriesPage />} />
             <Route path="inventario" element={<InventoryPage />} />
             <Route path="envios" element={<ShippingPage />} />
+            <Route path="apariencia" element={<AppearancePage />} />
             <Route path="importacion" element={<ImportsPage />} />
             <Route path="auditoria" element={<AuditPage />} />
             <Route path="equipo" element={<TeamPage />} />

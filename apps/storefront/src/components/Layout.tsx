@@ -3,7 +3,11 @@ import { Link, NavLink, Outlet } from 'react-router-dom';
 import { useCart } from '../cart/CartContext.js';
 import { STORE_SLUG } from '../lib/config.js';
 import { getStore } from '../lib/api.js';
-import type { StoreInfo } from '../lib/api.js';
+import type { StoreInfo, StoreThemePreset } from '../lib/api.js';
+
+function resolveThemePreset(value: string | undefined): StoreThemePreset {
+  return value === 'emerald' || value === 'amber' ? value : 'storevt';
+}
 
 function navClass({ isActive }: { isActive: boolean }): string {
   return `rounded-[var(--sv-radius-md)] px-3 py-1.5 text-sm font-medium transition-colors duration-200 ${
@@ -34,8 +38,10 @@ export function Layout() {
     };
   }, []);
 
+  const themePreset = resolveThemePreset(store?.themePreset);
+
   return (
-    <div className="min-h-screen bg-[var(--sv-black)] text-white">
+    <div data-theme={themePreset} className="min-h-screen bg-[var(--sv-black)] text-white">
       <header className="bg-[var(--sv-black)]" style={{ borderBottom: 'var(--sv-border-ghost)' }}>
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-4 py-3">
           <Link
@@ -108,7 +114,7 @@ export function Layout() {
             {store?.name ?? 'Tienda'} · Pequeños electrodomésticos y productos eléctricos ·
             Argentina
           </p>
-          <p>Precios en {store?.currency ?? 'ARS'}. El checkout estará disponible próximamente.</p>
+          <p>Precios en {store?.currency ?? 'ARS'}. Checkout online con envío o retiro en local.</p>
         </div>
       </footer>
     </div>
