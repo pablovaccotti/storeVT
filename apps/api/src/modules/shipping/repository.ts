@@ -109,7 +109,7 @@ export function createShippingRepository(db: PrismaClient) {
           select: { id: true },
         });
         if (data.methods.length > 0) {
-          await tx.shippingZoneMethod.createMany({
+          await tx.shippingZoneMethod.createManyAndReturn({
             data: data.methods.map((method) => ({ zoneId: zone.id, ...method })),
           });
         }
@@ -141,7 +141,7 @@ export function createShippingRepository(db: PrismaClient) {
         });
         await tx.shippingZoneMethod.deleteMany({ where: { zoneId } });
         if (data.methods.length > 0) {
-          await tx.shippingZoneMethod.createMany({
+          await tx.shippingZoneMethod.createManyAndReturn({
             data: data.methods.map((method) => ({ zoneId, ...method })),
           });
         }

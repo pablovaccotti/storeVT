@@ -11,6 +11,7 @@ import {
   parseCookies,
   requireTestDb,
   uniqueEmail,
+  uniqueTestSlug,
 } from './helpers.js';
 
 const app = createApp();
@@ -39,7 +40,7 @@ async function setupStore(
   const tenantRes = await request(app)
     .post('/api/v1/tenants')
     .set(authedHeaders(cookies, true))
-    .send({ name: `Comercio ${tenantSlug}`, slug: tenantSlug })
+    .send({ name: `Comercio ${tenantSlug}`, slug: uniqueTestSlug(tenantSlug) })
     .expect(201);
   const tenantId = tenantRes.body.data.tenant.id as string;
   await request(app)
@@ -56,7 +57,7 @@ async function setupProduct(
   fixture: Fixture,
   variantOverrides: Record<string, unknown> = {},
   productOverrides: Record<string, unknown> = {},
-): Promise<{ variantId: string; price: string; stock: number }> {
+): Promise<{ productId: string; variantId: string; price: string; stock: number }> {
   variantCounter += 1;
   const tag = `${Date.now()}-${variantCounter}`;
   const res = await request(app)
@@ -79,8 +80,9 @@ async function setupProduct(
       ...productOverrides,
     })
     .expect(201);
-  const variant = res.body.data.product.variants[0] as { id: string };
-  return { variantId: variant.id, price: '250000.00', stock: 5 };
+  const product = res.body.data.product as { id: string; variants: Array<{ id: string }> };
+  const variant = product.variants[0]!;
+  return { productId: product.id, variantId: variant.id, price: '250000.00', stock: 5 };
 }
 
 function guestHeader(cookies: Record<string, string>): Record<string, string> {
@@ -533,9 +535,9 @@ describe('ciclo de vida con historial (auditoría)', () => {
   it('el tope de 50 líneas se cumple bajo concurrencia', async () => {
     const base = await setupProduct(storeA);
     const db = getPrisma();
-    const product = await db!.product.findFirstOrThrow({});
+    const product = { id: base.productId };
     const tag = `${Date.now()}`;
-    await db!.productVariant.createMany({
+    await db!.productVariant.createManyAndReturn({
       data: Array.from({ length: 54 }, (_, i) => ({
         tenantId: storeA.tenantId,
         productId: product.id,

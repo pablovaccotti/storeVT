@@ -135,7 +135,7 @@ describe('memberships', () => {
       throw new Error('Sin conexión a la base de datos de pruebas');
     }
     const email = uniqueEmail('miembro-ambiguo');
-    await db.user.createMany({
+    await db.user.createManyAndReturn({
       data: [
         { email: `  ${email.toUpperCase()}  `, passwordHash: 'hash-1' },
         { email: email.toUpperCase(), passwordHash: 'hash-2' },

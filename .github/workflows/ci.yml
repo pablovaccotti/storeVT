@@ -24,6 +24,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ecommerce_saas_test?schema=public
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ecommerce_saas_test?schema=public
+      TEST_DB_PROFILE: ci-ephemeral
+      TEST_DB_CI_SERVICE_CONTAINER_ID: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,6 +34,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx prisma generate
+      - run: node apps/api/scripts/test-db-ci-preflight.cjs
       - run: npx prisma migrate deploy
       - run: npm run typecheck
       - run: npm run format:check

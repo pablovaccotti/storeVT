@@ -8,6 +8,7 @@ import {
   parseCookies,
   requireTestDb,
   uniqueEmail,
+  uniqueTestSlug,
 } from './helpers.js';
 
 // Suite de aislamiento multi-tenant (Fase 2c, D08): el tenant B no puede leer
@@ -33,7 +34,7 @@ async function setupTenant(ownerEmail: string, slug: string): Promise<TenantRef>
   const res = await request(app)
     .post('/api/v1/tenants')
     .set(authedHeaders(cookies, true))
-    .send({ name: `Comercio ${slug}`, slug })
+    .send({ name: `Comercio ${slug}`, slug: uniqueTestSlug(slug) })
     .expect(201);
   await request(app)
     .post(`/api/v1/tenants/${res.body.data.tenant.id}/stores`)

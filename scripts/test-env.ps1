@@ -30,8 +30,12 @@ if ($TestDbPort -ne 5433) {
   throw "El entorno TEST aislado usa el puerto 5433; recibido: $TestDbPort."
 }
 
-if ($TestDbHost -ne '127.0.0.1' -and $TestDbHost -ne 'localhost') {
-  throw "El entorno TEST aislado solo admite host local (127.0.0.1/localhost); recibido: '$TestDbHost'."
+if ($TestDbHost -ne '127.0.0.1') {
+  throw "El entorno TEST aislado solo admite host 127.0.0.1; recibido: '$TestDbHost'."
+}
+
+if ($TestDbUser -ne 'tienda_test') {
+  throw "El entorno TEST aislado solo admite el usuario dedicado 'tienda_test'; recibido: '$TestDbUser'."
 }
 
 $encodedPassword = [uri]::EscapeDataString($env:TEST_DB_PASSWORD)
@@ -44,6 +48,7 @@ $env:TEST_DATABASE_URL = $testUrl
 $env:TEST_DB_USER = $TestDbUser
 $env:TEST_DB_HOST = $TestDbHost
 $env:TEST_DB_PORT = "$TestDbPort"
+$env:TEST_DB_PROFILE = 'local-isolated'
 
 Write-Host "Entorno TEST preparado: base=$TestDbName host=$TestDbHost port=$TestDbPort usuario=$TestDbUser"
 Write-Host 'DATABASE_URL y TEST_DATABASE_URL apuntan a la base aislada (valor no mostrado).'

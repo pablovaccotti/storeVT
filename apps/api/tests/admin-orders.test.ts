@@ -10,6 +10,8 @@ import {
   parseCookies,
   requireTestDb,
   uniqueEmail,
+  uniqueTestSlug,
+  testTenantIds,
 } from './helpers.js';
 
 const app = createApp();
@@ -35,7 +37,7 @@ async function setupStore(
   const tenantRes = await request(app)
     .post('/api/v1/tenants')
     .set(authedHeaders(cookies, true))
-    .send({ name: `Comercio ${tenantSlug}`, slug: tenantSlug })
+    .send({ name: `Comercio ${tenantSlug}`, slug: uniqueTestSlug(tenantSlug) })
     .expect(201);
   const tenantId = tenantRes.body.data.tenant.id as string;
   await request(app)
@@ -181,7 +183,10 @@ beforeEach(async () => {
   await cleanCatalogTables();
   const db = getPrisma();
   if (db) {
-    await db.tenant.updateMany({ data: { orderSequence: 0 } });
+    await db.tenant.updateMany({
+      where: { id: { in: await testTenantIds() } },
+      data: { orderSequence: 0 },
+    });
   }
 });
 

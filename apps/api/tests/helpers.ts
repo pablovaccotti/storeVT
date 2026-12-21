@@ -1,7 +1,47 @@
 import type { Response } from 'superagent';
-import { getPrisma } from '../src/lib/prisma.js';
-import { checkDatabase } from '../src/lib/prisma.js';
-import { assertTestDatabaseActive } from './test-db.js';
+import { randomUUID } from 'node:crypto';
+import { checkDatabase, getPrisma } from '../src/lib/prisma.js';
+import { assertTestDatabaseActive, TEST_DB_RUN_ID_ENV } from './test-db.js';
+import {
+  cleanAndRestartFixtureScope,
+  cleanCatalogFixtureScope,
+  currentFixtureIds,
+} from './test-fixtures.js';
+
+const TEST_RUN_ID = process.env[TEST_DB_RUN_ID_ENV];
+
+function activeTestRunId(): string {
+  if (!TEST_RUN_ID) {
+    throw new Error('Falta el identificador de ejecución PostgreSQL de Vitest');
+  }
+  return TEST_RUN_ID;
+}
+
+export function uniqueTestSlug(value: string): string {
+  const runId = activeTestRunId();
+  const random = randomUUID().slice(0, 8);
+  // El slug válido tiene como máximo 63 caracteres y no puede terminar en
+  // guion. El prefijo conserva el runId completo para poder auditar residuos:
+  // 8 ("storevt-") + 36 (runId) + 1 + 8 (random) + 1 = 54; quedan 9 para el
+  // sufijo, que se recorta y se limpia de guiones finales.
+  const maxSuffix = 63 - `storevt-${runId}-${random}-`.length;
+  const suffix = value
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, Math.max(0, maxSuffix))
+    .replace(/-+$/g, '');
+  return suffix ? `storevt-${runId}-${random}-${suffix}` : `storevt-${runId}-${random}`;
+}
+
+export function testRunId(): string {
+  return activeTestRunId();
+}
+
+export async function testTenantIds(): Promise<string[]> {
+  assertTestDatabaseActive();
+  return currentFixtureIds('Tenant');
+}
 
 // La suite de la API exige Postgres real desde Fase 2 (D17).
 export async function requireTestDb(): Promise<void> {
@@ -17,61 +57,63 @@ export async function requireTestDb(): Promise<void> {
 
 export async function cleanIdentityTables(): Promise<void> {
   assertTestDatabaseActive();
-  const db = getPrisma();
-  if (!db) {
-    throw new Error('Sin conexión a la base de datos');
-  }
-  await db.orderEvent.deleteMany();
-  await db.stockReservation.deleteMany();
-  await db.orderItem.deleteMany();
-  await db.order.deleteMany();
-  await db.cartItem.deleteMany();
-  await db.cart.deleteMany();
-  await db.productImport.deleteMany();
-  await db.inventoryMovement.deleteMany();
-  await db.productImage.deleteMany();
-  await db.productCategory.deleteMany();
-  await db.productVariant.deleteMany();
-  await db.product.deleteMany();
-  await db.category.deleteMany();
-  await db.shippingZone.deleteMany();
-  await db.storeShippingConfig.deleteMany();
-  await db.store.deleteMany();
-  await db.session.deleteMany();
-  await db.auditLog.deleteMany();
-  await db.membership.deleteMany();
-  await db.user.deleteMany();
-  await db.tenant.deleteMany();
+  await cleanAndRestartFixtureScope();
 }
 
-// Limpieza de dominio entre tests sin re-registrar usuarios (evita chocar
-// con el rate-limit de auth): tenants, sesiones y membresías se conservan.
 export async function cleanCatalogTables(): Promise<void> {
   assertTestDatabaseActive();
-  const db = getPrisma();
-  if (!db) {
-    throw new Error('Sin conexión a la base de datos');
-  }
-  await db.orderEvent.deleteMany();
-  await db.stockReservation.deleteMany();
-  await db.orderItem.deleteMany();
-  await db.order.deleteMany();
-  await db.cartItem.deleteMany();
-  await db.cart.deleteMany();
-  await db.productImport.deleteMany();
-  await db.inventoryMovement.deleteMany();
-  await db.productImage.deleteMany();
-  await db.productCategory.deleteMany();
-  await db.productVariant.deleteMany();
-  await db.product.deleteMany();
-  await db.category.deleteMany();
-  await db.shippingZone.deleteMany();
-  await db.storeShippingConfig.deleteMany();
+  await cleanCatalogFixtureScope();
 }
 
 export function uniqueEmail(prefix: string): string {
-  const rand = Math.floor(Math.random() * 1_000_000);
-  return `${prefix}-${Date.now()}-${rand}@test.local`;
+  return `${prefix}-${activeTestRunId()}-${randomUUID()}@storevt.test`;
+}
+
+// B8.1-R3: todo tenant persistido debe tener exactamente un OWNER. Los fixtures
+// que solo necesitan un comercio válido usan esta creación atómica (tenant +
+// usuario + membresía OWNER) para respetar el trigger de constraint diferido.
+export async function createOwnedTenantFixture(data: { name: string; slug: string }) {
+  assertTestDatabaseActive();
+  const db = getPrisma();
+  if (!db) {
+    throw new Error('Sin conexión a la base de pruebas');
+  }
+  return db.$transaction(async (tx) => {
+    const owner = await tx.user.create({
+      data: { email: uniqueEmail('fixture-owner'), passwordHash: 'hash-fixture-owner' },
+    });
+    const tenant = await tx.tenant.create({ data });
+    const membership = await tx.membership.create({
+      data: { userId: owner.id, tenantId: tenant.id, role: 'OWNER' },
+    });
+    return { tenant, owner, membership };
+  });
+}
+
+// Solo para probar los caminos de recuperación de un tenant legado sin OWNER.
+// Requiere el rol de migraciones del TEST aislado (superusuario en el contenedor
+// descartable) y restaura el rol normal al terminar la transacción.
+export async function createLegacyTenantWithoutOwnerFixture(data: {
+  name: string;
+  slug: string;
+  membership?: { userId: string; role: 'ADMIN' | 'STAFF' };
+}) {
+  assertTestDatabaseActive();
+  const db = getPrisma();
+  if (!db) {
+    throw new Error('Sin conexión a la base de pruebas');
+  }
+  const { membership: membershipData, ...tenantData } = data;
+  return db.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe("SET LOCAL session_replication_role = 'replica'");
+    const tenant = await tx.tenant.create({ data: tenantData });
+    const membership = membershipData
+      ? await tx.membership.create({
+          data: { ...membershipData, tenantId: tenant.id },
+        })
+      : null;
+    return { tenant, membership };
+  });
 }
 
 // Error P2002 simulable para tests sin PostgreSQL: replica la forma pública

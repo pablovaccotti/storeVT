@@ -4,6 +4,8 @@ import {
   MembershipRoleNotAllowedError,
   OwnershipTransferConflict,
   OWNER_MEMBERSHIP_INDEX,
+  MEMBERSHIP_REQUIRE_OWNER_TRIGGER,
+  TENANT_REQUIRE_OWNER_TRIGGER,
   type AssignableMembershipRole,
 } from '../src/lib/membership-invariants.js';
 import { getPrisma } from '../src/lib/prisma.js';
@@ -14,7 +16,13 @@ import {
 import { recoverTenantOwnerAccess } from '../src/modules/tenants/owner-recovery.js';
 import { createTenantsRepository } from '../src/modules/tenants/repository.js';
 import { seedTenantWithOwner } from '../src/modules/tenants/seed-tenant.js';
-import { cleanIdentityTables, requireTestDb, uniqueEmail } from './helpers.js';
+import {
+  cleanIdentityTables,
+  createLegacyTenantWithoutOwnerFixture,
+  requireTestDb,
+  uniqueEmail,
+  uniqueTestSlug,
+} from './helpers.js';
 
 // Tests de INTEGRACIÓN: requieren PostgreSQL real y la migración
 // `20261202120000_membership_single_owner` aplicada. Verifican la garantía de
@@ -42,7 +50,9 @@ async function createUser(label: string) {
 
 async function createTenantOwnedBy(ownerUserId: string, slug: string) {
   return db().$transaction(async (tx) => {
-    const tenant = await tx.tenant.create({ data: { name: slug, slug } });
+    const tenant = await tx.tenant.create({
+      data: { name: slug, slug: uniqueTestSlug(slug) },
+    });
     await tx.membership.create({
       data: { userId: ownerUserId, tenantId: tenant.id, role: 'OWNER' },
     });
@@ -62,6 +72,16 @@ async function ownerIndexExists(): Promise<boolean> {
       AND indexname = ${OWNER_MEMBERSHIP_INDEX}
   `;
   return rows.length === 1;
+}
+
+async function ownerRequirementTriggersExist(): Promise<boolean> {
+  const rows = await db().$queryRaw<Array<{ triggerName: string }>>`
+    SELECT tgname AS "triggerName"
+    FROM pg_trigger
+    WHERE NOT tgisinternal
+      AND tgname IN (${TENANT_REQUIRE_OWNER_TRIGGER}, ${MEMBERSHIP_REQUIRE_OWNER_TRIGGER})
+  `;
+  return rows.length === 2;
 }
 
 async function waitForTenantLockWait(blockerPid: number): Promise<boolean> {
@@ -90,6 +110,13 @@ beforeAll(async () => {
     throw new Error(
       `Falta el índice ${OWNER_MEMBERSHIP_INDEX} en la base de pruebas. ` +
         'Aplicá la migración 20261202120000_membership_single_owner ' +
+        '(`npx prisma migrate deploy` sobre la base aislada) antes de correr este archivo.',
+    );
+  }
+  if (!(await ownerRequirementTriggersExist())) {
+    throw new Error(
+      `Faltan los triggers ${TENANT_REQUIRE_OWNER_TRIGGER}/${MEMBERSHIP_REQUIRE_OWNER_TRIGGER} ` +
+        'en la base de pruebas. Aplicá la migración 20261219120000_membership_requires_owner ' +
         '(`npx prisma migrate deploy` sobre la base aislada) antes de correr este archivo.',
     );
   }
@@ -124,7 +151,7 @@ describe('índice único parcial de OWNER (PostgreSQL real)', () => {
       createUser('staff-b'),
     ]);
 
-    await db().membership.createMany({
+    await db().membership.createManyAndReturn({
       data: [
         { userId: members[0]!.id, tenantId: tenant.id, role: 'ADMIN' },
         { userId: members[1]!.id, tenantId: tenant.id, role: 'ADMIN' },
@@ -164,19 +191,21 @@ describe('índice único parcial de OWNER (PostgreSQL real)', () => {
 describe('ensureOwnerMembership (seed y recuperación)', () => {
   it('seed de tenant nuevo crea tenant, usuario y OWNER dentro de una sola operación', async () => {
     const repo = tenantsRepo();
+    const tenantSlug = uniqueTestSlug('negocio-nuevo-seed');
+    const ownerEmail = uniqueEmail('nuevo-dueno');
 
     const result = await seedTenantWithOwner(repo, {
-      tenant: { name: 'Negocio nuevo', slug: 'negocio-nuevo-seed' },
+      tenant: { name: 'Negocio nuevo', slug: tenantSlug },
       owner: {
-        email: 'nuevo-dueno@seed.local',
+        email: ownerEmail,
         name: 'Dueño',
         passwordHash: 'hash-seed',
       },
       store: { slug: 'tienda-seed', name: 'Tienda' },
     });
 
-    expect(result.tenant.slug).toBe('negocio-nuevo-seed');
-    expect(result.user.email).toBe('nuevo-dueno@seed.local');
+    expect(result.tenant.slug).toBe(tenantSlug);
+    expect(result.user.email).toBe(ownerEmail);
     expect(result.membership.role).toBe('OWNER');
     expect(await ownerCount(result.tenant.id)).toBe(1);
     expect(
@@ -187,15 +216,16 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
   it('seed con otro OWNER no crea un usuario configurado nuevo ni modifica el tenant', async () => {
     const owner = await createUser('dueno');
     const tenant = await createTenantOwnedBy(owner.id, 'seed-sin-escrituras');
+    const unusedEmail = uniqueEmail('usuario-nuevo');
     const repo = tenantsRepo();
     const usersBefore = await db().user.count();
     const nameBefore = (await db().tenant.findUniqueOrThrow({ where: { id: tenant.id } })).name;
 
     await expect(
       seedTenantWithOwner(repo, {
-        tenant: { name: 'Nombre no debe aplicarse', slug: 'seed-sin-escrituras' },
+        tenant: { name: 'Nombre no debe aplicarse', slug: tenant.slug },
         owner: {
-          email: 'usuario-nuevo@seed.local',
+          email: unusedEmail,
           name: 'Usuario nuevo',
           passwordHash: 'hash-seed',
         },
@@ -217,7 +247,7 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
     const repo = tenantsRepo();
 
     const seedInput = {
-      tenant: { name: 'Nombre esperado', slug: 'seed-idempotente' },
+      tenant: { name: 'Nombre esperado', slug: tenant.slug },
       owner: {
         email: owner.email,
         name: 'Dueño',
@@ -249,8 +279,9 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
   });
 
   it('ensureTenantOwner crea tenant, usuario y OWNER cuando el tenant no existe', async () => {
+    const tenantSlug = uniqueTestSlug('ensure-tenant-owner-nuevo');
     const result = await tenantsRepo().ensureTenantOwner(
-      { name: 'Tenant directo', slug: 'ensure-tenant-owner-nuevo' },
+      { name: 'Tenant directo', slug: tenantSlug },
       {
         email: uniqueEmail('ensure-tenant-owner-nuevo'),
         name: 'Dueño',
@@ -258,7 +289,7 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
       },
     );
 
-    expect(result.tenant.slug).toBe('ensure-tenant-owner-nuevo');
+    expect(result.tenant.slug).toBe(tenantSlug);
     expect(result.userCreated).toBe(true);
     expect(result.membership.role).toBe('OWNER');
     expect(await ownerCount(result.tenant.id)).toBe(1);
@@ -269,11 +300,13 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
     const historicalUser = await db().user.create({
       data: { email: `  ${email.toUpperCase()}  `, passwordHash: 'hash-historico' },
     });
-    const tenant = await db().tenant.create({
-      data: { name: 'Sin propietario', slug: 'email-historico-admin' },
+    const { tenant } = await createLegacyTenantWithoutOwnerFixture({
+      name: 'Sin propietario',
+      slug: uniqueTestSlug('email-historico-admin'),
+      membership: { userId: historicalUser.id, role: 'ADMIN' },
     });
-    const membership = await db().membership.create({
-      data: { userId: historicalUser.id, tenantId: tenant.id, role: 'ADMIN' },
+    const membership = await db().membership.findFirstOrThrow({
+      where: { tenantId: tenant.id, userId: historicalUser.id },
     });
 
     const ensured = await tenantsRepo().ensureTenantOwner(
@@ -298,8 +331,9 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
     await db().user.create({
       data: { email: email.toUpperCase(), passwordHash: 'hash-2' },
     });
-    const tenant = await db().tenant.create({
-      data: { name: 'Nombre previo', slug: 'email-ambiguo' },
+    const { tenant } = await createLegacyTenantWithoutOwnerFixture({
+      name: 'Nombre previo',
+      slug: uniqueTestSlug('email-ambiguo'),
     });
     const usersBefore = await db().user.count();
 
@@ -322,9 +356,12 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
 
   it('revierte un seed si falla la tienda y el reintento no duplica recursos', async () => {
     const repo = tenantsRepo();
-    const tenantData = { name: 'Seed reintentable', slug: 'seed-tienda-reintento' };
+    const tenantData = {
+      name: 'Seed reintentable',
+      slug: uniqueTestSlug('seed-tienda-reintento'),
+    };
     const userData = {
-      email: 'seed-reintento@seed.local',
+      email: uniqueEmail('seed-reintento'),
       name: 'Dueño',
       passwordHash: 'hash-seed',
     };
@@ -392,9 +429,13 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
 
   it('promueve a OWNER solo cuando el tenant no tiene dueño', async () => {
     const member = await createUser('admin');
-    const tenant = await db().tenant.create({ data: { name: 'Sin dueño', slug: 'sin-dueno' } });
-    const membership = await db().membership.create({
-      data: { userId: member.id, tenantId: tenant.id, role: 'ADMIN' },
+    const { tenant } = await createLegacyTenantWithoutOwnerFixture({
+      name: 'Sin dueño',
+      slug: uniqueTestSlug('sin-dueno'),
+      membership: { userId: member.id, role: 'ADMIN' },
+    });
+    const membership = await db().membership.findFirstOrThrow({
+      where: { tenantId: tenant.id, userId: member.id },
     });
 
     const promoted = await tenantsRepo().ensureOwnerMembership(tenant.id, member.id);
@@ -415,7 +456,10 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
   it('serializa dos recuperaciones concurrentes y deja un solo OWNER', async () => {
     const first = await createUser('candidato-a');
     const second = await createUser('candidato-b');
-    const tenant = await db().tenant.create({ data: { name: 'Carrera', slug: 'carrera-seed' } });
+    const { tenant } = await createLegacyTenantWithoutOwnerFixture({
+      name: 'Carrera',
+      slug: uniqueTestSlug('carrera-seed'),
+    });
     const repo = tenantsRepo();
 
     const outcomes = await Promise.allSettled([
@@ -431,8 +475,9 @@ describe('ensureOwnerMembership (seed y recuperación)', () => {
   });
 
   it('serializa dos ensureTenantOwner concurrentes para el mismo tenant', async () => {
-    const tenant = await db().tenant.create({
-      data: { name: 'Carrera ensure', slug: 'carrera-ensure-tenant-owner' },
+    const { tenant } = await createLegacyTenantWithoutOwnerFixture({
+      name: 'Carrera ensure',
+      slug: uniqueTestSlug('carrera-ensure-tenant-owner'),
     });
     const firstEmail = uniqueEmail('ensure-candidato-a');
     const secondEmail = uniqueEmail('ensure-candidato-b');
@@ -787,6 +832,145 @@ describe('transferencia R1 bajo el índice parcial', () => {
 
     expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
     expect(await ownerCount(tenant.id)).toBe(1);
+  });
+});
+
+describe('al menos un OWNER por tenant (B8.1-R3, PostgreSQL real)', () => {
+  it('rechaza al commit un tenant creado sin OWNER', async () => {
+    const slug = uniqueTestSlug('tenant-sin-owner');
+    await expect(
+      db().$transaction(async (tx) => {
+        await tx.tenant.create({ data: { name: 'Huérfano', slug } });
+      }),
+    ).rejects.toThrow(/debe conservar exactamente un OWNER/);
+
+    expect(await db().tenant.findUnique({ where: { slug } })).toBeNull();
+  });
+
+  it('permite crear tenant y OWNER en la misma transacción', async () => {
+    const owner = await createUser('dueno-atomico');
+    const slug = uniqueTestSlug('tenant-atomico');
+
+    const tenant = await db().$transaction(async (tx) => {
+      const created = await tx.tenant.create({ data: { name: 'Atómico', slug } });
+      await tx.membership.create({
+        data: { userId: owner.id, tenantId: created.id, role: 'OWNER' },
+      });
+      return created;
+    });
+
+    expect(await ownerCount(tenant.id)).toBe(1);
+  });
+
+  it('rechaza eliminar al único OWNER de un tenant existente', async () => {
+    const owner = await createUser('unico-owner-borrado');
+    const tenant = await createTenantOwnedBy(owner.id, 'owner-borrado');
+    const membership = await db().membership.findFirstOrThrow({
+      where: { tenantId: tenant.id, role: 'OWNER' },
+      select: { id: true },
+    });
+
+    await expect(db().membership.delete({ where: { id: membership.id } })).rejects.toThrow(
+      /debe conservar exactamente un OWNER/,
+    );
+
+    expect(await ownerCount(tenant.id)).toBe(1);
+  });
+
+  it('rechaza degradar al único OWNER a ADMIN', async () => {
+    const owner = await createUser('unico-owner-degradado');
+    const tenant = await createTenantOwnedBy(owner.id, 'owner-degradado');
+    const membership = await db().membership.findFirstOrThrow({
+      where: { tenantId: tenant.id, role: 'OWNER' },
+      select: { id: true },
+    });
+
+    await expect(
+      db().membership.update({ where: { id: membership.id }, data: { role: 'ADMIN' } }),
+    ).rejects.toThrow(/debe conservar exactamente un OWNER/);
+
+    expect((await db().membership.findUniqueOrThrow({ where: { id: membership.id } })).role).toBe(
+      'OWNER',
+    );
+  });
+
+  it('permite eliminar el tenant completo con su OWNER en cascada', async () => {
+    const owner = await createUser('owner-borrado-cascada');
+    const tenant = await createTenantOwnedBy(owner.id, 'owner-cascada');
+
+    await expect(db().tenant.delete({ where: { id: tenant.id } })).resolves.toMatchObject({
+      id: tenant.id,
+    });
+
+    expect(await db().tenant.findUnique({ where: { id: tenant.id } })).toBeNull();
+    expect(await db().membership.count({ where: { tenantId: tenant.id } })).toBe(0);
+  });
+
+  it('permite quedar sin OWNER dentro de una transacción si se repone antes del commit', async () => {
+    const oldOwner = await createUser('transitorio-old-owner');
+    const newOwner = await createUser('transitorio-new-owner');
+    const tenant = await createTenantOwnedBy(oldOwner.id, 'owner-transitorio');
+    const oldMembership = await db().membership.findFirstOrThrow({
+      where: { tenantId: tenant.id, role: 'OWNER' },
+      select: { id: true },
+    });
+
+    await db().$transaction(async (tx) => {
+      await tx.membership.delete({ where: { id: oldMembership.id } });
+      expect(await tx.membership.count({ where: { tenantId: tenant.id, role: 'OWNER' } })).toBe(0);
+      await tx.membership.create({
+        data: { userId: newOwner.id, tenantId: tenant.id, role: 'OWNER' },
+      });
+    });
+
+    const owners = await db().membership.findMany({
+      where: { tenantId: tenant.id, role: 'OWNER' },
+      select: { userId: true },
+    });
+    expect(owners.map((membership) => membership.userId)).toEqual([newOwner.id]);
+  });
+
+  it('declara ambos triggers como constraint diferidos hasta el commit', async () => {
+    const rows = await db().$queryRaw<
+      Array<{
+        triggerName: string;
+        tableName: string;
+        deferrable: boolean;
+        initiallyDeferred: boolean;
+        enabled: string;
+      }>
+    >`
+      SELECT
+        tr.tgname AS "triggerName",
+        rel.relname AS "tableName",
+        tr.tgdeferrable AS "deferrable",
+        tr.tginitdeferred AS "initiallyDeferred",
+        tr.tgenabled::text AS "enabled"
+      FROM pg_trigger AS tr
+      JOIN pg_class AS rel ON rel.oid = tr.tgrelid
+      JOIN pg_namespace AS ns ON ns.oid = rel.relnamespace
+      WHERE ns.nspname = 'public'
+        AND NOT tr.tgisinternal
+        AND tr.tgname IN (${TENANT_REQUIRE_OWNER_TRIGGER}, ${MEMBERSHIP_REQUIRE_OWNER_TRIGGER})
+      ORDER BY tr.tgname
+    `;
+
+    expect(rows).toEqual([
+      {
+        triggerName: MEMBERSHIP_REQUIRE_OWNER_TRIGGER,
+        tableName: 'memberships',
+        deferrable: true,
+        initiallyDeferred: true,
+        enabled: 'O',
+      },
+      {
+        triggerName: TENANT_REQUIRE_OWNER_TRIGGER,
+        tableName: 'tenants',
+        deferrable: true,
+        initiallyDeferred: true,
+        enabled: 'O',
+      },
+    ]);
   });
 });
 

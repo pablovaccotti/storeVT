@@ -450,15 +450,19 @@ export async function createOrder(
           fulfillmentType: session.fulfillmentType ?? undefined,
           shippingMethod: session.shippingMethod,
           paymentMethod: session.paymentMethod,
-          items: {
-            create: snapshot.map((item) => ({
-              ...item,
-              lineTotal:
-                (Math.round(Number(item.unitPrice.toString()) * 100) * item.quantity) / 100,
-            })),
-          },
-          events: { create: { action: 'order.created' } },
         },
+        select: { id: true },
+      });
+      await tx.orderItem.createManyAndReturn({
+        data: snapshot.map((item) => ({
+          ...item,
+          orderId: created.id,
+          lineTotal: (Math.round(Number(item.unitPrice.toString()) * 100) * item.quantity) / 100,
+        })),
+        select: { id: true },
+      });
+      await tx.orderEvent.create({
+        data: { orderId: created.id, action: 'order.created' },
         select: { id: true },
       });
       // Reserva física en la misma transacción (B5.2b): descuento atómico

@@ -11,11 +11,8 @@ export default defineConfig({
     environment: 'node',
     testTimeout: 20_000,
     hookTimeout: 20_000,
-    // Guardia de base de pruebas (D31): redirige DATABASE_URL a
-    // TEST_DATABASE_URL y aborta la suite si falta o es ambigua.
+    globalSetup: ['./tests/global-setup.ts'],
     setupFiles: ['./tests/setup.ts'],
-    // Los archivos comparten una misma base: se ejecutan en un solo worker
-    // para que las limpiezas (beforeEach) no se pisen entre sí (D17).
     pool: 'forks',
     poolOptions: { forks: { singleFork: true } },
   },

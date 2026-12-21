@@ -9,6 +9,7 @@ import {
   parseCookies,
   requireTestDb,
   uniqueEmail,
+  uniqueTestSlug,
 } from './helpers.js';
 
 const app = createApp();
@@ -34,7 +35,7 @@ async function setupStore(
   const tenantRes = await request(app)
     .post('/api/v1/tenants')
     .set(authedHeaders(cookies, true))
-    .send({ name: `Comercio ${tenantSlug}`, slug: tenantSlug })
+    .send({ name: `Comercio ${tenantSlug}`, slug: uniqueTestSlug(tenantSlug) })
     .expect(201);
   const tenantId = tenantRes.body.data.tenant.id as string;
   const storeRes = await request(app)

@@ -1,9 +1,16 @@
 import { Prisma, PrismaClient } from '@prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getPrisma } from '../src/lib/prisma.js';
-import { cleanIdentityTables, requireTestDb, uniqueEmail } from './helpers.js';
+import {
+  cleanIdentityTables,
+  createOwnedTenantFixture,
+  requireTestDb,
+  testRunId,
+  uniqueEmail,
+  uniqueTestSlug,
+} from './helpers.js';
+import { createIndependentTestClient, createIndependentTestPool } from './test-fixtures.js';
 import { createIdentityRepository } from '../src/modules/identity/repository.js';
 import { createNotificationDispatchRepository } from '../src/modules/abandoned/notification-dispatch-repository.js';
 import { createRecoveryRepository } from '../src/modules/abandoned/recovery-repository.js';
@@ -17,12 +24,7 @@ const clients: PrismaClient[] = [];
 const pools: Pool[] = [];
 
 function independentClient(): PrismaClient {
-  const url = process.env['DATABASE_URL'];
-  if (!url) {
-    throw new Error('Sin DATABASE_URL para la prueba de concurrencia');
-  }
-  const pool = new Pool({ connectionString: url });
-  const client = new PrismaClient({ adapter: new PrismaPg(pool) });
+  const { client, pool } = createIndependentTestClient();
   pools.push(pool);
   clients.push(client);
   return client;
@@ -57,8 +59,10 @@ describe('despacho de recuperación con PostgreSQL', () => {
   async function fixture(suffix: string, optedIn = true) {
     const db = getPrisma();
     if (!db) throw new Error('Sin conexión a la base de pruebas');
-    const tenant = await db.tenant.create({
-      data: { name: `Tenant ${suffix}`, slug: `dispatch-${suffix}` },
+    const fixtureKey = `${testRunId()}-${suffix}`;
+    const { tenant } = await createOwnedTenantFixture({
+      name: `Tenant ${suffix}`,
+      slug: uniqueTestSlug(`dispatch-${suffix}`),
     });
     const store = await db.store.create({
       data: { tenantId: tenant.id, name: `Store ${suffix}`, slug: `store-${suffix}` },
@@ -67,7 +71,7 @@ describe('despacho de recuperación con PostgreSQL', () => {
       data: {
         tenantId: tenant.id,
         storeId: store.id,
-        ownerKey: `g:${suffix}`,
+        ownerKey: `g:${fixtureKey}`,
         status: 'ABANDONED',
       },
     });
@@ -76,12 +80,12 @@ describe('despacho de recuperación con PostgreSQL', () => {
         tenantId: tenant.id,
         storeId: store.id,
         cartId: cart.id,
-        ownerKey: `g:${suffix}`,
-        tokenHash: `checkout-${suffix}`,
+        ownerKey: `g:${fixtureKey}`,
+        tokenHash: `checkout-${fixtureKey}`,
         expiresAt: new Date(Date.now() + 86_400_000),
         contactJson: {
           name: 'Ana',
-          email: `ana-${suffix}@example.test`,
+          email: `ana-${fixtureKey}@example.test`,
           phone: '1100000000',
           recoveryOptIn: optedIn,
         },
@@ -853,9 +857,7 @@ describe('despacho de recuperación con PostgreSQL', () => {
       await db.recoveryAttempt.findUniqueOrThrow({ where: { id: data.attempt.id } }),
     ).toMatchObject({ status: 'PENDING', result: 'PENDING_PROVIDER' });
 
-    const url = process.env['DATABASE_URL'];
-    if (!url) throw new Error('Sin DATABASE_URL para la prueba de concurrencia');
-    const pool = new Pool({ connectionString: url });
+    const pool = createIndependentTestPool();
     const client = await pool.connect();
     try {
       await client.query("SET lock_timeout = '250ms'");
@@ -951,9 +953,7 @@ describe('despacho de recuperación con PostgreSQL', () => {
       await db.notificationLog.findUniqueOrThrow({ where: { id: data.notification.id } }),
     ).toMatchObject({ status: 'AMBIGUOUS', resolutionOutcome: null });
 
-    const url = process.env['DATABASE_URL'];
-    if (!url) throw new Error('Sin DATABASE_URL para la prueba de concurrencia');
-    const pool = new Pool({ connectionString: url });
+    const pool = createIndependentTestPool();
     const client = await pool.connect();
     try {
       await client.query("SET lock_timeout = '250ms'");
@@ -1023,8 +1023,9 @@ describe('despacho de recuperación con PostgreSQL', () => {
     const db = getPrisma();
     if (!db) throw new Error('Sin conexión a la base de pruebas');
     const data = await fixture('cross-tenant');
-    const other = await db.tenant.create({
-      data: { name: 'Otro tenant', slug: 'dispatch-other-tenant' },
+    const { tenant: other } = await createOwnedTenantFixture({
+      name: 'Otro tenant',
+      slug: uniqueTestSlug('dispatch-other-tenant'),
     });
 
     await expect(

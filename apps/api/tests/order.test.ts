@@ -10,6 +10,8 @@ import {
   parseCookies,
   requireTestDb,
   uniqueEmail,
+  uniqueTestSlug,
+  testTenantIds,
 } from './helpers.js';
 
 const app = createApp();
@@ -38,7 +40,7 @@ async function setupStore(
   const tenantRes = await request(app)
     .post('/api/v1/tenants')
     .set(authedHeaders(cookies, true))
-    .send({ name: `Comercio ${tenantSlug}`, slug: tenantSlug })
+    .send({ name: `Comercio ${tenantSlug}`, slug: uniqueTestSlug(tenantSlug) })
     .expect(201);
   const tenantId = tenantRes.body.data.tenant.id as string;
   await request(app)
@@ -160,7 +162,10 @@ beforeEach(async () => {
   // se reutiliza; aquí cada test parte de 1 para aserciones deterministas).
   const db = getPrisma();
   if (db) {
-    await db.tenant.updateMany({ data: { orderSequence: 0 } });
+    await db.tenant.updateMany({
+      where: { id: { in: await testTenantIds() } },
+      data: { orderSequence: 0 },
+    });
   }
 });
 
@@ -219,23 +224,27 @@ describe('pedido PENDING: creación', () => {
     const store = await db!.store.findFirstOrThrow({
       where: { tenantId: shopA.tenantId, slug: shopA.storeSlug },
     });
-    await db!.shippingZone.create({
-      data: {
-        tenantId: shopA.tenantId,
-        storeId: store.id,
-        name: 'Rosario',
-        provinceCode: 'S',
-        city: 'Rosario',
-        cityKey: 'ROSARIO',
-        postalCodePrefix: '2000',
-        isActive: true,
-        methods: {
-          create: [
-            { method: 'local_delivery', price: '5000.00', isActive: true },
-            { method: 'standard_shipping', price: '10000.00', isActive: true },
-          ],
+    await db!.$transaction(async (tx) => {
+      const zone = await tx.shippingZone.create({
+        data: {
+          tenantId: shopA.tenantId,
+          storeId: store.id,
+          name: 'Rosario',
+          provinceCode: 'S',
+          city: 'Rosario',
+          cityKey: 'ROSARIO',
+          postalCodePrefix: '2000',
+          isActive: true,
         },
-      },
+        select: { id: true },
+      });
+      await tx.shippingZoneMethod.createManyAndReturn({
+        data: [
+          { zoneId: zone.id, method: 'local_delivery', price: '5000.00', isActive: true },
+          { zoneId: zone.id, method: 'standard_shipping', price: '10000.00', isActive: true },
+        ],
+        select: { id: true },
+      });
     });
     const cookies = await startReviewSession(shopA.storeSlug, variantId, 1, 'delivery');
     const res = await createOrder(shopA.storeSlug, cookies).expect(201);

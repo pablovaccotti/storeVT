@@ -1,27 +1,39 @@
-// Guardia de base de datos de pruebas (D31).
-//
-// La suite de `apps/api` ejecuta operaciones destructivas (`deleteMany` en
-// `clean*Tables`); por eso nunca puede correr sobre la base de desarrollo.
-// Este módulo es fail-closed: cualquier configuración ambigua o ausente
-// lanza antes de abrir ninguna conexión.
-
 export const TEST_DATABASE_RESERVED_NAME = 'ecommerce_saas_test';
-
 export const TEST_DATABASE_CONCURRENCY_NAME = 'ecommerce_saas_concurrency_test';
 
-const ALLOWED_TEST_DATABASE_NAMES = [
-  TEST_DATABASE_RESERVED_NAME,
-  TEST_DATABASE_CONCURRENCY_NAME,
-] as const;
-
+export const TEST_DB_PROFILE_ENV = 'TEST_DB_PROFILE';
 export const TEST_DB_GUARD_ENV = 'TEST_DB_GUARD';
+export const TEST_DB_RUN_ID_ENV = 'TEST_DB_RUN_ID';
+export const TEST_DB_LOCK_ENV = 'TEST_DB_LOCK';
+export const TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV = 'TEST_DB_EXPECTED_SYSTEM_IDENTIFIER';
+export const TEST_DB_CI_SERVICE_CONTAINER_ID_ENV = 'TEST_DB_CI_SERVICE_CONTAINER_ID';
 
-export function isAllowedTestDatabaseName(name: string): boolean {
-  return (ALLOWED_TEST_DATABASE_NAMES as readonly string[]).includes(name);
+export type TestDatabaseProfile = 'local-isolated' | 'ci-ephemeral';
+
+export interface TestDatabaseTarget {
+  profile: TestDatabaseProfile;
+  url: string;
+  database: string;
+  host: string;
+  port: number;
+  username: string;
+  schema: string;
+  expectedSystemIdentifier: string | null;
+  ciServiceContainerId: string | null;
 }
 
-export function testGuardMarker(): string {
-  return `ok:${TEST_DATABASE_RESERVED_NAME}`;
+const PROFILE_TARGETS: Record<
+  TestDatabaseProfile,
+  { host: string; port: number; username: string }
+> = {
+  'local-isolated': { host: '127.0.0.1', port: 5433, username: 'tienda_test' },
+  'ci-ephemeral': { host: 'localhost', port: 5432, username: 'postgres' },
+};
+
+const ALLOWED_TEST_DATABASE_NAMES = [TEST_DATABASE_RESERVED_NAME] as const;
+
+export function isAllowedTestDatabaseName(name: string): boolean {
+  return ALLOWED_TEST_DATABASE_NAMES.includes(name as (typeof ALLOWED_TEST_DATABASE_NAMES)[number]);
 }
 
 function parseUrl(raw: string, label: string): URL {
@@ -37,8 +49,7 @@ function parseUrl(raw: string, label: string): URL {
   return parsed;
 }
 
-export function parseDatabaseName(raw: string, label: string): string {
-  const parsed = parseUrl(raw, label);
+function databaseName(parsed: URL, label: string): string {
   const name = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
   if (!name) {
     throw new Error(`${label} no incluye nombre de base de datos`);
@@ -46,56 +57,119 @@ export function parseDatabaseName(raw: string, label: string): string {
   return name;
 }
 
-// Resuelve y valida `TEST_DATABASE_URL`. Lanza si falta, si no apunta a uno
-// de los nombres autorizados, o si `DATABASE_URL` apunta a otra URL con el
-// mismo nombre (colisión ambigua entre desarrollo y pruebas).
-export function resolveTestDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
-  const raw = env['TEST_DATABASE_URL'];
-  if (!raw || raw.trim() === '') {
-    throw new Error(
-      'TEST_DATABASE_URL no está definida: los tests de apps/api exigen una base ' +
-        `de pruebas dedicada (nombres autorizados: ${ALLOWED_TEST_DATABASE_NAMES.join(', ')}). ` +
-        'Ver .env.example. La suite se aborta para no tocar la base de desarrollo.',
-    );
-  }
-  const testUrl = raw.trim();
-  const testName = parseDatabaseName(testUrl, 'TEST_DATABASE_URL');
-  if (!isAllowedTestDatabaseName(testName)) {
-    throw new Error(
-      `TEST_DATABASE_URL apunta a "${testName}" pero los nombres autorizados son ` +
-        `"${TEST_DATABASE_RESERVED_NAME}" y "${TEST_DATABASE_CONCURRENCY_NAME}". ` +
-        'La suite se aborta.',
-    );
-  }
-  const devRaw = env['DATABASE_URL'];
-  if (devRaw && devRaw.trim() !== '' && devRaw.trim() !== testUrl) {
-    const devName = parseDatabaseName(devRaw.trim(), 'DATABASE_URL');
-    if (devName === testName) {
-      throw new Error(
-        'DATABASE_URL y TEST_DATABASE_URL apuntan a URLs distintas con el mismo ' +
-          'nombre de base: configuración ambigua. La suite se aborta.',
-      );
-    }
-  }
-  return testUrl;
+export function parseDatabaseName(raw: string, label: string): string {
+  return databaseName(parseUrl(raw, label), label);
 }
 
-// Verificación en caliente: confirma que el proceso corre con el guard
-// superado y que la URL efectiva sigue siendo la de pruebas. Las funciones
-// de limpieza destructiva la invocan antes de borrar.
-export function assertTestDatabaseActive(env: NodeJS.ProcessEnv = process.env): void {
-  if (env[TEST_DB_GUARD_ENV] !== testGuardMarker()) {
-    throw new Error(
-      'Guardia de base de pruebas no superado (falta tests/setup.ts). ' +
-        'Los helpers destructivos se niegan a correr.',
-    );
+function parseProfile(value: string | undefined): TestDatabaseProfile {
+  if (value === 'local-isolated' || value === 'ci-ephemeral') {
+    return value;
   }
-  const testUrl = resolveTestDatabaseUrl(env);
+  throw new Error('TEST_DB_PROFILE debe ser local-isolated o ci-ephemeral');
+}
+
+export function resolveTestDatabaseTarget(
+  env: NodeJS.ProcessEnv = process.env,
+): TestDatabaseTarget {
+  const profile = parseProfile(env[TEST_DB_PROFILE_ENV]);
+  if (profile === 'ci-ephemeral' && (env['CI'] !== 'true' || env['GITHUB_ACTIONS'] !== 'true')) {
+    throw new Error('ci-ephemeral solo se admite dentro de GitHub Actions');
+  }
+
+  const raw = env['TEST_DATABASE_URL'];
+  if (!raw || raw.trim() === '') {
+    throw new Error('TEST_DATABASE_URL no está definida');
+  }
+
+  const url = raw.trim();
+  const parsed = parseUrl(url, 'TEST_DATABASE_URL');
+  const database = databaseName(parsed, 'TEST_DATABASE_URL');
+  if (!isAllowedTestDatabaseName(database)) {
+    throw new Error('TEST_DATABASE_URL apunta a una base no autorizada');
+  }
+
+  const expected = PROFILE_TARGETS[profile];
+  const host = parsed.hostname.toLowerCase();
+  const port = parsed.port ? Number(parsed.port) : -1;
+  const username = decodeURIComponent(parsed.username);
+  const schemas = parsed.searchParams.getAll('schema');
+  const queryKeys = [...parsed.searchParams.keys()];
+  if (
+    host !== expected.host ||
+    port !== expected.port ||
+    username !== expected.username ||
+    parsed.password.length === 0 ||
+    schemas.length !== 1 ||
+    schemas[0] !== 'public' ||
+    queryKeys.length !== 1 ||
+    queryKeys[0] !== 'schema' ||
+    parsed.hash !== ''
+  ) {
+    throw new Error('TEST_DATABASE_URL no coincide con el perfil TEST explícito');
+  }
+
+  if (profile === 'local-isolated' && database !== TEST_DATABASE_RESERVED_NAME) {
+    throw new Error('local-isolated solo admite ecommerce_saas_test');
+  }
+  if (profile === 'ci-ephemeral' && database !== TEST_DATABASE_RESERVED_NAME) {
+    throw new Error('ci-ephemeral solo admite ecommerce_saas_test');
+  }
+
+  const devRaw = env['DATABASE_URL'];
+  if (devRaw && devRaw.trim() !== '' && devRaw.trim() !== url) {
+    const devName = databaseName(parseUrl(devRaw.trim(), 'DATABASE_URL'), 'DATABASE_URL');
+    if (devName === database) {
+      throw new Error('DATABASE_URL y TEST_DATABASE_URL tienen el mismo nombre y URLs distintas');
+    }
+  }
+
+  const expectedSystemIdentifier = env[TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV]?.trim() || null;
+  const ciServiceContainerId = env[TEST_DB_CI_SERVICE_CONTAINER_ID_ENV]?.trim() || null;
+  if (
+    profile === 'ci-ephemeral' &&
+    (!expectedSystemIdentifier ||
+      !/^\d+$/.test(expectedSystemIdentifier) ||
+      !ciServiceContainerId ||
+      !/^[0-9a-f]{12,64}$/i.test(ciServiceContainerId))
+  ) {
+    throw new Error('ci-ephemeral requiere identidad verificada del servicio PostgreSQL efímero');
+  }
+  return {
+    profile,
+    url,
+    database,
+    host,
+    port,
+    username,
+    schema: schemas[0],
+    expectedSystemIdentifier,
+    ciServiceContainerId,
+  };
+}
+
+export function resolveTestDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return resolveTestDatabaseTarget(env).url;
+}
+
+export function testGuardMarker(profile: TestDatabaseProfile): string {
+  return `ok:${profile}:${TEST_DATABASE_RESERVED_NAME}`;
+}
+
+export function testDbLockMarker(profile: TestDatabaseProfile, runId: string): string {
+  return `held:${profile}:${runId}`;
+}
+
+export function assertTestDatabaseActive(env: NodeJS.ProcessEnv = process.env): void {
+  const target = resolveTestDatabaseTarget(env);
+  if (env[TEST_DB_GUARD_ENV] !== testGuardMarker(target.profile)) {
+    throw new Error('Guardia TEST no superada; se requiere el setup global de Vitest');
+  }
+  const runId = env[TEST_DB_RUN_ID_ENV];
+  if (!runId || env[TEST_DB_LOCK_ENV] !== testDbLockMarker(target.profile, runId)) {
+    throw new Error('Lock global TEST no confirmado; se rechazan escrituras de tests');
+  }
   const effective = env['DATABASE_URL']?.trim();
-  if (!effective || effective !== testUrl) {
-    throw new Error(
-      'DATABASE_URL efectiva no coincide con la base de pruebas autorizada. ' +
-        'Los helpers destructivos se niegan a correr.',
-    );
+  if (!effective || effective !== target.url) {
+    throw new Error('DATABASE_URL efectiva no coincide con el endpoint TEST validado');
   }
 }

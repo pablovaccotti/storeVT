@@ -603,7 +603,7 @@ export async function syncCart(
   const ensured = await mutate(deps, store, owner, async (tx, cart) => {
     await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
     if (valid.length > 0) {
-      await tx.cartItem.createMany({
+      await tx.cartItem.createManyAndReturn({
         data: valid.map((line) => ({ cartId: cart.id, ...line })),
       });
     }
@@ -691,7 +691,7 @@ export async function mergeGuestCart(
   await db.$transaction(async (tx) => {
     await tx.cartItem.deleteMany({ where: { cartId: userEnsured.cart.id } });
     if (target.length > 0) {
-      await tx.cartItem.createMany({
+      await tx.cartItem.createManyAndReturn({
         data: target.map((line) => ({ cartId: userEnsured.cart.id, ...line })),
       });
     }

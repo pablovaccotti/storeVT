@@ -1,4 +1,6 @@
-import { rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
@@ -7,11 +9,13 @@ import {
   cleanIdentityTables,
   parseCookies,
   requireTestDb,
+  testRunId,
   uniqueEmail,
+  uniqueTestSlug,
 } from './helpers.js';
 
-// Uploads de prueba aislados (D17); se eliminan al final.
-process.env['UPLOAD_DIR'] = 'uploads-test';
+const uploadDir = await mkdtemp(path.join(tmpdir(), `storevt-${testRunId()}-uploads-`));
+process.env['UPLOAD_DIR'] = uploadDir;
 
 const app = createApp();
 const PASSWORD = 'contraseña-segura-123';
@@ -38,7 +42,7 @@ async function setupTenant(ownerEmail: string, slug: string): Promise<TenantRef>
   const res = await request(app)
     .post('/api/v1/tenants')
     .set(authedHeaders(cookies, true))
-    .send({ name: `Comercio ${slug}`, slug })
+    .send({ name: `Comercio ${slug}`, slug: uniqueTestSlug(slug) })
     .expect(201);
   return { id: res.body.data.tenant.id as string, cookies };
 }
@@ -105,7 +109,7 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await rm('uploads-test', { recursive: true, force: true });
+  await rm(uploadDir, { recursive: true });
 });
 
 describe('productos', () => {

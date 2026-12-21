@@ -99,7 +99,8 @@ describe('POST /api/v1/auth/register', () => {
       throw new Error('Sin conexión a la base de datos de pruebas');
     }
     expect(await db.user.count({ where: { email } })).toBe(1);
-    expect(await db.session.count()).toBe(1);
+    const user = await db.user.findUniqueOrThrow({ where: { email } });
+    expect(await db.session.count({ where: { userId: user.id } })).toBe(1);
   });
 
   it('aborta explícitamente el alta si varias identidades coinciden al normalizar', async () => {
@@ -108,7 +109,7 @@ describe('POST /api/v1/auth/register', () => {
     if (!db) {
       throw new Error('Sin conexión a la base de datos de pruebas');
     }
-    await db.user.createMany({
+    await db.user.createManyAndReturn({
       data: [
         { email: `  ${email.toUpperCase()}  `, passwordHash: 'hash-1' },
         { email: email.toUpperCase(), passwordHash: 'hash-2' },
@@ -187,7 +188,7 @@ describe('POST /api/v1/auth/login', () => {
     if (!db) {
       throw new Error('Sin conexión a la base de datos de pruebas');
     }
-    await db.user.createMany({
+    await db.user.createManyAndReturn({
       data: [
         { email: `  ${email.toUpperCase()}  `, passwordHash: 'hash-1' },
         { email: email.toUpperCase(), passwordHash: 'hash-2' },
@@ -199,6 +200,7 @@ describe('POST /api/v1/auth/login', () => {
     });
     const sessionsBefore = await db.session.count();
     const auditBefore = await db.auditLog.count();
+    const membershipsBefore = await db.membership.count();
 
     const response = await request(app)
       .post('/api/v1/auth/login')
@@ -214,7 +216,7 @@ describe('POST /api/v1/auth/login', () => {
     ).toEqual(usersBefore);
     expect(await db.session.count()).toBe(sessionsBefore);
     expect(await db.auditLog.count()).toBe(auditBefore);
-    expect(await db.membership.count()).toBe(0);
+    expect(await db.membership.count()).toBe(membershipsBefore);
   });
 
   it('responde 401 genérico con contraseña incorrecta o usuario inexistente', async () => {

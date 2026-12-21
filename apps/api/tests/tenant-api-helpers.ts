@@ -1,6 +1,6 @@
 import request from 'supertest';
 import type { Express } from 'express';
-import { authedHeaders, parseCookies } from './helpers.js';
+import { authedHeaders, parseCookies, testRunId, uniqueTestSlug } from './helpers.js';
 
 // Helpers compartidos por las suites de tenants y membresías. Viven fuera de
 // `*.test.ts` para que Vitest no los ejecute como archivo de pruebas. La app se
@@ -18,10 +18,12 @@ export function createTenantApiHelpers(app: Express) {
   }
 
   async function createTenant(cookies: Record<string, string>, name: string, slug: string) {
+    const runMarker = `storevt-${testRunId()}-`;
+    const scopedSlug = slug.startsWith(runMarker) ? slug : uniqueTestSlug(slug);
     const res = await request(app)
       .post('/api/v1/tenants')
       .set(authedHeaders(cookies, true))
-      .send({ name, slug })
+      .send({ name, slug: scopedSlug })
       .expect(201);
     return res.body.data.tenant as { id: string; slug: string };
   }

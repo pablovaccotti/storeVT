@@ -19,6 +19,8 @@ import {
   parseCookies,
   requireTestDb,
   uniqueEmail,
+  uniqueTestSlug,
+  testTenantIds,
 } from './helpers.js';
 
 const app = createApp();
@@ -47,7 +49,7 @@ async function setupStore(
   const tenantRes = await request(app)
     .post('/api/v1/tenants')
     .set(authedHeaders(cookies, true))
-    .send({ name: `Comercio ${tenantSlug}`, slug: tenantSlug })
+    .send({ name: `Comercio ${tenantSlug}`, slug: uniqueTestSlug(tenantSlug) })
     .expect(201);
   const tenantId = tenantRes.body.data.tenant.id as string;
   await request(app)
@@ -269,7 +271,10 @@ beforeEach(async () => {
   await cleanCatalogTables();
   const db = getPrisma();
   if (db) {
-    await db.tenant.updateMany({ data: { orderSequence: 0 } });
+    await db.tenant.updateMany({
+      where: { id: { in: await testTenantIds() } },
+      data: { orderSequence: 0 },
+    });
   }
 });
 
@@ -300,7 +305,7 @@ describe('reserva: creación atómica', () => {
       previousStock: 6,
       resultingStock: 4,
     });
-    expect(movements[0]!.idempotencyKey).toMatch(/^reserve:[a-z0-9]+:[a-z0-9]+$/);
+    expect(movements[0]!.idempotencyKey).toMatch(/^reserve:[a-z0-9-]+:[a-z0-9-]+$/);
     expect((movements[0]!.idempotencyKey as string).length).toBeLessThanOrEqual(128);
   });
 
@@ -690,7 +695,7 @@ describe('reserva: cancelación del dueño', () => {
     const release = await db!.inventoryMovement.findMany({ where: { type: 'RELEASE' } });
     expect(release).toHaveLength(1);
     expect(release[0]).toMatchObject({ quantity: 2, previousStock: 4, resultingStock: 6 });
-    expect(release[0]!.idempotencyKey).toMatch(/^release:[a-z0-9]+:[a-z0-9]+$/);
+    expect(release[0]!.idempotencyKey).toMatch(/^release:[a-z0-9-]+:[a-z0-9-]+$/);
     const events = await db!.orderEvent.findMany({ orderBy: { createdAt: 'asc' } });
     expect(events.map((e) => e.action)).toEqual(['order.created', 'order.cancelled']);
   });

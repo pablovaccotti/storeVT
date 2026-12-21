@@ -165,7 +165,7 @@ export async function insertProductGraph(
     }
   }
   if (data.categoryIds.length > 0) {
-    await tx.productCategory.createMany({
+    await tx.productCategory.createManyAndReturn({
       data: data.categoryIds.map((categoryId) => ({ productId: product.id, categoryId })),
     });
   }
@@ -235,7 +235,7 @@ export function createProductRepository(db: PrismaClient) {
       return db.$transaction(async (tx) => {
         await tx.productCategory.deleteMany({ where: { productId } });
         if (categoryIds.length > 0) {
-          await tx.productCategory.createMany({
+          await tx.productCategory.createManyAndReturn({
             data: categoryIds.map((categoryId) => ({ productId, categoryId })),
           });
         }

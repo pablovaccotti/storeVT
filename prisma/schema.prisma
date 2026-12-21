@@ -92,9 +92,9 @@ model Membership {
   @@unique([userId, tenantId])
   @@index([tenantId])
   @@index([userId])
-  // B8.1-R2: como máximo un OWNER por tenant. El índice único parcial vive en
-  // la migración `20261202120000_membership_single_owner` porque Prisma no lo
-  // expresa. "Al menos un OWNER" no está garantizado por la base (ver D45).
+  // B8.1-R2: como máximo un OWNER por tenant (índice parcial) y B8.1-R3: al
+  // menos un OWNER por tenant (trigger de constraint diferible). Ambos viven en
+  // migraciones SQL porque Prisma no expresa índices parciales ni triggers.
   @@map("memberships")
 }
 

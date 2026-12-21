@@ -2,178 +2,146 @@ import { describe, expect, it } from 'vitest';
 import {
   assertTestDatabaseActive,
   isAllowedTestDatabaseName,
+  resolveTestDatabaseTarget,
   resolveTestDatabaseUrl,
   TEST_DATABASE_CONCURRENCY_NAME,
   TEST_DATABASE_RESERVED_NAME,
   TEST_DB_GUARD_ENV,
+  TEST_DB_LOCK_ENV,
+  TEST_DB_RUN_ID_ENV,
+  TEST_DB_CI_SERVICE_CONTAINER_ID_ENV,
+  TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV,
+  testDbLockMarker,
   testGuardMarker,
+  type TestDatabaseProfile,
 } from './test-db.js';
 
-function databaseUrl(name: string, host = 'db.local'): string {
-  return `postgresql://${host}:5432/${name}?schema=public`;
+const runId = '93ee3b6b-1d92-4a1f-9f22-3a469e62e4e6';
+
+function databaseUrl(
+  name = TEST_DATABASE_RESERVED_NAME,
+  profile: TestDatabaseProfile = 'local-isolated',
+  host = profile === 'local-isolated' ? '127.0.0.1' : 'localhost',
+  port = profile === 'local-isolated' ? 5433 : 5432,
+  username = profile === 'local-isolated' ? 'tienda_test' : 'postgres',
+): string {
+  return `postgresql://${username}:test-password@${host}:${port}/${name}?schema=public`;
 }
 
-describe('guardia de nombre de base de pruebas', () => {
-  it('acepta exclusivamente los nombres autorizados', () => {
+function configuredEnv(
+  profile: TestDatabaseProfile = 'local-isolated',
+  url = databaseUrl(TEST_DATABASE_RESERVED_NAME, profile),
+): NodeJS.ProcessEnv {
+  return {
+    TEST_DB_PROFILE: profile,
+    TEST_DATABASE_URL: url,
+    DATABASE_URL: url,
+    CI: profile === 'ci-ephemeral' ? 'true' : undefined,
+    GITHUB_ACTIONS: profile === 'ci-ephemeral' ? 'true' : undefined,
+    [TEST_DB_CI_SERVICE_CONTAINER_ID_ENV]:
+      profile === 'ci-ephemeral' ? '0123456789abcdef0123456789abcdef' : undefined,
+    [TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV]: profile === 'ci-ephemeral' ? '123456789' : undefined,
+  };
+}
+
+describe('guardia de perfiles de base de pruebas', () => {
+  it('reconoce solo los nombres de base permitidos', () => {
     expect(isAllowedTestDatabaseName(TEST_DATABASE_RESERVED_NAME)).toBe(true);
-    expect(isAllowedTestDatabaseName(TEST_DATABASE_CONCURRENCY_NAME)).toBe(true);
+    expect(isAllowedTestDatabaseName(TEST_DATABASE_CONCURRENCY_NAME)).toBe(false);
+    expect(isAllowedTestDatabaseName('ecommerce_saas_dev')).toBe(false);
+    expect(isAllowedTestDatabaseName('ecommerce_saas_test_extra')).toBe(false);
   });
 
-  it('rechaza DEV, nombres parecidos y cualquier otro nombre', () => {
-    for (const name of [
-      'ecommerce_saas_dev',
-      '',
-      'ecommerce_saas_test2',
-      'ecommerce_saas_test_extra',
-      'ecommerce_saas_concurrency_test_extra',
-      'ecommerce_saas_concurrency_test2',
-      'ecommerce_saas_CONCURRENCY_TEST',
-      'ecommerce_saas_test/dev',
+  it('falla cerrado si faltan el perfil o la URL', () => {
+    expect(() => resolveTestDatabaseUrl({})).toThrow(/TEST_DB_PROFILE/);
+    expect(() =>
+      resolveTestDatabaseUrl({ TEST_DB_PROFILE: 'local-isolated', TEST_DATABASE_URL: ' ' }),
+    ).toThrow(/TEST_DATABASE_URL no está definida/);
+  });
+
+  it('acepta los perfiles locales y efímeros solo en su contexto', () => {
+    expect(resolveTestDatabaseTarget(configuredEnv()).profile).toBe('local-isolated');
+    expect(resolveTestDatabaseTarget(configuredEnv('ci-ephemeral')).profile).toBe('ci-ephemeral');
+    expect(() =>
+      resolveTestDatabaseTarget({
+        ...configuredEnv('ci-ephemeral'),
+        GITHUB_ACTIONS: undefined,
+      }),
+    ).toThrow(/GitHub Actions/);
+  });
+
+  it('exige que CI quede anclado al servicio efímero y a su identidad PostgreSQL', () => {
+    const env = configuredEnv('ci-ephemeral');
+    expect(() =>
+      resolveTestDatabaseTarget({
+        ...env,
+        [TEST_DB_CI_SERVICE_CONTAINER_ID_ENV]: undefined,
+      }),
+    ).toThrow(/identidad verificada/);
+    expect(() =>
+      resolveTestDatabaseTarget({
+        ...env,
+        [TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV]: undefined,
+      }),
+    ).toThrow(/identidad verificada/);
+  });
+
+  it('rechaza endpoint remoto, credenciales o esquema que no correspondan al perfil', () => {
+    for (const url of [
+      databaseUrl(TEST_DATABASE_RESERVED_NAME, 'local-isolated', 'remote.example'),
+      databaseUrl(TEST_DATABASE_RESERVED_NAME, 'local-isolated', '127.0.0.1', 5432),
+      databaseUrl(TEST_DATABASE_RESERVED_NAME, 'local-isolated', '127.0.0.1', 5433, 'postgres'),
+      databaseUrl(TEST_DATABASE_RESERVED_NAME, 'local-isolated').replace(
+        'schema=public',
+        'schema=other',
+      ),
+      `${databaseUrl()}&host=remote.example`,
+      'postgresql://tienda_test@127.0.0.1:5433/ecommerce_saas_test?schema=public',
+      databaseUrl('ecommerce_saas_dev'),
+      'https://127.0.0.1:5433/ecommerce_saas_test',
     ]) {
-      expect(isAllowedTestDatabaseName(name), name).toBe(false);
+      expect(() =>
+        resolveTestDatabaseTarget({
+          TEST_DB_PROFILE: 'local-isolated',
+          TEST_DATABASE_URL: url,
+        }),
+      ).toThrow();
     }
   });
-});
 
-describe('resolveTestDatabaseUrl', () => {
-  it('falla de forma cerrada si TEST_DATABASE_URL falta o está vacía', () => {
-    expect(() => resolveTestDatabaseUrl({})).toThrow(/TEST_DATABASE_URL no está definida/);
-    expect(() => resolveTestDatabaseUrl({ TEST_DATABASE_URL: '   ' })).toThrow(
-      /TEST_DATABASE_URL no está definida/,
-    );
-  });
-
-  it('acepta la base reservada existente y la base descartable autorizada', () => {
-    expect(
-      resolveTestDatabaseUrl({
-        TEST_DATABASE_URL: databaseUrl(TEST_DATABASE_RESERVED_NAME),
-      }),
-    ).toBe(databaseUrl(TEST_DATABASE_RESERVED_NAME));
-    expect(
-      resolveTestDatabaseUrl({
-        TEST_DATABASE_URL: databaseUrl(TEST_DATABASE_CONCURRENCY_NAME),
-      }),
-    ).toBe(databaseUrl(TEST_DATABASE_CONCURRENCY_NAME));
-  });
-
-  it('rechaza DEV y nombres que no coinciden de forma exacta', () => {
-    for (const name of [
-      'ecommerce_saas_dev',
-      'ecommerce_saas_test_extra',
-      'ecommerce_saas_concurrency_test_extra',
-      'ecommerce_saas_concurrency_test2',
-    ]) {
-      expect(() => resolveTestDatabaseUrl({ TEST_DATABASE_URL: databaseUrl(name) }), name).toThrow(
-        /nombres autorizados/,
-      );
-    }
-  });
-
-  it('rechaza protocolos ajenos a PostgreSQL y URLs sin nombre de base', () => {
+  it('rechaza DATABASE_URL ambiguas con el nombre de TEST', () => {
+    const testUrl = databaseUrl();
     expect(() =>
       resolveTestDatabaseUrl({
-        TEST_DATABASE_URL: 'https://db.local/ecommerce_saas_concurrency_test',
+        ...configuredEnv(),
+        DATABASE_URL:
+          'postgresql://dev:secret@remote.example:5432/ecommerce_saas_test?schema=public',
+        TEST_DATABASE_URL: testUrl,
       }),
-    ).toThrow(/protocolo postgres/);
-    expect(() =>
-      resolveTestDatabaseUrl({ TEST_DATABASE_URL: 'postgresql://db.local:5432' }),
-    ).toThrow(/no incluye nombre de base de datos/);
-  });
-
-  it('rechaza una colisión ambigua entre DATABASE_URL y TEST_DATABASE_URL', () => {
-    expect(() =>
-      resolveTestDatabaseUrl({
-        DATABASE_URL: databaseUrl(TEST_DATABASE_CONCURRENCY_NAME, 'primary.local'),
-        TEST_DATABASE_URL: databaseUrl(TEST_DATABASE_CONCURRENCY_NAME, 'replica.local'),
-      }),
-    ).toThrow(/configuración ambigua/);
-  });
-
-  it('acepta que DATABASE_URL ya apunte a la misma URL de pruebas', () => {
-    const url = databaseUrl(TEST_DATABASE_CONCURRENCY_NAME);
-    expect(() =>
-      resolveTestDatabaseUrl({
-        DATABASE_URL: url,
-        TEST_DATABASE_URL: url,
-      }),
-    ).not.toThrow();
+    ).toThrow(/mismo nombre y URLs distintas/);
   });
 });
 
 describe('assertTestDatabaseActive', () => {
-  it('acepta ambas bases autorizadas con el guard marcado', () => {
-    for (const name of [TEST_DATABASE_RESERVED_NAME, TEST_DATABASE_CONCURRENCY_NAME]) {
-      const url = databaseUrl(name);
-      expect(() =>
-        assertTestDatabaseActive({
-          [TEST_DB_GUARD_ENV]: testGuardMarker(),
-          TEST_DATABASE_URL: url,
-          DATABASE_URL: url,
-        }),
-      ).not.toThrow();
-    }
+  it('exige perfil, guard, identificador de ejecución y lock de sesión', () => {
+    const env = configuredEnv();
+    env[TEST_DB_GUARD_ENV] = testGuardMarker('local-isolated');
+    env[TEST_DB_RUN_ID_ENV] = runId;
+    env[TEST_DB_LOCK_ENV] = testDbLockMarker('local-isolated', runId);
+    expect(() => assertTestDatabaseActive(env)).not.toThrow();
+
+    delete env[TEST_DB_LOCK_ENV];
+    expect(() => assertTestDatabaseActive(env)).toThrow(/Lock global TEST no confirmado/);
   });
 
-  it('rechaza el guard ausente o con un marcador distinto', () => {
-    expect(() =>
-      assertTestDatabaseActive({
-        DATABASE_URL: databaseUrl(TEST_DATABASE_CONCURRENCY_NAME),
-      }),
-    ).toThrow(/Guardia de base de pruebas no superado/);
-    expect(() =>
-      assertTestDatabaseActive({
-        [TEST_DB_GUARD_ENV]: 'ok:otra_base',
-        DATABASE_URL: databaseUrl(TEST_DATABASE_CONCURRENCY_NAME),
-      }),
-    ).toThrow(/Guardia de base de pruebas no superado/);
-  });
-
-  it('rechaza DEV y cualquier base no autorizada aunque el guard esté marcado', () => {
-    for (const name of [
-      'ecommerce_saas_dev',
-      'ecommerce_saas_test_extra',
-      'ecommerce_saas_concurrency_test_extra',
-    ]) {
-      expect(() =>
-        assertTestDatabaseActive({
-          [TEST_DB_GUARD_ENV]: testGuardMarker(),
-          TEST_DATABASE_URL: databaseUrl(name),
-          DATABASE_URL: databaseUrl(name),
-        }),
-      ).toThrow(/nombres autorizados/);
-    }
-  });
-
-  it('rechaza TEST_DATABASE_URL ausente', () => {
-    expect(() =>
-      assertTestDatabaseActive({
-        [TEST_DB_GUARD_ENV]: testGuardMarker(),
-        DATABASE_URL: databaseUrl(TEST_DATABASE_CONCURRENCY_NAME),
-      }),
-    ).toThrow(/TEST_DATABASE_URL no está definida/);
-  });
-
-  it('rechaza una DATABASE_URL ausente, inválida o distinta de la declarada', () => {
-    const url = databaseUrl(TEST_DATABASE_CONCURRENCY_NAME);
-    expect(() =>
-      assertTestDatabaseActive({
-        [TEST_DB_GUARD_ENV]: testGuardMarker(),
-        TEST_DATABASE_URL: url,
-      }),
-    ).toThrow(/no coincide con la base de pruebas autorizada/);
-    expect(() =>
-      assertTestDatabaseActive({
-        [TEST_DB_GUARD_ENV]: testGuardMarker(),
-        TEST_DATABASE_URL: url,
-        DATABASE_URL: 'no-es-una-url',
-      }),
-    ).toThrow(/no es una URL válida/);
-    expect(() =>
-      assertTestDatabaseActive({
-        [TEST_DB_GUARD_ENV]: testGuardMarker(),
-        TEST_DATABASE_URL: url,
-        DATABASE_URL: databaseUrl(TEST_DATABASE_RESERVED_NAME),
-      }),
-    ).toThrow(/no coincide con la base de pruebas autorizada/);
+  it('rechaza la URL efectiva si diverge de TEST_DATABASE_URL', () => {
+    const env = configuredEnv();
+    env[TEST_DB_GUARD_ENV] = testGuardMarker('local-isolated');
+    env[TEST_DB_RUN_ID_ENV] = runId;
+    env[TEST_DB_LOCK_ENV] = testDbLockMarker('local-isolated', runId);
+    env['DATABASE_URL'] = databaseUrl(TEST_DATABASE_CONCURRENCY_NAME);
+    expect(() => assertTestDatabaseActive(env)).toThrow(
+      /no coincide con el endpoint TEST validado/,
+    );
   });
 });

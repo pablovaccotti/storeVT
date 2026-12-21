@@ -7,6 +7,7 @@ import {
   parseCookies,
   requireTestDb,
   uniqueEmail,
+  uniqueTestSlug,
 } from './helpers.js';
 
 const app = createApp();
@@ -30,7 +31,7 @@ async function setupTenant(ownerEmail: string, slug: string): Promise<TenantRef>
   const res = await request(app)
     .post('/api/v1/tenants')
     .set(authedHeaders(cookies, true))
-    .send({ name: `Comercio ${slug}`, slug })
+    .send({ name: `Comercio ${slug}`, slug: uniqueTestSlug(slug) })
     .expect(201);
   return { id: res.body.data.tenant.id as string, cookies };
 }

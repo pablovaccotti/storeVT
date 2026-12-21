@@ -15,6 +15,12 @@ export type AssignableMembershipRole = Exclude<Role, 'OWNER'>;
 // comparte con la traducción de errores.
 export const OWNER_MEMBERSHIP_INDEX = 'memberships_one_owner_per_tenant';
 
+// B8.1-R3: triggers de constraint diferibles que garantizan al menos un OWNER
+// por tenant. Los nombres se comparten con la limpieza de fixtures de TEST,
+// que debe reconocerlos explícitamente (no ignora triggers desconocidos).
+export const TENANT_REQUIRE_OWNER_TRIGGER = 'tenants_require_owner';
+export const MEMBERSHIP_REQUIRE_OWNER_TRIGGER = 'memberships_require_tenant_owner';
+
 export class OwnershipTransferConflict extends Error {
   constructor(message = 'La membresía cambió durante la transferencia') {
     super(message);

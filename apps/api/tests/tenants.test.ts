@@ -1,7 +1,13 @@
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
-import { authedHeaders, cleanIdentityTables, requireTestDb, uniqueEmail } from './helpers.js';
+import {
+  authedHeaders,
+  cleanIdentityTables,
+  requireTestDb,
+  testRunId,
+  uniqueEmail,
+} from './helpers.js';
 import { createTenantApiHelpers } from './tenant-api-helpers.js';
 
 // Cada archivo de la suite tiene su propio registro de módulos y, con él, su
@@ -22,23 +28,24 @@ beforeEach(async () => {
 describe('tenants', () => {
   it('crea un comercio y lista los propios con rol OWNER', async () => {
     const cookies = await registerCookies(uniqueEmail('dueno'));
-    const tenant = await createTenant(cookies, 'Mi negocio', 'mi-negocio');
-    expect(tenant.slug).toBe('mi-negocio');
+    const expectedSlug = `storevt-${testRunId()}-mi-negocio`;
+    const tenant = await createTenant(cookies, 'Mi negocio', expectedSlug);
+    expect(tenant.slug).toBe(expectedSlug);
     const mine = await request(app)
       .get('/api/v1/tenants/mine')
       .set(authedHeaders(cookies))
       .expect(200);
     expect(mine.body.data.tenants).toHaveLength(1);
-    expect(mine.body.data.tenants[0]).toMatchObject({ slug: 'mi-negocio', role: 'OWNER' });
+    expect(mine.body.data.tenants[0]).toMatchObject({ slug: expectedSlug, role: 'OWNER' });
   });
 
   it('rechaza slugs duplicados o inválidos', async () => {
     const cookies = await registerCookies(uniqueEmail('dueno'));
-    await createTenant(cookies, 'Negocio', 'negocio');
+    const tenant = await createTenant(cookies, 'Negocio', 'negocio');
     const dup = await request(app)
       .post('/api/v1/tenants')
       .set(authedHeaders(cookies, true))
-      .send({ name: 'Otro', slug: 'negocio' })
+      .send({ name: 'Otro', slug: tenant.slug })
       .expect(409);
     expect(dup.body.error.code).toBe('TENANT_SLUG_TAKEN');
     const bad = await request(app)

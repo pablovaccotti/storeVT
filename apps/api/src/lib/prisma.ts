@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { AppError } from './errors.js';
+import { getTestDatabaseHarness } from './test-db-harness.js';
 
 let prisma: PrismaClient | null = null;
 let initialized = false;
@@ -11,9 +12,11 @@ function createClient(): PrismaClient | null {
   if (!url) {
     return null;
   }
-  const pool = new Pool({ connectionString: url });
+  const harness = getTestDatabaseHarness();
+  const pool = harness ? harness.createPool(url) : new Pool({ connectionString: url });
   const adapter = new PrismaPg(pool);
-  return new PrismaClient({ adapter });
+  const client = new PrismaClient({ adapter });
+  return harness ? harness.trackClient(client) : client;
 }
 
 export function getPrisma(): PrismaClient | null {
