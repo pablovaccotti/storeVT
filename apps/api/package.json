@@ -11,8 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@prisma/adapter-pg": "^7.10.0",
-    "@prisma/client": "^7.10.0",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "@tienda-saas/shared": "*",
     "@tienda-saas/validation": "*",
     "cookie-parser": "^1.4.7",
