@@ -26,6 +26,13 @@ import {
 export const MAX_CART_LINES = 50;
 export const MAX_LINE_QUANTITY = 99;
 
+// Las mutaciones de un mismo carrito se serializan por fila. Bajo una rafaga
+// concurrente, la espera de pool/lock puede superar el maxWait por defecto
+// (2 s) y devolver 500 (P2028); este margen acotado evita ese falso fallo sin
+// retener locks indefinidamente.
+const CART_TX_MAX_WAIT_MS = 10_000;
+const CART_TX_TIMEOUT_MS = 15_000;
+
 export interface CartDeps extends StorefrontDeps {
   cart: CartRepository;
 }
@@ -458,12 +465,15 @@ async function mutate(
 ): Promise<EnsuredCart> {
   const ensured = await ensureActiveCart(deps, store, owner, now);
   const db = requireDb();
-  await db.$transaction(async (tx) => {
-    // El touch va primero: bloquea la fila del carrito hasta el commit y
-    // serializa mutaciones concurrentes (tope de líneas, cantidades).
-    await tx.cart.update({ where: { id: ensured.cart.id }, data: { lastActivityAt: now } });
-    await run(tx as ReturnType<typeof requireDb>, ensured.cart, now);
-  });
+  await db.$transaction(
+    async (tx) => {
+      // El touch va primero: bloquea la fila del carrito hasta el commit y
+      // serializa mutaciones concurrentes (tope de líneas, cantidades).
+      await tx.cart.update({ where: { id: ensured.cart.id }, data: { lastActivityAt: now } });
+      await run(tx as ReturnType<typeof requireDb>, ensured.cart, now);
+    },
+    { maxWait: CART_TX_MAX_WAIT_MS, timeout: CART_TX_TIMEOUT_MS },
+  );
   const updated = await deps.cart.findById(ensured.cart.id);
   if (!updated) {
     throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
