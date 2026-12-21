@@ -6,6 +6,7 @@ import {
 } from '../src/modules/abandoned/notification-dispatch-repository.js';
 import type { RecoveryNotificationTarget } from '../src/modules/abandoned/notification-dispatch.js';
 import type { EmailSendResult } from '../src/modules/notifications/email-port.js';
+import { ActiveAbandonTokenError } from '../src/modules/storefront/cart-service.js';
 
 const TARGET: RecoveryNotificationTarget = {
   id: 'notification-1',
@@ -25,8 +26,9 @@ const CONTACT = {
 interface TxMock {
   $executeRawUnsafe: Mock;
   $queryRaw: Mock;
-  notificationLog: { updateMany: Mock };
+  notificationLog: { updateMany: Mock; count: Mock };
   recoveryAttempt: { updateMany: Mock };
+  abandonToken: { updateMany: Mock; findUnique: Mock };
 }
 
 interface TxOptions {
@@ -38,15 +40,28 @@ interface TxOptions {
   claimedAt?: Date | null;
   leaseExpiresAt?: Date | null;
   cartScopeMatch?: boolean;
+  cartStatus?: string;
+  cartStatusSequence?: string[];
+  contactSequence?: unknown[];
+  otherInFlight?: number;
+  beforeClaimLock?: () => void;
 }
 
 function makeTx(options: TxOptions = {}): TxMock {
+  let cartReads = 0;
+  let checkoutReads = 0;
   const queryRaw = vi.fn(async (strings: TemplateStringsArray) => {
     const sql = strings.join('');
+    if (sql.includes('pg_advisory_xact_lock')) {
+      return [];
+    }
     if (sql.includes('FROM "carts"')) {
-      return options.cartScopeMatch === false ? [] : [{ id: 'cart-1' }];
+      const status = options.cartStatusSequence?.[cartReads] ?? options.cartStatus ?? 'ABANDONED';
+      cartReads += 1;
+      return options.cartScopeMatch === false ? [] : [{ id: 'cart-1', status, storeId: 'store-1' }];
     }
     if (sql.includes('"claimedAt"')) {
+      options.beforeClaimLock?.();
       return [
         {
           status: options.notificationStatus ?? 'SENDING',
@@ -76,15 +91,22 @@ function makeTx(options: TxOptions = {}): TxMock {
       tenantId: 'tenant-1',
       storeId: 'store-1',
       cartId: 'cart-1',
-      contactJson: options.contact ?? CONTACT,
+      contactJson: options.contactSequence?.[checkoutReads++] ?? options.contact ?? CONTACT,
     };
     return Array.from({ length: options.activeCheckoutCopies ?? 1 }, () => copy);
   });
   return {
     $executeRawUnsafe: vi.fn().mockResolvedValue(1),
     $queryRaw: queryRaw,
-    notificationLog: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    notificationLog: {
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      count: vi.fn().mockResolvedValue(options.otherInFlight ?? 0),
+    },
     recoveryAttempt: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    abandonToken: {
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      findUnique: vi.fn().mockResolvedValue(null),
+    },
   };
 }
 
@@ -107,7 +129,13 @@ describe('claimWithConsent', () => {
 
     await expect(repo.claimWithConsent(TARGET, now, 60_000)).resolves.toBe('GRANTED');
 
-    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+    expect((tx.$queryRaw.mock.calls[0]?.[0] as TemplateStringsArray).join('')).toContain(
+      'pg_advisory_xact_lock',
+    );
+    expect((tx.$queryRaw.mock.calls[1]?.[0] as TemplateStringsArray).join('')).toContain(
+      'FOR SHARE',
+    );
     expect(tx.notificationLog.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'notification-1',
@@ -124,10 +152,38 @@ describe('claimWithConsent', () => {
         errorCode: null,
       },
     });
-    const sql = (tx.$queryRaw.mock.calls[0]?.[0] as TemplateStringsArray).join('');
-    expect(sql).toContain('"status" = \'ACTIVE\'');
-    expect(sql).toContain('FOR UPDATE');
-    expect(sql).not.toContain('updatedAt');
+    const checkoutSql = (tx.$queryRaw.mock.calls[2]?.[0] as TemplateStringsArray).join('');
+    expect(checkoutSql).toContain('"status" = \'ACTIVE\'');
+    expect(checkoutSql).toContain('FOR UPDATE');
+    expect(checkoutSql).not.toContain('updatedAt');
+    const cartSql = (tx.$queryRaw.mock.calls[1]?.[0] as TemplateStringsArray).join('');
+    expect(cartSql).toContain('FROM "carts"');
+    expect(cartSql).toContain('FOR SHARE');
+  });
+
+  it('no reclama un carrito que ya no está ABANDONED y cierra ambos registros', async () => {
+    const tx = makeTx({ cartStatus: 'ACTIVE' });
+    const repo = makeRepository(tx);
+
+    await expect(repo.claimWithConsent(TARGET, new Date(), 60_000)).resolves.toBe(
+      'NOT_RECOVERABLE',
+    );
+
+    expect(tx.notificationLog.count).not.toHaveBeenCalled();
+    expect(tx.notificationLog.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ status: 'PENDING' }),
+      data: expect.objectContaining({
+        status: 'BLOCKED',
+        provider: 'none',
+        errorCode: 'CART_NOT_ABANDONED',
+        claimedAt: null,
+        leaseExpiresAt: null,
+      }),
+    });
+    expect(tx.recoveryAttempt.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'attempt-1', status: 'PENDING' }),
+      data: { status: 'FAILED', result: 'FAILED' },
+    });
   });
 
   it('sin una sesión ACTIVE falla cerrado y deja BLOCKED/NO_CONSENT', async () => {
@@ -187,6 +243,329 @@ describe('claimWithConsent', () => {
 });
 
 describe('runAuthorizedSend', () => {
+  it('rechaza el claim si el lease vence antes de adquirir el lock de notificación', async () => {
+    vi.useFakeTimers();
+    const claimStartedAt = new Date('2026-12-17T12:00:00.000Z');
+    vi.setSystemTime(claimStartedAt);
+
+    try {
+      const tx = makeTx({
+        leaseExpiresAt: new Date(claimStartedAt.getTime() + 1_000),
+        beforeClaimLock: () => vi.setSystemTime(new Date(claimStartedAt.getTime() + 2_000)),
+      });
+      const repo = makeRepository(tx);
+      const prepare = vi.fn(async () => ({ tokenHash: 'hash-token-1' }));
+      const send = vi.fn(async (): Promise<EmailSendResult> => ({
+        status: 'SENT_CONFIRMED',
+        provider: 'test',
+        externalId: 'ext-1',
+      }));
+
+      await expect(
+        repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 }, prepare),
+      ).resolves.toEqual({ kind: 'AUTHORIZATION_FAILED', stage: 'CLAIM' });
+
+      expect(prepare).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(tx.notificationLog.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: 'SENDING' }),
+          data: expect.objectContaining({
+            status: 'PENDING',
+            claimedAt: null,
+            leaseExpiresAt: null,
+          }),
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('no inicia el envío si el lease vence durante la preparación', async () => {
+    vi.useFakeTimers();
+    const claimStartedAt = new Date('2026-12-17T12:00:00.000Z');
+    vi.setSystemTime(claimStartedAt);
+
+    try {
+      const tx = makeTx({
+        leaseExpiresAt: new Date(claimStartedAt.getTime() + 1_000),
+      });
+      const repo = makeRepository(tx);
+      const prepare = vi.fn(async () => {
+        vi.setSystemTime(new Date(claimStartedAt.getTime() + 2_000));
+        return { tokenHash: 'hash-token-1' };
+      });
+      const send = vi.fn(async (): Promise<EmailSendResult> => ({
+        status: 'SENT_CONFIRMED',
+        provider: 'test',
+        externalId: 'ext-1',
+      }));
+
+      await expect(
+        repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 }, prepare),
+      ).resolves.toEqual({ kind: 'AUTHORIZATION_FAILED', stage: 'CLAIM' });
+
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(send).not.toHaveBeenCalled();
+      expect(tx.notificationLog.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: 'SENDING' }),
+          data: expect.objectContaining({
+            status: 'PENDING',
+            claimedAt: null,
+            leaseExpiresAt: null,
+          }),
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('si el carrito deja de estar ABANDONED no envía ni prepara el mensaje', async () => {
+    const tx = makeTx({ cartStatus: 'CONVERTED' });
+    const repo = makeRepository(tx);
+    const send = vi.fn(async (): Promise<EmailSendResult> => ({
+      status: 'SENT_CONFIRMED',
+      provider: 'test',
+      externalId: 'ext-1',
+    }));
+    const prepare = vi.fn(async () => ({ tokenHash: 'hash-token-1' }));
+
+    await expect(
+      repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 }, prepare),
+    ).resolves.toEqual({ kind: 'BLOCKED', reason: 'CART_NOT_ABANDONED' });
+
+    expect(prepare).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(tx.notificationLog.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ status: 'SENDING' }),
+      data: expect.objectContaining({
+        status: 'BLOCKED',
+        errorCode: 'CART_NOT_ABANDONED',
+        claimedAt: null,
+        leaseExpiresAt: null,
+      }),
+    });
+    expect(tx.recoveryAttempt.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'attempt-1', status: 'PENDING' }),
+      data: { status: 'FAILED', result: 'FAILED' },
+    });
+  });
+
+  it('revalida el carrito con FOR SHARE tras preparar y bloquea si cambió antes de enviar', async () => {
+    const tx = makeTx({ cartStatusSequence: ['ABANDONED', 'ACTIVE'] });
+    const repo = makeRepository(tx);
+    const send = vi.fn(async (): Promise<EmailSendResult> => ({
+      status: 'SENT_CONFIRMED',
+      provider: 'test',
+      externalId: 'ext-1',
+    }));
+    const prepare = vi.fn(async () => ({ tokenHash: 'hash-token-1' }));
+
+    await expect(
+      repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 }, prepare),
+    ).resolves.toEqual({ kind: 'BLOCKED', reason: 'CART_NOT_ABANDONED' });
+
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(5);
+    const earlyCartSql = (tx.$queryRaw.mock.calls[1]?.[0] as TemplateStringsArray).join('');
+    const lockedCartSql = (tx.$queryRaw.mock.calls[4]?.[0] as TemplateStringsArray).join('');
+    expect(earlyCartSql).toContain('FROM "carts"');
+    expect(earlyCartSql).toContain('FOR SHARE');
+    expect(lockedCartSql).toContain('FROM "carts"');
+    expect(lockedCartSql).toContain('FOR SHARE');
+    expect(tx.notificationLog.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ status: 'SENDING' }),
+      data: expect.objectContaining({
+        status: 'BLOCKED',
+        provider: 'none',
+        errorCode: 'CART_NOT_ABANDONED',
+        claimedAt: null,
+        leaseExpiresAt: null,
+      }),
+    });
+    expect(tx.recoveryAttempt.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'attempt-1', status: 'PENDING' }),
+      data: { status: 'FAILED', result: 'FAILED' },
+    });
+    expect(tx.abandonToken.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.abandonToken.updateMany).toHaveBeenCalledWith({
+      where: { tokenHash: 'hash-token-1', cartId: 'cart-1', tenantId: 'tenant-1', used: false },
+      data: { used: true },
+    });
+  });
+
+  it('omite la emisión si aparece un token activo y devuelve el claim a PENDING', async () => {
+    const tx = makeTx();
+    const repo = makeRepository(tx);
+    const send = vi.fn(async (): Promise<EmailSendResult> => ({
+      status: 'SENT_CONFIRMED',
+      provider: 'test',
+      externalId: 'ext-1',
+    }));
+    const prepare = vi.fn(async () => {
+      throw new ActiveAbandonTokenError();
+    });
+
+    await expect(
+      repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 }, prepare),
+    ).resolves.toEqual({ kind: 'SKIPPED_ACTIVE_TOKEN' });
+
+    expect(send).not.toHaveBeenCalled();
+    expect(tx.notificationLog.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'SENDING' }),
+        data: expect.objectContaining({
+          status: 'PENDING',
+          errorCode: 'ACTIVE_TOKEN',
+          claimedAt: null,
+          leaseExpiresAt: null,
+        }),
+      }),
+    );
+    expect(tx.recoveryAttempt.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('cierra el despacho omitido si el carrito ya no está ABANDONED', async () => {
+    const tx = makeTx({ cartStatusSequence: ['ABANDONED', 'ACTIVE'] });
+    const repo = makeRepository(tx);
+    const prepare = vi.fn(async () => {
+      throw new ActiveAbandonTokenError();
+    });
+
+    await expect(
+      repo.runAuthorizedSend(TARGET, vi.fn(), { timeoutMs: 1_000 }, prepare),
+    ).resolves.toEqual({ kind: 'BLOCKED', reason: 'CART_NOT_ABANDONED' });
+
+    expect(tx.notificationLog.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'BLOCKED',
+          errorCode: 'CART_NOT_ABANDONED',
+          claimedAt: null,
+          leaseExpiresAt: null,
+        }),
+      }),
+    );
+    expect(tx.recoveryAttempt.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ status: 'PENDING' }),
+      data: { status: 'FAILED', result: 'FAILED' },
+    });
+  });
+
+  it('cierra el despacho omitido si el consentimiento fue revocado', async () => {
+    const tx = makeTx({
+      contactSequence: [CONTACT, { ...CONTACT, recoveryOptIn: false }],
+    });
+    const repo = makeRepository(tx);
+    const prepare = vi.fn(async () => {
+      throw new ActiveAbandonTokenError();
+    });
+
+    await expect(
+      repo.runAuthorizedSend(TARGET, vi.fn(), { timeoutMs: 1_000 }, prepare),
+    ).resolves.toEqual({ kind: 'BLOCKED', reason: 'NO_CONSENT' });
+
+    expect(tx.notificationLog.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'BLOCKED',
+          errorCode: 'NO_CONSENT',
+          claimedAt: null,
+          leaseExpiresAt: null,
+        }),
+      }),
+    );
+    expect(tx.recoveryAttempt.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ status: 'PENDING' }),
+      data: { status: 'BLOCKED', result: 'NO_CONSENT' },
+    });
+  });
+
+  it('dos despachos serializados no emiten un segundo token activo', async () => {
+    const tx = makeTx();
+    let tail = Promise.resolve();
+    const db = {
+      $transaction: vi.fn(async (callback: (client: TxMock) => Promise<unknown>) => {
+        const previous = tail;
+        let release!: () => void;
+        tail = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await previous;
+        try {
+          return await callback(tx);
+        } finally {
+          release();
+        }
+      }),
+    };
+    const repo = createNotificationDispatchRepository(db as unknown as PrismaClient);
+    let tokenActive = false;
+    const prepare = vi.fn(async () => {
+      if (tokenActive) {
+        throw new ActiveAbandonTokenError();
+      }
+      tokenActive = true;
+      return { tokenHash: 'first-token-hash' };
+    });
+    const send = vi.fn(async (): Promise<EmailSendResult> => ({
+      status: 'SENT_CONFIRMED',
+      provider: 'test',
+      externalId: 'message-1',
+    }));
+    const secondTarget = { ...TARGET, id: 'notification-2', attemptId: 'attempt-2' };
+
+    const outcomes = await Promise.all([
+      repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 }, prepare),
+      repo.runAuthorizedSend(secondTarget, send, { timeoutMs: 1_000 }, prepare),
+    ]);
+
+    expect(outcomes.map((outcome) => outcome.kind)).toEqual(['SENT', 'SKIPPED_ACTIVE_TOKEN']);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(tx.abandonToken.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('NOT_CONFIGURED cierra como BLOCKED/NO_PROVIDER, falla el intento y descarta el enlace', async () => {
+    const tx = makeTx();
+    const repo = makeRepository(tx);
+    const send = vi.fn(async (): Promise<EmailSendResult> => ({
+      status: 'NOT_CONFIGURED',
+      provider: 'none',
+    }));
+
+    await expect(
+      repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 }, async () => ({
+        tokenHash: 'hash-token-1',
+      })),
+    ).resolves.toEqual({ kind: 'NOT_CONFIGURED', provider: 'none' });
+
+    expect(tx.notificationLog.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ status: 'SENDING' }),
+      data: expect.objectContaining({
+        status: 'BLOCKED',
+        provider: 'none',
+        errorCode: 'NO_PROVIDER',
+        claimedAt: null,
+        leaseExpiresAt: null,
+      }),
+    });
+    expect(tx.recoveryAttempt.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'attempt-1', status: 'PENDING' }),
+      data: { status: 'FAILED', result: 'FAILED' },
+    });
+    expect(tx.abandonToken.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.abandonToken.updateMany).toHaveBeenCalledWith({
+      where: { tokenHash: 'hash-token-1', cartId: 'cart-1', tenantId: 'tenant-1', used: false },
+      data: { used: true },
+    });
+  });
+
   it('revalida consentimiento bajo el mismo lock y persiste SENT con el intento', async () => {
     const tx = makeTx();
     const repo = makeRepository(tx);
@@ -245,6 +624,12 @@ describe('runAuthorizedSend', () => {
     const tx = makeTx();
     tx.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
       const sql = strings.join('');
+      if (sql.includes('pg_advisory_xact_lock')) {
+        return [];
+      }
+      if (sql.includes('FROM "carts"')) {
+        return [{ id: 'cart-1', status: 'ABANDONED', storeId: 'store-1' }];
+      }
       if (sql.includes('notification_logs')) {
         return [{ status: 'AMBIGUOUS', leaseExpiresAt: null }];
       }
@@ -255,6 +640,7 @@ describe('runAuthorizedSend', () => {
 
     await expect(repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 })).resolves.toEqual({
       kind: 'AUTHORIZATION_FAILED',
+      stage: 'CLAIM',
     });
     expect(send).not.toHaveBeenCalled();
   });
@@ -266,6 +652,7 @@ describe('runAuthorizedSend', () => {
 
     await expect(repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 })).resolves.toEqual({
       kind: 'AUTHORIZATION_FAILED',
+      stage: 'CLAIM',
     });
     expect(send).not.toHaveBeenCalled();
   });
@@ -330,6 +717,7 @@ describe('runAuthorizedSend', () => {
 
     await expect(repo.runAuthorizedSend(TARGET, send, { timeoutMs: 1_000 })).resolves.toEqual({
       kind: 'AUTHORIZATION_FAILED',
+      stage: 'CLAIM',
     });
     expect(send).not.toHaveBeenCalled();
     expect(tx.notificationLog.updateMany).toHaveBeenCalledWith({

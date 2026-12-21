@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -127,6 +128,84 @@ describe('despacho de recuperación con PostgreSQL', () => {
       },
     };
   }
+
+  it('revierte Attempt y NotificationLog ante fallo posterior a ambas escrituras reales', async () => {
+    const db = getPrisma();
+    if (!db) throw new Error('Sin conexión a la base de pruebas');
+    const fixtureKey = `${testRunId()}-rollback-${randomUUID()}`;
+    const { tenant } = await createOwnedTenantFixture({
+      name: 'Rollback transaccional',
+      slug: uniqueTestSlug('recovery-rollback'),
+    });
+    const store = await db.store.create({
+      data: { tenantId: tenant.id, name: 'Rollback', slug: `rollback-${randomUUID()}` },
+    });
+    const cart = await db.cart.create({
+      data: {
+        tenantId: tenant.id,
+        storeId: store.id,
+        ownerKey: `g:${fixtureKey}`,
+        status: 'ABANDONED',
+      },
+    });
+    await db.checkoutSession.create({
+      data: {
+        tenantId: tenant.id,
+        storeId: store.id,
+        cartId: cart.id,
+        ownerKey: `g:${fixtureKey}`,
+        tokenHash: `checkout-${fixtureKey}`,
+        expiresAt: new Date(Date.now() + 86_400_000),
+        contactJson: {
+          name: 'Prueba',
+          email: `rollback-${fixtureKey}@example.test`,
+          phone: '1100000000',
+          recoveryOptIn: true,
+        },
+      },
+    });
+    const actor = await db.user.create({
+      data: { email: uniqueEmail('recovery-rollback-actor'), passwordHash: 'hash-de-prueba' },
+    });
+
+    const sentinel = new Error('rollback sentinel after notification create');
+    let injected = false;
+    const repositoryClient = independentClient().$extends({
+      query: {
+        $allModels: {
+          async $allOperations({ model, operation, args, query }) {
+            const result = await query(args);
+            const data = (args as { data?: { cartId?: string } }).data;
+            if (model === 'NotificationLog' && operation === 'create' && data?.cartId === cart.id) {
+              injected = true;
+              throw sentinel;
+            }
+            return result;
+          },
+        },
+      },
+    });
+    const repository = createRecoveryRepository(repositoryClient as PrismaClient);
+
+    await expect(
+      repository.createAttempt({
+        tenantId: tenant.id,
+        storeId: store.id,
+        cartId: cart.id,
+        actorUserId: actor.id,
+        origin: 'MANUAL',
+      }),
+    ).rejects.toBe(sentinel);
+    expect(injected).toBe(true);
+
+    const verifier = independentClient();
+    expect(
+      await verifier.recoveryAttempt.count({ where: { tenantId: tenant.id, cartId: cart.id } }),
+    ).toBe(0);
+    expect(
+      await verifier.notificationLog.count({ where: { tenantId: tenant.id, cartId: cart.id } }),
+    ).toBe(0);
+  });
 
   function revokeContact(
     client: PrismaClient,

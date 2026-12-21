@@ -8,19 +8,22 @@ const mocks = vi.hoisted(() => {
     findUnique: vi.fn(),
     create: vi.fn(),
     updateMany: vi.fn(),
+    count: vi.fn().mockResolvedValue(0),
   };
   const cart = {
     findFirst: vi.fn(),
     updateMany: vi.fn(),
   };
+  const queryRaw = vi.fn();
   const transaction = vi.fn();
-  return { abandonToken, cart, transaction };
+  return { abandonToken, cart, queryRaw, transaction };
 });
 
 vi.mock('../src/lib/prisma.js', () => ({
   requireDb: () => ({
     abandonToken: mocks.abandonToken,
     cart: mocks.cart,
+    $queryRaw: mocks.queryRaw,
     $transaction: mocks.transaction,
   }),
 }));
@@ -74,8 +77,23 @@ let baseCart: CartRow;
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.abandonToken.count.mockResolvedValue(0);
+  mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+    const sql = strings.join('');
+    if (sql.includes('pg_advisory_xact_lock')) {
+      return [];
+    }
+    if (sql.includes('FROM "carts"')) {
+      return [{ id: 'cart-1', status: 'ABANDONED', storeId: 'store-1' }];
+    }
+    return [];
+  });
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) =>
-    callback({ abandonToken: mocks.abandonToken, cart: mocks.cart }),
+    callback({
+      abandonToken: mocks.abandonToken,
+      cart: mocks.cart,
+      $queryRaw: mocks.queryRaw,
+    }),
   );
   baseCart = cartRow();
   cartRepo.findByIdForTenant.mockResolvedValue(baseCart);
@@ -90,6 +108,12 @@ describe('generación de tokens de abandono', () => {
     const token = await generateAbandonToken(deps, 'cart-1', 'tenant-1');
 
     expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+    const lockSql = (mocks.queryRaw.mock.calls[0]?.[0] as TemplateStringsArray).join('');
+    expect(lockSql).toContain('pg_advisory_xact_lock');
+    const cartSql = (mocks.queryRaw.mock.calls[1]?.[0] as TemplateStringsArray).join('');
+    expect(cartSql).toContain('FROM "carts"');
+    expect(cartSql).toContain('FOR SHARE');
     expect(mocks.abandonToken.updateMany).toHaveBeenCalledWith({
       where: { cartId: 'cart-1', tenantId: 'tenant-1', used: false },
       data: { used: true },
@@ -169,6 +193,13 @@ describe('consumo de tokens de abandono', () => {
     const result = await validateAndConsumeAbandonToken(deps, 'hash-1', 'cart-1', 'tenant-1');
 
     expect(result).toEqual({ result: 'SUCCESS', cart: baseCart });
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+    expect((mocks.queryRaw.mock.calls[0]?.[0] as TemplateStringsArray).join('')).toContain(
+      'pg_advisory_xact_lock',
+    );
+    const cartLockSql = (mocks.queryRaw.mock.calls[1]?.[0] as TemplateStringsArray).join('');
+    expect(cartLockSql).toContain('FOR UPDATE');
+    expect(mocks.abandonToken.updateMany).toHaveBeenCalled();
     expect(mocks.cart.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'cart-1',

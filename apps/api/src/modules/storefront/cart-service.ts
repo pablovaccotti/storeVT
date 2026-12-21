@@ -10,6 +10,7 @@ import {
   newAbandonToken,
   hashAbandonToken,
 } from '../identity/tokens.js';
+import { lockAbandonmentCart } from './cart-lock.js';
 import {
   cartSelect,
   createCartRepository,
@@ -118,6 +119,13 @@ function isForeignKeyViolation(err: unknown): boolean {
 
 export const ABANDON_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
+export class ActiveAbandonTokenError extends Error {
+  constructor() {
+    super('El carrito ya tiene un enlace de recuperación activo');
+    this.name = 'ActiveAbandonTokenError';
+  }
+}
+
 // Estado del carrito después de intentar la recuperación.
 // 'SUCCESS' -> recuperación exitosa, carrito reactivado a ACTIVE.
 // 'EXPIRED' -> token vencido, no se consume ni se reactiva.
@@ -132,37 +140,78 @@ export type AbandonRecoveryResult =
 // Genera un token de recuperación y persiste solo su hash. Valida primero que
 // el carrito exista en el tenant indicado: la FK no garantiza esa coherencia
 // porque cartId y tenantId son referencias independientes.
+//
+// `tx` permite participar de una transacción ya abierta (despacho de
+// recuperación): la invalidación de los enlaces anteriores y la creación del
+// nuevo quedan en la misma transacción que autoriza el envío, de modo que un
+// rollback no deja una rotación parcial. Sin `tx` conserva su transacción
+// propia, como en los llamadores que emiten el enlace por su cuenta.
 export async function generateAbandonToken(
   deps: CartDeps,
   cartId: string,
   tenantId: string,
+  tx?: Prisma.TransactionClient,
+  options: { cartScopeLocked?: boolean } = {},
 ): Promise<string> {
+  const token = newAbandonToken();
+  const tokenHash = hashAbandonToken(token);
+
+  // Un solo recupero activo por carrito (D16): al emitir un enlace nuevo se
+  // invalidan los tokens anteriores sin usar. El enlace más reciente gana; los
+  // viejos dejan de servir.
+  const rotate = async (client: Prisma.TransactionClient): Promise<void> => {
+    const active = await client.abandonToken.count({
+      where: {
+        cartId,
+        tenantId,
+        used: false,
+        expiresAt: { gt: new Date() },
+      },
+    });
+    if (active > 0) {
+      throw new ActiveAbandonTokenError();
+    }
+    await client.abandonToken.updateMany({
+      where: { cartId, tenantId, used: false },
+      data: { used: true },
+    });
+    await client.abandonToken.create({
+      data: {
+        tokenHash,
+        cartId,
+        tenantId,
+        expiresAt: new Date(Date.now() + ABANDON_TOKEN_TTL_MS),
+        used: false,
+      },
+    });
+  };
+
+  if (tx) {
+    // The dispatcher acquires these locks before CheckoutSession and
+    // NotificationLog. Standalone transactional callers acquire them here.
+    const cart = options.cartScopeLocked
+      ? await tx.cart.findFirst({ where: { id: cartId, tenantId }, select: { id: true } })
+      : await lockAbandonmentCart(tx, { cartId, tenantId });
+    if (!cart) {
+      throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
+    }
+    await rotate(tx);
+    return token;
+  }
+
   const cart = await deps.cart.findByIdForTenant(tenantId, cartId);
   if (!cart) {
     throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
   }
 
   const db = requireDb();
-  const token = newAbandonToken();
-  const tokenHash = hashAbandonToken(token);
   try {
-    await db.$transaction(async (tx) => {
-      // Un solo recupero activo por carrito (D16): al emitir un enlace nuevo
-      // se invalidan los tokens anteriores sin usar. El enlace más reciente
-      // gana; los viejos dejan de servir.
-      await tx.abandonToken.updateMany({
-        where: { cartId, tenantId, used: false },
-        data: { used: true },
-      });
-      await tx.abandonToken.create({
-        data: {
-          tokenHash,
-          cartId,
-          tenantId,
-          expiresAt: new Date(Date.now() + ABANDON_TOKEN_TTL_MS),
-          used: false,
-        },
-      });
+    await db.$transaction(async (client) => {
+      const cart = await lockAbandonmentCart(client, { cartId, tenantId });
+      if (!cart) {
+        throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
+      }
+      await rotate(client);
     });
   } catch (err) {
     // El carrito o el tenant puedieron eliminarse entre la lectura y el
@@ -191,10 +240,16 @@ export async function validateAndConsumeAbandonToken(
   }
 
   const db = requireDb();
-  const now = new Date();
   let abandonResult: AbandonRecoveryResult | null = null;
 
   await db.$transaction(async (tx) => {
+    const cart = await lockAbandonmentCart(tx, { cartId, tenantId }, 'UPDATE');
+    if (!cart || !['ACTIVE', 'ABANDONED'].includes(cart.status)) {
+      abandonResult = { result: 'INVALID', reason: 'El carrito no se puede recuperar' };
+      return;
+    }
+    const now = new Date();
+
     const token = await tx.abandonToken.findUnique({
       where: { tokenHash },
       select: { id: true, cartId: true, tenantId: true, used: true, expiresAt: true },

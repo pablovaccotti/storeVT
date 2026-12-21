@@ -777,6 +777,8 @@ export interface AbandonedScanSummary {
   scanned: number;
   abandoned: number;
   notified: number;
+  queued: number;
+  recoveredGaps: number;
   skippedNoProvider: number;
   skippedNoConsent: number;
   skippedExistingToken: number;
@@ -861,13 +863,9 @@ export type RecoveryAttemptResult = 'PENDING_PROVIDER' | 'NO_CONSENT' | 'FAILED'
 export type RecoveryNotificationType = 'RECOVERY_EMAIL';
 
 export type RecoveryNotificationStatus =
-  | 'PENDING'
-  | 'SENDING'
-  | 'SIMULATED'
-  | 'SENT'
-  | 'FAILED'
-  | 'AMBIGUOUS'
-  | 'BLOCKED';
+  'PENDING' | 'SENDING' | 'SIMULATED' | 'SENT' | 'FAILED' | 'AMBIGUOUS' | 'BLOCKED';
+
+export type RecoveryResolutionOutcome = 'SENT' | 'FAILED';
 
 export interface RecoveryNotificationLogItem {
   id: string;
@@ -877,6 +875,10 @@ export interface RecoveryNotificationLogItem {
   errorCode: string | null;
   externalId: string | null;
   createdAt: string;
+  resolutionOutcome: RecoveryResolutionOutcome | null;
+  resolutionReason: string | null;
+  resolutionActorUserId: string | null;
+  resolvedAt: string | null;
 }
 
 export interface RecoveryAttemptItem {
@@ -917,6 +919,31 @@ export const createRecoveryAttempt = (
   cartId: string,
 ): Promise<RecoveryAttemptCreationResult> =>
   apiPost(`/tenants/${tenantId}/stores/${storeId}/abandoned-carts/${cartId}/recovery-attempts`, {});
+
+export interface RecoveryNotificationResolutionResult {
+  notificationId: string;
+  attemptId: string;
+  cartId: string;
+  cartStatus: AbandonedCartStatus;
+  status: 'FAILED';
+  resolvedAt: string;
+  reason: string;
+}
+
+// Resolución manual (B5.4b-R1): sólo confirma que una notificación AMBIGUOUS no
+// se envió. Nunca declara SENT ni reenvía; el servidor valida motivo y permisos.
+export const resolveAmbiguousNotification = (
+  tenantId: string,
+  storeId: string,
+  cartId: string,
+  attemptId: string,
+  notificationId: string,
+  reason: string,
+): Promise<RecoveryNotificationResolutionResult> =>
+  apiPost(
+    `/tenants/${tenantId}/stores/${storeId}/abandoned-carts/${cartId}/recovery-attempts/${attemptId}/notifications/${notificationId}/resolve`,
+    { outcome: 'FAILED', reason },
+  );
 
 // Reportes operativos (B7.3f). Solo conteos: no hay importes, conversión ni
 // datos de compradores. Los pedidos se agrupan por creación y los carritos por

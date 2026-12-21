@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { getEnv } from '../../config/env.js';
 import { requireDb } from '../../lib/prisma.js';
 import { hashAbandonToken } from '../identity/tokens.js';
+import { lockAbandonmentCart } from './cart-lock.js';
 import { cartSelect, type CartRow } from './cart-repository.js';
 import { newGuestOwner, type CartDeps } from './cart-service.js';
 
@@ -25,8 +26,37 @@ export type CartRecoveryResult =
 
 class RecoveryUnavailable extends Error {}
 
+type FailedTokenClaim = 'INVALID' | 'EXPIRED' | 'USED';
+
 function isUniqueConflict(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
+}
+
+async function classifyFailedTokenClaim(
+  tx: Prisma.TransactionClient,
+  tokenId: string,
+  cartId: string,
+  tenantId: string,
+): Promise<FailedTokenClaim> {
+  const rows = await tx.$queryRaw<Array<{ used: boolean; expiresAt: Date }>>`
+    SELECT "used", "expiresAt"
+    FROM "abandon_tokens"
+    WHERE "id" = ${tokenId}
+      AND "cartId" = ${cartId}
+      AND "tenantId" = ${tenantId}
+    FOR UPDATE
+  `;
+  const current = rows[0];
+  if (!current) {
+    return 'INVALID';
+  }
+  if (current.used) {
+    return 'USED';
+  }
+  if (current.expiresAt.getTime() <= Date.now()) {
+    return 'EXPIRED';
+  }
+  return 'INVALID';
 }
 
 // Consume un token de recuperación con alcance de tienda/tenant. Para un
@@ -74,15 +104,29 @@ export async function recoverCart(
   if (found.cart.ownerUserId) {
     if (authUserId && authUserId === found.cart.ownerUserId) {
       let recovered: CartRow | null = null;
-      let claimLost = false;
+      let claimFailure: FailedTokenClaim | null = null;
       try {
         await db.$transaction(async (tx) => {
+          const cart = await lockAbandonmentCart(
+            tx,
+            { cartId: found.cart.id, tenantId: store.tenantId, storeId: store.id },
+            'UPDATE',
+          );
+          if (!cart || !['ACTIVE', 'ABANDONED'].includes(cart.status)) {
+            throw new RecoveryUnavailable();
+          }
+          const claimNow = new Date();
           const claimed = await tx.abandonToken.updateMany({
-            where: { id: found.id, used: false, expiresAt: { gt: now } },
+            where: { id: found.id, used: false, expiresAt: { gt: claimNow } },
             data: { used: true },
           });
           if (claimed.count === 0) {
-            claimLost = true;
+            claimFailure = await classifyFailedTokenClaim(
+              tx,
+              found.id,
+              found.cart.id,
+              store.tenantId,
+            );
             return;
           }
           const updated = await tx.cart.updateMany({
@@ -93,7 +137,7 @@ export async function recoverCart(
               ownerUserId: authUserId,
               status: { in: ['ACTIVE', 'ABANDONED'] },
             },
-            data: { status: 'ACTIVE', lastActivityAt: now },
+            data: { status: 'ACTIVE', lastActivityAt: claimNow },
           });
           if (updated.count === 0) {
             throw new RecoveryUnavailable();
@@ -112,7 +156,7 @@ export async function recoverCart(
         throw err;
       }
       if (!recovered) {
-        return claimLost ? { result: 'USED' } : { result: 'UNAVAILABLE' };
+        return { result: claimFailure ?? 'UNAVAILABLE' };
       }
       return { result: 'SUCCESS', cart: recovered, guestToken: '' };
     }
@@ -156,16 +200,25 @@ export async function recoverCart(
   }
 
   let recovered: CartRow | null = null;
-  let claimLost = false;
+  let claimFailure: FailedTokenClaim | null = null;
 
   try {
     await db.$transaction(async (tx) => {
+      const cart = await lockAbandonmentCart(
+        tx,
+        { cartId: found.cart.id, tenantId: store.tenantId, storeId: store.id },
+        'UPDATE',
+      );
+      if (!cart || !['ACTIVE', 'ABANDONED'].includes(cart.status)) {
+        throw new RecoveryUnavailable();
+      }
+      const claimNow = new Date();
       const claimed = await tx.abandonToken.updateMany({
-        where: { id: found.id, used: false, expiresAt: { gt: now } },
+        where: { id: found.id, used: false, expiresAt: { gt: claimNow } },
         data: { used: true },
       });
       if (claimed.count === 0) {
-        claimLost = true;
+        claimFailure = await classifyFailedTokenClaim(tx, found.id, found.cart.id, store.tenantId);
         return;
       }
       const updated = await tx.cart.updateMany({
@@ -177,7 +230,7 @@ export async function recoverCart(
         },
         data: {
           status: 'ACTIVE',
-          lastActivityAt: now,
+          lastActivityAt: claimNow,
           ownerUserId: target.ownerUserId,
           ownerKey: target.ownerKey,
           guestTokenHash: target.guestTokenHash,
@@ -200,7 +253,7 @@ export async function recoverCart(
   }
 
   if (!recovered) {
-    return claimLost ? { result: 'USED' } : { result: 'UNAVAILABLE' };
+    return { result: claimFailure ?? 'UNAVAILABLE' };
   }
   return { result: 'SUCCESS', cart: recovered, guestToken: target.guestToken };
 }

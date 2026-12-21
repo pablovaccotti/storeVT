@@ -123,6 +123,19 @@ export function createCartRepository(db: PrismaClient) {
         select: cartSelect,
       });
     },
+    listRecoveryGaps(tenantId: string, storeId: string, limit: number): Promise<CartRow[]> {
+      return db.cart.findMany({
+        where: {
+          tenantId,
+          storeId,
+          status: 'ABANDONED',
+          recoveryAttempts: { none: {} },
+        },
+        orderBy: [{ lastActivityAt: 'asc' }, { id: 'asc' }],
+        take: limit,
+        select: cartSelect,
+      });
+    },
     markAbandoned(
       storeId: string,
       tenantId: string,

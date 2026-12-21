@@ -54,7 +54,8 @@ function attemptRecord() {
 
 interface Tx {
   $queryRaw: Mock;
-  recoveryAttempt: { create: Mock; findUniqueOrThrow: Mock };
+  cart: { findFirst: Mock };
+  recoveryAttempt: { count: Mock; create: Mock; findUniqueOrThrow: Mock };
   notificationLog: { create: Mock };
 }
 
@@ -77,11 +78,37 @@ interface ResolutionTx {
 
 let tx: Tx;
 let db: { $transaction: Mock; checkoutSession: { findMany: Mock } };
+let cartLockRows: Array<{ id: string; status: string; storeId: string }>;
+let checkoutRows: unknown[];
 
 beforeEach(() => {
+  cartLockRows = [{ id: 'cart-1', status: 'ABANDONED', storeId: 'store-1' }];
+  checkoutRows = [
+    {
+      id: 'checkout-1',
+      tenantId: 'tenant-1',
+      storeId: 'store-1',
+      cartId: 'cart-1',
+      contactJson: CONSENT_CONTACT,
+    },
+  ];
   tx = {
-    $queryRaw: vi.fn(),
-    recoveryAttempt: { create: vi.fn(), findUniqueOrThrow: vi.fn() },
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+      const sql = strings.join('');
+      if (sql.includes('pg_advisory_xact_lock')) {
+        return [];
+      }
+      if (sql.includes('FROM "carts"')) {
+        return cartLockRows;
+      }
+      return checkoutRows;
+    }),
+    cart: { findFirst: vi.fn().mockResolvedValue({ id: 'cart-1' }) },
+    recoveryAttempt: {
+      count: vi.fn().mockResolvedValue(0),
+      create: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
+    },
     notificationLog: { create: vi.fn() },
   };
   db = {
@@ -91,15 +118,6 @@ beforeEach(() => {
   tx.recoveryAttempt.create.mockResolvedValue({ id: 'attempt-1' });
   tx.recoveryAttempt.findUniqueOrThrow.mockResolvedValue(attemptRecord());
   tx.notificationLog.create.mockResolvedValue({});
-  tx.$queryRaw.mockResolvedValue([
-    {
-      id: 'checkout-1',
-      tenantId: 'tenant-1',
-      storeId: 'store-1',
-      cartId: 'cart-1',
-      contactJson: CONSENT_CONTACT,
-    },
-  ]);
 });
 
 function repository() {
@@ -193,12 +211,59 @@ function manualResolutionHarness(failAt?: ResolutionFailurePoint) {
 }
 
 describe('createAttempt de recuperación', () => {
+  it('SCAN no duplica cuando ya existe cualquier intento', async () => {
+    tx.recoveryAttempt.count.mockResolvedValue(1);
+
+    await expect(repository().createAttempt({ ...INPUT, origin: 'SCAN' })).rejects.toMatchObject({
+      status: 409,
+      code: 'RECOVERY_ATTEMPT_EXISTS',
+    });
+
+    expect(tx.recoveryAttempt.create).not.toHaveBeenCalled();
+    expect(tx.notificationLog.create).not.toHaveBeenCalled();
+  });
+
+  it('SCAN revalida que el carrito siga ABANDONED antes de crear trabajo', async () => {
+    cartLockRows = [];
+
+    await expect(repository().createAttempt({ ...INPUT, origin: 'SCAN' })).rejects.toMatchObject({
+      status: 409,
+      code: 'CART_NOT_RECOVERABLE',
+    });
+
+    expect(tx.recoveryAttempt.create).not.toHaveBeenCalled();
+    expect(tx.notificationLog.create).not.toHaveBeenCalled();
+  });
+
+  it('SCAN crea intento + notificación PENDING solo cuando el carrito sigue ABANDONED', async () => {
+    tx.recoveryAttempt.findUniqueOrThrow.mockResolvedValue({
+      ...attemptRecord(),
+      origin: 'SCAN',
+    });
+
+    await expect(repository().createAttempt({ ...INPUT, origin: 'SCAN' })).resolves.toMatchObject({
+      consent: 'GRANTED',
+      record: { status: 'PENDING', origin: 'SCAN' },
+    });
+
+    expect(tx.recoveryAttempt.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ origin: 'SCAN', status: 'PENDING' }),
+      }),
+    );
+  });
+
   it('lee el consentimiento de la sesión ACTIVE dentro de la transacción y crea intento + notificación PENDING', async () => {
     const result = await repository().createAttempt(INPUT);
 
     expect(db.$transaction).toHaveBeenCalledTimes(1);
-    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
-    const sql = (tx.$queryRaw.mock.calls[0]?.[0] as TemplateStringsArray).join('');
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+    const advisorySql = (tx.$queryRaw.mock.calls[0]?.[0] as TemplateStringsArray).join('');
+    const cartSql = (tx.$queryRaw.mock.calls[1]?.[0] as TemplateStringsArray).join('');
+    const sql = (tx.$queryRaw.mock.calls[2]?.[0] as TemplateStringsArray).join('');
+    expect(advisorySql).toContain('pg_advisory_xact_lock');
+    expect(cartSql).toContain('FROM "carts"');
+    expect(cartSql).toContain('FOR SHARE');
     expect(sql).toContain('"status" = \'ACTIVE\'');
     expect(sql).toContain('FOR UPDATE');
     expect(sql).not.toContain('updatedAt');
@@ -229,7 +294,7 @@ describe('createAttempt de recuperación', () => {
   });
 
   it('sin consentimiento crea un intento BLOCKED y no crea notificación', async () => {
-    tx.$queryRaw.mockResolvedValue([
+    checkoutRows = [
       {
         id: 'checkout-1',
         tenantId: 'tenant-1',
@@ -237,7 +302,7 @@ describe('createAttempt de recuperación', () => {
         cartId: 'cart-1',
         contactJson: { ...CONSENT_CONTACT, recoveryOptIn: false },
       },
-    ]);
+    ];
     tx.recoveryAttempt.findUniqueOrThrow.mockResolvedValue({
       ...attemptRecord(),
       status: 'BLOCKED',
@@ -280,7 +345,7 @@ describe('createAttempt de recuperación', () => {
         result: 'NO_CONSENT',
         notifications: [],
       });
-      tx.$queryRaw.mockResolvedValue(rows);
+      checkoutRows = rows;
 
       const result = await repository().createAttempt(INPUT);
 

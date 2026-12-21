@@ -7,13 +7,15 @@ const mocks = vi.hoisted(() => {
   const abandonToken = { findUnique: vi.fn(), updateMany: vi.fn() };
   const cart = { updateMany: vi.fn(), findFirst: vi.fn() };
   const transaction = vi.fn();
-  return { abandonToken, cart, transaction };
+  const queryRaw = vi.fn();
+  return { abandonToken, cart, transaction, queryRaw };
 });
 
 vi.mock('../src/lib/prisma.js', () => ({
   requireDb: () => ({
     abandonToken: mocks.abandonToken,
     cart: mocks.cart,
+    $queryRaw: mocks.queryRaw,
     $transaction: mocks.transaction,
   }),
 }));
@@ -59,12 +61,44 @@ function tokenRow(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+    const sql = strings.join('');
+    if (sql.includes('pg_advisory_xact_lock')) {
+      return [];
+    }
+    if (sql.includes('FROM "abandon_tokens"')) {
+      return [{ used: false, expiresAt: new Date(Date.now() + HOUR_MS) }];
+    }
+    return [{ id: 'cart-1', status: 'ABANDONED', storeId: 'store-1' }];
+  });
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) =>
-    callback({ abandonToken: mocks.abandonToken, cart: mocks.cart }),
+    callback({
+      $queryRaw: mocks.queryRaw,
+      abandonToken: mocks.abandonToken,
+      cart: mocks.cart,
+    }),
   );
 });
 
 describe('recupero de carrito invitado', () => {
+  it('revalida el estado del carrito bajo lock antes de consumir el token', async () => {
+    mocks.abandonToken.findUnique.mockResolvedValue(tokenRow());
+    mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      const sql = strings.join('');
+      if (sql.includes('pg_advisory_xact_lock')) {
+        return [];
+      }
+      return [{ id: 'cart-1', status: 'CONVERTED', storeId: 'store-1' }];
+    });
+
+    await expect(recoverCart(deps, store, TOKEN, null)).resolves.toEqual({
+      result: 'UNAVAILABLE',
+    });
+
+    expect(mocks.abandonToken.updateMany).not.toHaveBeenCalled();
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+  });
+
   it('consume el token y rota la identidad anónima en una sola transacción', async () => {
     mocks.abandonToken.findUnique.mockResolvedValue(tokenRow());
     mocks.abandonToken.updateMany.mockResolvedValue({ count: 1 });
@@ -85,6 +119,13 @@ describe('recupero de carrito invitado', () => {
       where: { id: 'token-1', used: false, expiresAt: { gt: expect.any(Date) } },
       data: { used: true },
     });
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+    expect((mocks.queryRaw.mock.calls[0]?.[0] as TemplateStringsArray).join('')).toContain(
+      'pg_advisory_xact_lock',
+    );
+    expect((mocks.queryRaw.mock.calls[1]?.[0] as TemplateStringsArray).join('')).toContain(
+      'FOR UPDATE',
+    );
     expect(mocks.cart.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'cart-1',
@@ -105,11 +146,59 @@ describe('recupero de carrito invitado', () => {
   it('tolera la carrera de consumo: si otro reclamo el token, devuelve USED', async () => {
     mocks.abandonToken.findUnique.mockResolvedValue(tokenRow());
     mocks.abandonToken.updateMany.mockResolvedValue({ count: 0 });
+    mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      const sql = strings.join('');
+      if (sql.includes('pg_advisory_xact_lock')) {
+        return [];
+      }
+      if (sql.includes('FROM "abandon_tokens"')) {
+        return [{ used: true, expiresAt: new Date(Date.now() + HOUR_MS) }];
+      }
+      return [{ id: 'cart-1', status: 'ABANDONED', storeId: 'store-1' }];
+    });
 
     const result = await recoverCart(deps, store, TOKEN, null);
 
     expect(result.result).toBe('USED');
     expect(mocks.cart.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('devuelve EXPIRED si el token vence mientras se adquiere el lock del carrito', async () => {
+    vi.useFakeTimers();
+    const initialTime = new Date('2026-12-17T12:00:00.000Z');
+    const expiresAt = new Date(initialTime.getTime() + 1_000);
+    const expiredAt = new Date(initialTime.getTime() + 2_000);
+    vi.setSystemTime(initialTime);
+    mocks.abandonToken.findUnique.mockResolvedValue(tokenRow({ expiresAt }));
+    mocks.abandonToken.updateMany.mockResolvedValue({ count: 0 });
+    mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      const sql = strings.join('');
+      if (sql.includes('pg_advisory_xact_lock')) {
+        return [];
+      }
+      if (sql.includes('FROM "carts"')) {
+        vi.setSystemTime(expiredAt);
+        return [{ id: 'cart-1', status: 'ABANDONED', storeId: 'store-1' }];
+      }
+      if (sql.includes('FROM "abandon_tokens"')) {
+        return [{ used: false, expiresAt }];
+      }
+      return [];
+    });
+
+    try {
+      const result = await recoverCart(deps, store, TOKEN, null, initialTime);
+
+      expect(result.result).toBe('EXPIRED');
+      expect(mocks.abandonToken.updateMany).toHaveBeenCalledTimes(1);
+      expect(mocks.cart.updateMany).not.toHaveBeenCalled();
+      const tokenLockSql = mocks.queryRaw.mock.calls
+        .map(([strings]) => (strings as TemplateStringsArray).join(''))
+        .find((sql) => sql.includes('FROM "abandon_tokens"'));
+      expect(tokenLockSql).toContain('FOR UPDATE');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('revierte el consumo si el carrito dejo de ser recuperable', async () => {
@@ -254,9 +343,7 @@ describe('carritos de usuario', () => {
     );
     mocks.abandonToken.updateMany.mockResolvedValue({ count: 1 });
     mocks.cart.updateMany.mockResolvedValue({ count: 1 });
-    mocks.cart.findFirst.mockResolvedValue(
-      cartRow({ ownerUserId: 'user-1', status: 'ACTIVE' }),
-    );
+    mocks.cart.findFirst.mockResolvedValue(cartRow({ ownerUserId: 'user-1', status: 'ACTIVE' }));
 
     const result = await recoverCart(deps, store, TOKEN, 'user-1');
 
@@ -278,14 +365,12 @@ describe('carritos de usuario', () => {
   });
 
   it('no permite reutilizar un token consumido por un carrito de usuario', async () => {
-    mocks.abandonToken.findUnique.mockResolvedValue(
-      tokenRow({ cart: cartRow({ ownerUserId: 'user-1' }) }),
-    );
-    mocks.abandonToken.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    mocks.abandonToken.findUnique
+      .mockResolvedValueOnce(tokenRow({ cart: cartRow({ ownerUserId: 'user-1' }) }))
+      .mockResolvedValueOnce(tokenRow({ used: true, cart: cartRow({ ownerUserId: 'user-1' }) }));
+    mocks.abandonToken.updateMany.mockResolvedValueOnce({ count: 1 });
     mocks.cart.updateMany.mockResolvedValue({ count: 1 });
-    mocks.cart.findFirst.mockResolvedValue(
-      cartRow({ ownerUserId: 'user-1', status: 'ACTIVE' }),
-    );
+    mocks.cart.findFirst.mockResolvedValue(cartRow({ ownerUserId: 'user-1', status: 'ACTIVE' }));
 
     await expect(recoverCart(deps, store, TOKEN, 'user-1')).resolves.toMatchObject({
       result: 'SUCCESS',
@@ -294,6 +379,7 @@ describe('carritos de usuario', () => {
     await expect(recoverCart(deps, store, TOKEN, 'user-1')).resolves.toEqual({
       result: 'USED',
     });
+    expect(mocks.transaction).toHaveBeenCalledTimes(1);
   });
 
   it('no revive el carrito si el usuario ya tiene otro ACTIVE', async () => {

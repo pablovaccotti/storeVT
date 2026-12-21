@@ -19,7 +19,7 @@ export const envSchema = z.object({
   // que recibe el servidor.
   STOREFRONT_PUBLIC_URL: z.string().url().default('http://localhost:5173'),
   // Email transaccional (B5.4b-R2). No hay proveedor real todavía: `none`
-  // mantiene las notificaciones PENDING/NO_PROVIDER y `mock` solo se permite
+  // cierra las notificaciones como BLOCKED/NO_PROVIDER y `mock` solo se permite
   // fuera de producción para simular sin afirmar un envío real.
   EMAIL_PROVIDER: emailProviderSchema.default(DEFAULT_EMAIL_PROVIDER),
   EMAIL_FROM: z.string().trim().default(''),
@@ -35,6 +35,13 @@ export const envSchema = z.object({
   IMPORT_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   CART_ABANDONED_AFTER_MINUTES: z.coerce.number().int().min(1).default(1440),
   CART_EXPIRED_AFTER_DAYS: z.coerce.number().int().min(1).default(30),
+  // Planificador in-process del despacho de recuperación (B5.4c-R2). Apagado
+  // por defecto: la ausencia de configuración nunca habilita trabajo periódico.
+  // Sólo acepta `true`/`false` en minúsculas para que un valor ambiguo detenga
+  // el arranque en lugar de interpretarse como habilitado.
+  ABANDONED_SCHEDULER_ENABLED: z.enum(['true', 'false']).default('false'),
+  ABANDONED_SCHEDULER_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
+  ABANDONED_SCHEDULER_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),
   CHECKOUT_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   RESERVATION_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(30),
   RESERVATION_TTL_MANUAL_MINUTES: z.coerce.number().int().min(1).max(10080).default(60),

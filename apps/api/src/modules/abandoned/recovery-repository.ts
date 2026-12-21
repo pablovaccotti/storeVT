@@ -1,11 +1,13 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { safeAudit } from '../../lib/audit.js';
+import { AppError } from '../../lib/errors.js';
 import { requireDb } from '../../lib/prisma.js';
 import { createIdentityRepository } from '../identity/repository.js';
 import {
   findActiveCheckoutSession,
   lockActiveCheckoutSession,
 } from '../storefront/checkout-session-lock.js';
+import { lockAbandonmentCart } from '../storefront/cart-lock.js';
 import {
   NotificationDispatchPersistenceConflict,
   createNotificationDispatchRepository,
@@ -81,6 +83,30 @@ export function createRecoveryRepository(db: PrismaClient) {
     },
     async createAttempt(input: CreateRecoveryAttemptRecordInput): Promise<CreatedRecoveryAttempt> {
       return db.$transaction(async (tx) => {
+        const cart = await lockAbandonmentCart(tx, {
+          cartId: input.cartId,
+          tenantId: input.tenantId,
+          storeId: input.storeId,
+        });
+        if (!cart || cart.status !== 'ABANDONED') {
+          throw new AppError(
+            409,
+            'CART_NOT_RECOVERABLE',
+            'Solo se puede registrar un intento sobre un carrito abandonado',
+          );
+        }
+        if (input.origin === 'SCAN') {
+          const existingAttempt = await tx.recoveryAttempt.count({
+            where: { tenantId: input.tenantId, cartId: input.cartId },
+          });
+          if (existingAttempt > 0) {
+            throw new AppError(
+              409,
+              'RECOVERY_ATTEMPT_EXISTS',
+              'El carrito ya tiene un intento de recuperación registrado',
+            );
+          }
+        }
         // El contacto se relee bajo el lock de la única CheckoutSession ACTIVE:
         // si el cliente revocó el consentimiento, no hay ACTIVE o el contacto
         // dejó de ser válido, la notificación no se crea. Ausencia, formato

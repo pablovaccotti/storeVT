@@ -27,6 +27,7 @@ vi.mock('../lib/resources.js', async (original) => ({
   getAbandonedSummary: vi.fn(),
   getRecoveryHistory: vi.fn(),
   createRecoveryAttempt: vi.fn(),
+  resolveAmbiguousNotification: vi.fn(),
 }));
 
 const STORES = [
@@ -81,6 +82,10 @@ const HISTORY: api.RecoveryHistory = {
           errorCode: 'NO_PROVIDER',
           externalId: null,
           createdAt: '2026-12-02T12:00:00.000Z',
+          resolutionOutcome: null,
+          resolutionReason: null,
+          resolutionActorUserId: null,
+          resolvedAt: null,
         },
       ],
     },
@@ -116,10 +121,21 @@ beforeEach(() => {
   vi.mocked(api.listAbandonedCarts).mockResolvedValue(paginated([ABANDONED_CART, CONVERTED_CART]));
   vi.mocked(api.getRecoveryHistory).mockResolvedValue(HISTORY);
   vi.mocked(api.createRecoveryAttempt).mockResolvedValue(CREATED_ATTEMPT);
+  vi.mocked(api.resolveAmbiguousNotification).mockResolvedValue({
+    notificationId: 'notification-1',
+    attemptId: 'attempt-1',
+    cartId: 'cart-abandoned',
+    cartStatus: 'ABANDONED',
+    status: 'FAILED',
+    resolvedAt: '2026-12-03T12:00:00.000Z',
+    reason: 'Verifiqué que el proveedor no recibió el mensaje',
+  });
   vi.mocked(api.scanAbandonedCarts).mockResolvedValue({
     scanned: 0,
     abandoned: 0,
     notified: 0,
+    queued: 0,
+    recoveredGaps: 0,
     skippedNoProvider: 0,
     skippedNoConsent: 0,
     skippedExistingToken: 0,
@@ -156,6 +172,8 @@ describe('AbandonedPage', () => {
       scanned: 4,
       abandoned: 2,
       notified: 1,
+      queued: 1,
+      recoveredGaps: 1,
       skippedNoProvider: 1,
       skippedNoConsent: 0,
       skippedExistingToken: 0,
@@ -343,6 +361,152 @@ describe('AbandonedPage', () => {
       expect(api.createRecoveryAttempt).toHaveBeenCalledWith('t1', 's1', 'cart-abandoned'),
     );
     expect(await screen.findByText(/Intento registrado como bloqueado/)).toBeInTheDocument();
+  });
+
+  it('muestra la resolución manual registrada en el historial', async () => {
+    const baseAttempt = HISTORY.items[0]!;
+    const baseNotification = baseAttempt.notifications[0]!;
+    vi.mocked(api.getRecoveryHistory).mockResolvedValue({
+      ...HISTORY,
+      items: [
+        {
+          ...baseAttempt,
+          status: 'FAILED',
+          result: 'FAILED',
+          notifications: [
+            {
+              ...baseNotification,
+              status: 'FAILED',
+              provider: 'test',
+              errorCode: 'TIMEOUT',
+              resolutionOutcome: 'FAILED',
+              resolutionReason: 'Verifiqué que el proveedor no recibió el mensaje',
+              resolutionActorUserId: 'u1',
+              resolvedAt: '2026-12-03T12:00:00.000Z',
+            },
+          ],
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<AbandonedPage />);
+    await screen.findByText('cart-abandoned');
+    await user.click(screen.getAllByRole('button', { name: 'Historial' })[0]!);
+
+    expect(await screen.findByText('Resuelta: no enviada')).toBeInTheDocument();
+    expect(
+      screen.getByText('Motivo: Verifiqué que el proveedor no recibió el mensaje'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resolver manualmente' })).not.toBeInTheDocument();
+  });
+
+  it('permite resolver manualmente una notificación ambigua', async () => {
+    const baseAttempt = HISTORY.items[0]!;
+    const baseNotification = baseAttempt.notifications[0]!;
+    vi.mocked(api.getRecoveryHistory).mockResolvedValue({
+      ...HISTORY,
+      items: [
+        {
+          ...baseAttempt,
+          notifications: [
+            {
+              ...baseNotification,
+              status: 'AMBIGUOUS',
+              provider: 'test',
+              errorCode: 'TIMEOUT',
+            },
+          ],
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<AbandonedPage />);
+    await screen.findByText('cart-abandoned');
+    await user.click(screen.getAllByRole('button', { name: 'Historial' })[0]!);
+    await user.click(await screen.findByRole('button', { name: 'Resolver manualmente' }));
+
+    const reason = 'Verifiqué en el panel del proveedor que el mensaje no fue aceptado ni enviado';
+    const input = screen.getByLabelText('Motivo de la resolución manual');
+    expect(screen.getByRole('button', { name: 'Confirmar que no se envió' })).toBeDisabled();
+    await user.type(input, reason);
+    await user.click(screen.getByRole('button', { name: 'Confirmar que no se envió' }));
+
+    await waitFor(() =>
+      expect(api.resolveAmbiguousNotification).toHaveBeenCalledWith(
+        't1',
+        's1',
+        'cart-abandoned',
+        'attempt-1',
+        'notification-1',
+        reason,
+      ),
+    );
+    expect(
+      await screen.findByText(
+        'Notificación resuelta como no enviada. No se declaró SENT ni se reenvió el recordatorio.',
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(api.getRecoveryHistory).toHaveBeenCalledTimes(2));
+  });
+
+  it('no llama a resolver con un motivo demasiado corto', async () => {
+    const baseAttempt = HISTORY.items[0]!;
+    const baseNotification = baseAttempt.notifications[0]!;
+    vi.mocked(api.getRecoveryHistory).mockResolvedValue({
+      ...HISTORY,
+      items: [
+        {
+          ...baseAttempt,
+          notifications: [{ ...baseNotification, status: 'AMBIGUOUS', provider: 'test' }],
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<AbandonedPage />);
+    await screen.findByText('cart-abandoned');
+    await user.click(screen.getAllByRole('button', { name: 'Historial' })[0]!);
+    await user.click(await screen.findByRole('button', { name: 'Resolver manualmente' }));
+    await user.type(screen.getByLabelText('Motivo de la resolución manual'), 'corto');
+
+    expect(screen.getByRole('button', { name: 'Confirmar que no se envió' })).toBeDisabled();
+    expect(api.resolveAmbiguousNotification).not.toHaveBeenCalled();
+  });
+
+  it('muestra el error al resolver y permite reintentar', async () => {
+    const baseAttempt = HISTORY.items[0]!;
+    const baseNotification = baseAttempt.notifications[0]!;
+    vi.mocked(api.getRecoveryHistory).mockResolvedValue({
+      ...HISTORY,
+      items: [
+        {
+          ...baseAttempt,
+          notifications: [{ ...baseNotification, status: 'AMBIGUOUS', provider: 'test' }],
+        },
+      ],
+    });
+    vi.mocked(api.resolveAmbiguousNotification).mockRejectedValueOnce(
+      new ApiError(409, 'NOTIFICATION_ALREADY_RESOLVED', 'La notificación ya fue resuelta'),
+    );
+
+    const user = userEvent.setup();
+    render(<AbandonedPage />);
+    await screen.findByText('cart-abandoned');
+    await user.click(screen.getAllByRole('button', { name: 'Historial' })[0]!);
+    await user.click(await screen.findByRole('button', { name: 'Resolver manualmente' }));
+    await user.type(
+      screen.getByLabelText('Motivo de la resolución manual'),
+      'Verifiqué que el proveedor no recibió el mensaje',
+    );
+    await user.click(screen.getByRole('button', { name: 'Confirmar que no se envió' }));
+
+    expect(await screen.findByText('La notificación ya fue resuelta')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar que no se envió' })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: 'Confirmar que no se envió' }));
+    await waitFor(() => expect(api.resolveAmbiguousNotification).toHaveBeenCalledTimes(2));
   });
 
   it('muestra la carga del historial', async () => {

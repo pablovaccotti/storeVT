@@ -25,6 +25,7 @@ import type {
   RecoveryAttemptStatus,
   RecoveryHistory,
   RecoveryNotificationStatus,
+  RecoveryResolutionOutcome,
   StoreSummary,
 } from '../lib/resources.js';
 
@@ -56,6 +57,11 @@ const RECOVERY_LABELS: Record<AbandonedCartListItem['recovery']['state'], string
   USED: 'Token utilizado',
   EXPIRED: 'Token vencido',
   NONE: 'Sin token',
+};
+
+const RESOLUTION_OUTCOME_LABELS: Record<RecoveryResolutionOutcome, string> = {
+  FAILED: 'Resuelta: no enviada',
+  SENT: 'Resuelta: enviada',
 };
 
 const ATTEMPT_STATUS_LABELS: Record<RecoveryAttemptStatus, string> = {
@@ -106,6 +112,8 @@ const SCAN_COUNTERS: Array<{ key: keyof AbandonedScanSummary; label: string }> =
   { key: 'scanned', label: 'Carritos analizados' },
   { key: 'abandoned', label: 'Marcados como abandonados' },
   { key: 'notified', label: 'Recordatorios aceptados' },
+  { key: 'queued', label: 'Trabajos pendientes de despacho' },
+  { key: 'recoveredGaps', label: 'Huecos abandonados recuperados' },
   { key: 'skippedNoProvider', label: 'Sin proveedor de email' },
   { key: 'skippedNoConsent', label: 'Sin consentimiento' },
   { key: 'skippedExistingToken', label: 'Con enlace vigente' },
@@ -156,6 +164,10 @@ export function AbandonedPage() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [attemptError, setAttemptError] = useState<string | null>(null);
   const [recordingAttempt, setRecordingAttempt] = useState(false);
+  const [resolvingNotificationId, setResolvingNotificationId] = useState<string | null>(null);
+  const [resolutionDraft, setResolutionDraft] = useState('');
+  const [resolutionError, setResolutionError] = useState<string | null>(null);
+  const [resolutionSubmitting, setResolutionSubmitting] = useState(false);
 
   const storesSequence = useRef(0);
   const scanSequence = useRef(0);
@@ -163,6 +175,7 @@ export function AbandonedPage() {
   const summarySequence = useRef(0);
   const historySequence = useRef(0);
   const attemptSequence = useRef(0);
+  const resolutionSequence = useRef(0);
 
   const loadStores = useCallback(async () => {
     const current = ++storesSequence.current;
@@ -289,6 +302,7 @@ export function AbandonedPage() {
     summarySequence.current += 1;
     historySequence.current += 1;
     attemptSequence.current += 1;
+    resolutionSequence.current += 1;
     setStores([]);
     setStoreId('');
     setScanSummary(null);
@@ -306,6 +320,10 @@ export function AbandonedPage() {
     setHistoryError(null);
     setAttemptError(null);
     setRecordingAttempt(false);
+    setResolvingNotificationId(null);
+    setResolutionDraft('');
+    setResolutionError(null);
+    setResolutionSubmitting(false);
     void loadStores();
   }, [loadStores]);
 
@@ -333,6 +351,7 @@ export function AbandonedPage() {
   const handleStoreChange = (value: string) => {
     historySequence.current += 1;
     attemptSequence.current += 1;
+    resolutionSequence.current += 1;
     setStoreId(value);
     setPage(1);
     setSummary(null);
@@ -345,6 +364,10 @@ export function AbandonedPage() {
     setHistoryError(null);
     setAttemptError(null);
     setRecordingAttempt(false);
+    setResolvingNotificationId(null);
+    setResolutionDraft('');
+    setResolutionError(null);
+    setResolutionSubmitting(false);
   };
 
   const refresh = () => {
@@ -356,21 +379,31 @@ export function AbandonedPage() {
   };
 
   const openHistory = (cartId: string) => {
+    resolutionSequence.current += 1;
     setSelectedCartId(cartId);
     setHistory(null);
     setHistoryError(null);
     setAttemptError(null);
+    setResolvingNotificationId(null);
+    setResolutionDraft('');
+    setResolutionError(null);
+    setResolutionSubmitting(false);
     void loadHistory(cartId);
   };
 
   const closeHistory = () => {
     historySequence.current += 1;
     attemptSequence.current += 1;
+    resolutionSequence.current += 1;
     setSelectedCartId(null);
     setHistory(null);
     setHistoryError(null);
     setAttemptError(null);
     setRecordingAttempt(false);
+    setResolvingNotificationId(null);
+    setResolutionDraft('');
+    setResolutionError(null);
+    setResolutionSubmitting(false);
   };
 
   const handleCreateAttempt = async () => {
@@ -400,6 +433,50 @@ export function AbandonedPage() {
     } finally {
       if (current === attemptSequence.current) {
         setRecordingAttempt(false);
+      }
+    }
+  };
+
+  const handleResolveAmbiguous = async (attemptId: string, notificationId: string) => {
+    if (!activeTenant || !storeId || !selectedCartId) {
+      return;
+    }
+    const reason = resolutionDraft.trim();
+    if (reason.length < 10 || reason.length > 500) {
+      setResolutionError('El motivo debe tener entre 10 y 500 caracteres.');
+      return;
+    }
+    const current = ++resolutionSequence.current;
+    setResolutionSubmitting(true);
+    setResolutionError(null);
+    setNotice(null);
+    try {
+      await api.resolveAmbiguousNotification(
+        activeTenant.id,
+        storeId,
+        selectedCartId,
+        attemptId,
+        notificationId,
+        reason,
+      );
+      if (current !== resolutionSequence.current) {
+        return;
+      }
+      setNotice(
+        'Notificación resuelta como no enviada. No se declaró SENT ni se reenvió el recordatorio.',
+      );
+      setResolvingNotificationId(null);
+      setResolutionDraft('');
+      await loadHistory(selectedCartId);
+    } catch (err) {
+      if (current === resolutionSequence.current) {
+        setResolutionError(
+          err instanceof ApiError ? err.message : 'No se pudo resolver la notificación',
+        );
+      }
+    } finally {
+      if (current === resolutionSequence.current) {
+        setResolutionSubmitting(false);
       }
     }
   };
@@ -510,9 +587,8 @@ export function AbandonedPage() {
           </div>
           {scanSummary.skippedNoProvider > 0 && (
             <p className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              Hay {scanSummary.skippedNoProvider} recordatorios pendientes porque todavía no hay un
-              proveedor de email configurado. Los carritos quedaron marcados y con su enlace de
-              recuperación preparado.
+              Hay {scanSummary.skippedNoProvider} recordatorios omitidos porque todavía no hay un
+              proveedor de email configurado.
             </p>
           )}
         </div>
@@ -779,6 +855,105 @@ export function AbandonedPage() {
                                           <span className="block text-xs text-slate-500">
                                             Código: {notification.errorCode}
                                           </span>
+                                        )}
+                                        {notification.resolutionOutcome &&
+                                          notification.resolvedAt && (
+                                            <div className="mt-1 space-y-0.5 rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700">
+                                              <p className="font-medium">
+                                                {
+                                                  RESOLUTION_OUTCOME_LABELS[
+                                                    notification.resolutionOutcome
+                                                  ]
+                                                }
+                                              </p>
+                                              {notification.resolutionReason && (
+                                                <p>Motivo: {notification.resolutionReason}</p>
+                                              )}
+                                              <p>
+                                                Resuelta: {formatDateTime(notification.resolvedAt)}
+                                              </p>
+                                            </div>
+                                          )}
+                                        {notification.status === 'AMBIGUOUS' && (
+                                          <div className="mt-2 space-y-2">
+                                            {resolvingNotificationId === notification.id ? (
+                                              <>
+                                                <label className="block text-xs font-medium text-slate-700">
+                                                  Motivo de la resolución manual
+                                                  <textarea
+                                                    aria-label="Motivo de la resolución manual"
+                                                    rows={2}
+                                                    maxLength={500}
+                                                    value={resolutionDraft}
+                                                    disabled={resolutionSubmitting}
+                                                    onChange={(event) => {
+                                                      setResolutionDraft(event.target.value);
+                                                      setResolutionError(null);
+                                                    }}
+                                                    className="mt-1 block w-full rounded border border-slate-300 px-2 py-1 text-sm"
+                                                  />
+                                                </label>
+                                                <p className="text-xs text-slate-500">
+                                                  Entre 10 y 500 caracteres. Indica por qué
+                                                  verificaste que el proveedor no envió el mensaje.
+                                                </p>
+                                                {resolutionError && (
+                                                  <p role="alert" className="text-xs text-red-700">
+                                                    {resolutionError}
+                                                  </p>
+                                                )}
+                                                <div className="flex flex-wrap gap-2">
+                                                  <Button
+                                                    type="button"
+                                                    disabled={
+                                                      resolutionSubmitting ||
+                                                      resolutionDraft.trim().length < 10
+                                                    }
+                                                    onClick={() =>
+                                                      void handleResolveAmbiguous(
+                                                        attempt.id,
+                                                        notification.id,
+                                                      )
+                                                    }
+                                                  >
+                                                    {resolutionSubmitting
+                                                      ? 'Resolviendo…'
+                                                      : 'Confirmar que no se envió'}
+                                                  </Button>
+                                                  <Button
+                                                    type="button"
+                                                    variant="secondary"
+                                                    disabled={resolutionSubmitting}
+                                                    onClick={() => {
+                                                      setResolvingNotificationId(null);
+                                                      setResolutionDraft('');
+                                                      setResolutionError(null);
+                                                    }}
+                                                  >
+                                                    Cancelar
+                                                  </Button>
+                                                </div>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <Button
+                                                  type="button"
+                                                  variant="secondary"
+                                                  onClick={() => {
+                                                    setResolvingNotificationId(notification.id);
+                                                    setResolutionDraft('');
+                                                    setResolutionError(null);
+                                                  }}
+                                                >
+                                                  Resolver manualmente
+                                                </Button>
+                                                <p className="text-xs text-slate-500">
+                                                  Sólo confirma que el mensaje no se envió; nunca lo
+                                                  marca como enviado ni lo reenvía.
+                                                </p>
+                                              </>
+                                            )}
+                                          </div>
                                         )}
                                       </li>
                                     ))}

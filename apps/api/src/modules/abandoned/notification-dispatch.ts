@@ -21,7 +21,11 @@ import {
   type AmbiguousResolution,
   type AmbiguousResolutionResult,
   type AuthorizedSendOutcome,
+  type DispatchTransaction,
+  type PreparedDispatch,
 } from './notification-dispatch-repository.js';
+
+export type { DispatchTransaction };
 
 // Despacho de una notificación de recuperación (B5.4b-R1/R2).
 //
@@ -41,7 +45,10 @@ import {
 // obtiene primero el bloqueo, la revocación espera. Una vez iniciada la
 // solicitud externa no se promete cancelación retroactiva.
 //
-// No hay scheduler, colas ni reintentos automáticos en esta etapa.
+// El planificador in-process (B5.4c-R2) reutiliza este despacho; no hay colas
+// ni reintentos automáticos propios. El contenido del mensaje puede prepararse
+// dentro de la fase 2 (`prepare`): así un claim rechazado o bloqueado nunca
+// emite ni invalida un enlace de recuperación.
 
 export interface RecoveryNotificationTarget {
   id: string;
@@ -50,6 +57,23 @@ export interface RecoveryNotificationTarget {
   attemptId: string;
   storeId?: string;
 }
+
+// Contenido preparado dentro de la fase 2. `tokenHash` identifica el enlace
+// emitido para este envío concreto: si el resultado demuestra que el correo no
+// llegó al cliente (rechazo definitivo, proveedor no configurado o simulación),
+// el repositorio invalida ese token dentro de la misma transacción para que no
+// bloquee el siguiente intento. Con SENT_CONFIRMED y OUTCOME_UNKNOWN se
+// conserva, porque el enlace pudo llegar al cliente.
+export interface PreparedRecoveryEmail {
+  email: RecoveryEmailInput;
+  tokenHash?: string;
+}
+
+// Constructor diferido del mensaje. Se ejecuta dentro de la fase 2, después de
+// la autorización final bajo lock y antes de invocar al proveedor, para emitir
+// el enlace sólo cuando el envío va a intentarse de verdad. Recibe la
+// transacción del despacho para que la rotación del token participe de ella.
+export type RecoveryEmailBuilder = (tx: DispatchTransaction) => Promise<PreparedRecoveryEmail>;
 
 export interface NotificationReconciliationInput extends EmailReconciliationInput {
   provider: string | null;
@@ -81,11 +105,12 @@ export interface NotificationDispatchDeps {
     target: RecoveryNotificationTarget,
     now: Date,
     leaseMs: number,
-  ): Promise<'GRANTED' | 'MISSING' | 'SKIPPED'>;
+  ): Promise<'GRANTED' | 'MISSING' | 'NOT_RECOVERABLE' | 'SKIPPED'>;
   runAuthorizedSend(
     target: RecoveryNotificationTarget,
     send: (signal: AbortSignal) => Promise<EmailSendResult>,
     options: { timeoutMs: number },
+    prepare?: (tx: DispatchTransaction) => Promise<PreparedDispatch | void>,
   ): Promise<AuthorizedSendOutcome>;
   send(
     target: RecoveryNotificationTarget,
@@ -106,11 +131,11 @@ export type NotificationDispatchOutcome =
   | { status: 'NOT_CONFIGURED'; provider: string }
   | { status: 'REJECTED'; errorCode: EmailErrorCode }
   | { status: 'AMBIGUOUS'; errorCode: EmailErrorCode }
-  | { status: 'BLOCKED'; reason: 'NO_CONSENT' }
+  | { status: 'BLOCKED'; reason: 'NO_CONSENT' | 'CART_NOT_ABANDONED' }
   | { status: 'CONFIRMED_UNPERSISTED'; provider: string; externalId: string | null }
   | { status: 'PERSISTENCE_FAILED'; errorCode: EmailErrorCode | null }
-  | { status: 'AUTHORIZATION_FAILED' }
-  | { status: 'SKIPPED'; reason: 'ALREADY_CLAIMED' };
+  | { status: 'AUTHORIZATION_FAILED'; stage: 'CLAIM' | 'PREPARATION' }
+  | { status: 'SKIPPED'; reason: 'ALREADY_CLAIMED' | 'ACTIVE_TOKEN' };
 
 export type NotificationReconciliationOutcome =
   | { status: 'NOT_AMBIGUOUS' }
@@ -131,9 +156,9 @@ function warnDispatch(target: RecoveryNotificationTarget, step: string, message:
 export async function dispatchRecoveryNotification(
   deps: NotificationDispatchDeps,
   target: RecoveryNotificationTarget,
-  email: RecoveryEmailInput,
+  email: RecoveryEmailInput | RecoveryEmailBuilder,
 ): Promise<NotificationDispatchOutcome> {
-  let claim: 'GRANTED' | 'MISSING' | 'SKIPPED';
+  let claim: 'GRANTED' | 'MISSING' | 'NOT_RECOVERABLE' | 'SKIPPED';
   try {
     claim = await deps.claimWithConsent(target, new Date(), NOTIFICATION_SEND_LEASE_MS);
   } catch {
@@ -142,7 +167,7 @@ export async function dispatchRecoveryNotification(
       'claimWithConsent',
       'El despacho no pudo reclamar la notificación ni validar el consentimiento',
     );
-    return { status: 'AUTHORIZATION_FAILED' };
+    return { status: 'AUTHORIZATION_FAILED', stage: 'CLAIM' };
   }
 
   if (claim === 'SKIPPED') {
@@ -153,12 +178,41 @@ export async function dispatchRecoveryNotification(
     // Revocación confirmada antes del claim: no se invoca al proveedor.
     return { status: 'BLOCKED', reason: 'NO_CONSENT' };
   }
+  if (claim === 'NOT_RECOVERABLE') {
+    // El carrito ya no está ABANDONED; el repositorio cerró ambos registros.
+    return { status: 'BLOCKED', reason: 'CART_NOT_ABANDONED' };
+  }
 
   let outcome: AuthorizedSendOutcome;
   try {
-    outcome = await deps.runAuthorizedSend(target, (signal) => deps.send(target, email, signal), {
-      timeoutMs: NOTIFICATION_SEND_TIMEOUT_MS,
-    });
+    // Sin builder, el llamador ya preparó el mensaje y la llamada conserva
+    // exactamente el mismo contrato que antes (tres argumentos).
+    const builder: RecoveryEmailBuilder | null = typeof email === 'function' ? email : null;
+    const prepared: { value: RecoveryEmailInput | null } = {
+      value: builder ? null : (email as RecoveryEmailInput),
+    };
+    const sendPrepared = (signal: AbortSignal) => {
+      const input = prepared.value;
+      if (!input) {
+        throw new Error('RECOVERY_EMAIL_NOT_PREPARED');
+      }
+      return deps.send(target, input, signal);
+    };
+    const options = { timeoutMs: NOTIFICATION_SEND_TIMEOUT_MS };
+    if (builder) {
+      const build = builder;
+      outcome = await deps.runAuthorizedSend(target, sendPrepared, options, async (tx) => {
+        // Se ejecuta dentro de la fase 2, después de la autorización final y
+        // dentro de la misma transacción del claim.
+        const built = await build(tx);
+        prepared.value = built.email;
+        // El hash vuelve al repositorio: si el resultado demuestra que el correo
+        // no llegó al cliente, invalida ese enlace en la misma transacción.
+        return { tokenHash: built.tokenHash };
+      });
+    } else {
+      outcome = await deps.runAuthorizedSend(target, sendPrepared, options);
+    }
   } catch {
     warnDispatch(
       target,
@@ -171,9 +225,12 @@ export async function dispatchRecoveryNotification(
   }
 
   switch (outcome.kind) {
+    case 'SKIPPED_ACTIVE_TOKEN':
+      return { status: 'SKIPPED', reason: 'ACTIVE_TOKEN' };
     case 'BLOCKED':
-      // Revocación confirmada entre el claim y la autorización final.
-      return { status: 'BLOCKED', reason: 'NO_CONSENT' };
+      // Revocación o cambio de estado confirmados entre el claim y la
+      // autorización final.
+      return { status: 'BLOCKED', reason: outcome.reason ?? 'NO_CONSENT' };
     case 'SENT':
       return { status: 'SENT', provider: outcome.provider, externalId: outcome.externalId };
     case 'SIMULATED':
@@ -199,7 +256,9 @@ export async function dispatchRecoveryNotification(
       warnDispatch(target, 'persistResult', 'El despacho no pudo persistir el resultado externo');
       return { status: 'PERSISTENCE_FAILED', errorCode: outcome.errorCode };
     case 'AUTHORIZATION_FAILED':
-      return { status: 'AUTHORIZATION_FAILED' };
+      // `stage` distingue el fallo de autorización/claim de un fallo al preparar
+      // el contenido (emisión del enlace). El `errorCode` persistido no cambia.
+      return { status: 'AUTHORIZATION_FAILED', stage: outcome.stage };
   }
 }
 
@@ -267,8 +326,8 @@ export function createNotificationDispatchDeps(): NotificationDispatchDeps {
   const repository = createNotificationDispatchRepository(db);
   return {
     claimWithConsent: (target, now, leaseMs) => repository.claimWithConsent(target, now, leaseMs),
-    runAuthorizedSend: (target, send, options) =>
-      repository.runAuthorizedSend(target, send, options),
+    runAuthorizedSend: (target, send, options, prepare) =>
+      repository.runAuthorizedSend(target, send, options, prepare),
     send: (target, input, signal) => {
       const env = getEnv();
       const message = buildRecoveryEmailMessage(input, {

@@ -1,21 +1,12 @@
-import { checkoutContactSchema } from '@tienda-saas/validation';
 import { getEnv } from '../../config/env.js';
+import { AppError } from '../../lib/errors.js';
 import { safeAudit, type AuditData } from '../../lib/audit.js';
 import { requireDb } from '../../lib/prisma.js';
+import { isRecoveryAttemptPendingViolation } from '../../lib/prisma-errors.js';
 import { createIdentityRepository } from '../identity/repository.js';
-import {
-  getNotificationPort,
-  type NotificationOutcome,
-  type RecoveryEmailInput,
-} from '../notifications/index.js';
 import { createCartRepository, type CartRow } from '../storefront/cart-repository.js';
-import {
-  ABANDON_TOKEN_TTL_MS,
-  cartDeps,
-  generateAbandonToken,
-} from '../storefront/cart-service.js';
-import { findActiveCheckoutSession } from '../storefront/checkout-session-lock.js';
-import { buildRecoveryUrl } from '../storefront/recovery-service.js';
+import { createRecoveryDeps } from './recovery-repository.js';
+import type { CreateRecoveryAttemptRecordInput, CreatedRecoveryAttempt } from './recovery.js';
 
 export interface AbandonedStore {
   id: string;
@@ -26,6 +17,7 @@ export interface AbandonedStore {
 
 export interface AbandonedScanDeps {
   listCandidates(storeId: string, cutoff: Date, now: Date, limit: number): Promise<CartRow[]>;
+  listRecoveryGaps(tenantId: string, storeId: string, limit: number): Promise<CartRow[]>;
   markAbandoned(
     storeId: string,
     tenantId: string,
@@ -34,12 +26,8 @@ export interface AbandonedScanDeps {
     now: Date,
   ): Promise<boolean>;
   hasActiveToken(tenantId: string, storeId: string, cartId: string, now: Date): Promise<boolean>;
-  latestContact(tenantId: string, storeId: string, cartId: string): Promise<unknown | null>;
-  createRecoveryToken(
-    cartId: string,
-    tenantId: string,
-  ): Promise<{ token: string; expiresAt: Date }>;
-  notify(input: RecoveryEmailInput): Promise<NotificationOutcome>;
+  findPendingAttempt(tenantId: string, cartId: string): Promise<boolean>;
+  createAttempt(input: CreateRecoveryAttemptRecordInput): Promise<CreatedRecoveryAttempt>;
   audit(data: AuditData): Promise<void>;
 }
 
@@ -54,26 +42,19 @@ export interface AbandonedScanSummary {
   scanned: number;
   abandoned: number;
   notified: number;
+  queued: number;
+  recoveredGaps: number;
   skippedNoProvider: number;
   skippedNoConsent: number;
   skippedExistingToken: number;
   failed: number;
 }
 
-function parseRecoveryContact(value: unknown): { email: string } | null {
-  const parsed = checkoutContactSchema.safeParse(value);
-  if (!parsed.success) {
-    return null;
-  }
-  if (parsed.data.recoveryOptIn !== true) {
-    return null;
-  }
-  return { email: parsed.data.email };
-}
-
-// Barrido operativo de abandonos (B5.3). No hay scheduler: un OWNER/ADMIN lo
-// dispara cuando corresponde. El backend decide los candidatos por umbral,
-// excluye operaciones en curso y aplica un solo recupero activo por carrito.
+// Barrido operativo de abandonos (B5.3). Lo dispara un OWNER/ADMIN cuando
+// corresponde; el scheduler in-process local (B5.4c-R2, apagado por defecto)
+// procesa en paralelo las notificaciones PENDING ya creadas. El backend decide
+// los candidatos por umbral, excluye operaciones en curso y aplica un solo
+// recupero activo por carrito.
 export async function scanAbandonedCarts(
   deps: AbandonedScanDeps,
   store: AbandonedStore,
@@ -86,6 +67,8 @@ export async function scanAbandonedCarts(
     scanned: candidates.length,
     abandoned: 0,
     notified: 0,
+    queued: 0,
+    recoveredGaps: 0,
     skippedNoProvider: 0,
     skippedNoConsent: 0,
     skippedExistingToken: 0,
@@ -113,32 +96,61 @@ export async function scanAbandonedCarts(
       continue;
     }
 
-    const contact = parseRecoveryContact(
-      await deps.latestContact(store.tenantId, store.id, cart.id),
-    );
-    if (!contact) {
-      summary.skippedNoConsent += 1;
+    if (await deps.findPendingAttempt(store.tenantId, cart.id)) {
+      summary.skippedExistingToken += 1;
       await deps.audit({
         action: 'cart.abandoned',
         actorUserId: options.actorUserId,
         tenantId: store.tenantId,
         entity: 'Cart',
         entityId: cart.id,
-        metadata: { notified: false, reason: 'NO_CONSENT' },
+        metadata: { notified: false, reason: 'EXISTING_PENDING_ATTEMPT' },
         ipAddress: options.ipAddress,
       });
       continue;
     }
 
-    let issued: { token: string; expiresAt: Date } | null = null;
+    let created: CreatedRecoveryAttempt;
     try {
-      issued = await deps.createRecoveryToken(cart.id, store.tenantId);
-    } catch {
-      // El carrito pudo desaparecer entre la lectura y la emisión. No se
-      // aborta el barrido; se registra el intento sin datos sensibles.
+      created = await deps.createAttempt({
+        tenantId: store.tenantId,
+        storeId: store.id,
+        cartId: cart.id,
+        actorUserId: options.actorUserId,
+        origin: 'SCAN',
+      });
+    } catch (err) {
+      if (isRecoveryAttemptPendingViolation(err)) {
+        summary.skippedExistingToken += 1;
+        await deps.audit({
+          action: 'cart.abandoned',
+          actorUserId: options.actorUserId,
+          tenantId: store.tenantId,
+          entity: 'Cart',
+          entityId: cart.id,
+          metadata: { notified: false, reason: 'EXISTING_PENDING_ATTEMPT' },
+          ipAddress: options.ipAddress,
+        });
+        continue;
+      }
+      if (err instanceof AppError && err.code === 'CART_NOT_RECOVERABLE') {
+        summary.skippedExistingToken += 1;
+        await deps.audit({
+          action: 'cart.abandoned',
+          actorUserId: options.actorUserId,
+          tenantId: store.tenantId,
+          entity: 'Cart',
+          entityId: cart.id,
+          metadata: { notified: false, reason: 'CART_REACTIVATED' },
+          ipAddress: options.ipAddress,
+        });
+        continue;
+      }
+      // El intento no debe abortar el barrido completo. El repositorio vuelve
+      // a validar consentimiento y persistencia dentro de su transacción.
       summary.failed += 1;
       await deps.audit({
-        action: 'cart.recovery_notified',
+        action: 'cart.recovery_attempted',
         actorUserId: options.actorUserId,
         tenantId: store.tenantId,
         entity: 'Cart',
@@ -148,50 +160,113 @@ export async function scanAbandonedCarts(
       });
       continue;
     }
-    if (!issued) {
-      continue;
-    }
-    const recoveryUrl = buildRecoveryUrl(issued.token);
-    try {
-      const outcome = await deps.notify({
-        to: contact.email,
-        storeName: store.name,
-        recoveryUrl,
-        cartId: cart.id,
-        tenantId: store.tenantId,
-        expiresAt: issued.expiresAt,
-      });
-      if (outcome.status === 'SENT') {
-        summary.notified += 1;
-      } else if (outcome.status === 'SKIPPED') {
-        summary.skippedNoProvider += 1;
-      } else {
-        summary.failed += 1;
-      }
+
+    if (created.consent === 'MISSING') {
+      summary.skippedNoConsent += 1;
       await deps.audit({
-        action: 'cart.recovery_notified',
+        action: 'cart.recovery_attempted',
         actorUserId: options.actorUserId,
         tenantId: store.tenantId,
         entity: 'Cart',
         entityId: cart.id,
         metadata: {
-          status: outcome.status,
-          provider: outcome.provider,
-          reason: outcome.reason ?? null,
+          status: 'BLOCKED',
+          result: 'NO_CONSENT',
+          consent: 'MISSING',
+          notificationStatus: null,
         },
         ipAddress: options.ipAddress,
       });
-    } catch {
-      // El fallo del proveedor no debe abortar el barrido. Se registra el
-      // intento sin exponer el token ni el contenido del email.
-      summary.failed += 1;
+    } else {
+      summary.queued += 1;
       await deps.audit({
-        action: 'cart.recovery_notified',
+        action: 'cart.recovery_attempted',
         actorUserId: options.actorUserId,
         tenantId: store.tenantId,
         entity: 'Cart',
         entityId: cart.id,
-        metadata: { status: 'FAILED', provider: 'unknown' },
+        metadata: {
+          status: created.record.status,
+          result: created.record.result,
+          consent: created.consent,
+          notificationStatus: created.record.notifications[0]?.status ?? null,
+        },
+        ipAddress: options.ipAddress,
+      });
+    }
+  }
+
+  const gaps = await deps.listRecoveryGaps(store.tenantId, store.id, options.limit);
+  for (const cart of gaps) {
+    if (await deps.hasActiveToken(store.tenantId, store.id, cart.id, now)) {
+      summary.skippedExistingToken += 1;
+      await deps.audit({
+        action: 'cart.abandoned',
+        actorUserId: options.actorUserId,
+        tenantId: store.tenantId,
+        entity: 'Cart',
+        entityId: cart.id,
+        metadata: { notified: false, reason: 'EXISTING_TOKEN' },
+        ipAddress: options.ipAddress,
+      });
+      continue;
+    }
+
+    if (await deps.findPendingAttempt(store.tenantId, cart.id)) {
+      summary.skippedExistingToken += 1;
+      continue;
+    }
+
+    try {
+      const created = await deps.createAttempt({
+        tenantId: store.tenantId,
+        storeId: store.id,
+        cartId: cart.id,
+        actorUserId: options.actorUserId,
+        origin: 'SCAN',
+      });
+      if (created.consent === 'MISSING') {
+        summary.skippedNoConsent += 1;
+        summary.recoveredGaps += 1;
+      } else {
+        summary.queued += 1;
+        summary.recoveredGaps += 1;
+      }
+      await deps.audit({
+        action: 'cart.recovery_attempted',
+        actorUserId: options.actorUserId,
+        tenantId: store.tenantId,
+        entity: 'Cart',
+        entityId: cart.id,
+        metadata: {
+          status: created.record.status,
+          result: created.record.result,
+          consent: created.consent,
+          notificationStatus: created.record.notifications[0]?.status ?? null,
+          recoveredGap: true,
+        },
+        ipAddress: options.ipAddress,
+      });
+    } catch (err) {
+      if (
+        isRecoveryAttemptPendingViolation(err) ||
+        (err instanceof AppError && err.code === 'RECOVERY_ATTEMPT_EXISTS')
+      ) {
+        summary.skippedExistingToken += 1;
+        continue;
+      }
+      if (err instanceof AppError && err.code === 'CART_NOT_RECOVERABLE') {
+        summary.skippedExistingToken += 1;
+        continue;
+      }
+      summary.failed += 1;
+      await deps.audit({
+        action: 'cart.recovery_attempted',
+        actorUserId: options.actorUserId,
+        tenantId: store.tenantId,
+        entity: 'Cart',
+        entityId: cart.id,
+        metadata: { status: 'FAILED', provider: 'unknown', recoveredGap: true },
         ipAddress: options.ipAddress,
       });
     }
@@ -200,15 +275,18 @@ export async function scanAbandonedCarts(
   return summary;
 }
 
-// Dependencias por defecto: Prisma + adaptador de log. La auditoría usa el
-// mismo sink que el resto del backend (`safeAudit`: advierte y no rompe).
+// Dependencias por defecto: Prisma y el repositorio de recuperación R2. La
+// auditoría usa el mismo sink que el resto del backend (`safeAudit`: advierte
+// y no rompe).
 export function abandonedScanDeps(): AbandonedScanDeps {
   const db = requireDb();
   const cart = createCartRepository(db);
   const identity = createIdentityRepository(db);
+  const recovery = createRecoveryDeps();
   return {
     listCandidates: (storeId, cutoff, now, limit) =>
       cart.listAbandonmentCandidates(storeId, cutoff, now, limit),
+    listRecoveryGaps: (tenantId, storeId, limit) => cart.listRecoveryGaps(tenantId, storeId, limit),
     markAbandoned: (storeId, tenantId, cartId, cutoff, now) =>
       cart.markAbandoned(storeId, tenantId, cartId, cutoff, now),
     hasActiveToken: async (tenantId, storeId, cartId, now) => {
@@ -223,18 +301,8 @@ export function abandonedScanDeps(): AbandonedScanDeps {
       });
       return count > 0;
     },
-    // Misma regla canónica que el despacho y el historial: solo la sesión
-    // ACTIVE del alcance aporta contacto/consentimiento. Una sesión histórica
-    // más reciente por `updatedAt` no puede habilitar un envío.
-    latestContact: async (tenantId, storeId, cartId) => {
-      const row = await findActiveCheckoutSession(db, { tenantId, storeId, cartId });
-      return row?.contactJson ?? null;
-    },
-    createRecoveryToken: async (cartId, tenantId) => {
-      const token = await generateAbandonToken(cartDeps(), cartId, tenantId);
-      return { token, expiresAt: new Date(Date.now() + ABANDON_TOKEN_TTL_MS) };
-    },
-    notify: (input) => getNotificationPort().sendRecoveryEmail(input),
+    findPendingAttempt: (tenantId, cartId) => recovery.findPendingAttempt(tenantId, cartId),
+    createAttempt: (input) => recovery.createAttempt(input),
     audit: (data) => safeAudit(identity, data),
   };
 }

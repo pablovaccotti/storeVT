@@ -4,7 +4,9 @@ import {
   type EmailErrorCode,
   type EmailSendResult,
 } from '../notifications/email-port.js';
+import { lockAbandonmentCart } from '../storefront/cart-lock.js';
 import { lockActiveCheckoutSession } from '../storefront/checkout-session-lock.js';
+import { ActiveAbandonTokenError } from '../storefront/cart-service.js';
 import type { RecoveryNotificationTarget } from './notification-dispatch.js';
 import { recoveryConsentOf } from './recovery.js';
 
@@ -19,6 +21,9 @@ import { recoveryConsentOf } from './recovery.js';
 // consentimiento vigente. Las sesiones históricas (EXPIRED/CANCELLED/
 // COMPLETED) no participan ni pueden autorizar un envío.
 //
+// Orden adicional por carrito: advisory -> Cart -> CheckoutSession ->
+// NotificationLog -> AbandonToken. El claim y el despacho adquieren el prefijo
+// advisory/Cart antes de consultar el consentimiento o mutar la notificación.
 // La llamada externa ocurre dentro de la transacción que mantiene el bloqueo,
 // con límites explícitos: `lock_timeout`, `statement_timeout`, timeout del
 // proveedor y lease del claim. No se mantiene un lock indefinido.
@@ -26,8 +31,23 @@ import { recoveryConsentOf } from './recovery.js';
 export const NOTIFICATION_DISPATCH_LOCK_TIMEOUT_MS = 5_000;
 export const NOTIFICATION_DISPATCH_TX_TIMEOUT_MS = 30_000;
 
+// Cliente de una transacción interactiva de Prisma. La preparación autorizada
+// del envío (emisión del enlace de recuperación) lo recibe para participar de
+// la misma transacción que el claim y la autorización: si la transacción
+// revierte, la rotación del token también revierte.
+export type DispatchTransaction = Prisma.TransactionClient;
+
+// Resultado de la preparación autorizada. `tokenHash` identifica el enlace
+// emitido para este envío: si el envío termina en un resultado que demuestra
+// que el correo no llegó al cliente, ese token se invalida en la misma
+// transacción para que no bloquee el siguiente intento de recuperación.
+export interface PreparedDispatch {
+  tokenHash?: string;
+}
+
 export type AuthorizedSendOutcome =
-  | { kind: 'BLOCKED' }
+  | { kind: 'BLOCKED'; reason?: 'NO_CONSENT' | 'CART_NOT_ABANDONED' }
+  | { kind: 'SKIPPED_ACTIVE_TOKEN' }
   | { kind: 'SENT'; provider: string; externalId: string | null }
   | { kind: 'SIMULATED'; provider: string }
   | { kind: 'REJECTED'; provider: string; errorCode: EmailErrorCode }
@@ -35,7 +55,10 @@ export type AuthorizedSendOutcome =
   | { kind: 'NOT_CONFIGURED'; provider: string }
   | { kind: 'CONFIRMED_UNPERSISTED'; provider: string; externalId: string | null }
   | { kind: 'PERSISTENCE_FAILED'; errorCode: EmailErrorCode | null }
-  | { kind: 'AUTHORIZATION_FAILED' };
+  // `stage` separa el fallo de claim/autorización de un fallo al preparar el
+  // contenido (emisión del enlace). El `errorCode` persistido sigue siendo
+  // `AUTHORIZATION_FAILED` para no introducir un valor administrativo nuevo.
+  | { kind: 'AUTHORIZATION_FAILED'; stage: 'CLAIM' | 'PREPARATION' };
 
 export interface AmbiguousNotification {
   provider: string | null;
@@ -140,14 +163,52 @@ async function lockConsentRow(
   });
 }
 
+// Comprueba que el carrito del alcance siga ABANDONED. Un carrito recuperado
+// (ACTIVE) o vencido/convertido no debe recibir un recordatorio nuevo ni rotar
+// su enlace. Si la fila no aparece en el alcance (carrito ajeno a la tienda), se
+// devuelve UNKNOWN y decide la validación de consentimiento, que ya falla
+// cerrada como MISSING.
+//
+// Con `lock: true` reafirma el estado manteniendo el lock Cart SHARE que el
+// caller adquirió después del advisory y antes de cualquier fila posterior.
+async function cartRecoverability(
+  tx: Prisma.TransactionClient,
+  target: RecoveryNotificationTarget,
+  options: { lock?: boolean } = {},
+): Promise<'ABANDONED' | 'NOT_ABANDONED' | 'UNKNOWN'> {
+  if (!target.storeId) {
+    return 'UNKNOWN';
+  }
+  const rows = options.lock
+    ? await tx.$queryRaw<Array<{ status: string }>>`
+        SELECT "status"
+        FROM "carts"
+        WHERE "id" = ${target.cartId}
+          AND "tenantId" = ${target.tenantId}
+          AND "storeId" = ${target.storeId}
+        FOR SHARE
+      `
+    : await tx.$queryRaw<Array<{ status: string }>>`
+        SELECT "status"
+        FROM "carts"
+        WHERE "id" = ${target.cartId}
+          AND "tenantId" = ${target.tenantId}
+          AND "storeId" = ${target.storeId}
+      `;
+  const row = rows[0];
+  if (!row) {
+    return 'UNKNOWN';
+  }
+  return row.status === 'ABANDONED' ? 'ABANDONED' : 'NOT_ABANDONED';
+}
+
 // Bloquea la notificación reclamada y verifica que el claim siga vigente. El
 // bloqueo impide que `recoverExpiredSending` la pase a AMBIGUOUS mientras se
 // está invocando al proveedor.
 async function lockValidClaim(
   tx: Prisma.TransactionClient,
   target: RecoveryNotificationTarget,
-  now: Date,
-): Promise<void> {
+): Promise<Date> {
   const rows = await tx.$queryRaw<
     Array<{ status: string; claimedAt: Date | null; leaseExpiresAt: Date | null }>
   >`
@@ -173,15 +234,18 @@ async function lockValidClaim(
       : row?.leaseExpiresAt
         ? new Date(row.leaseExpiresAt)
         : null;
+  // The notification row lock is held before the lease clock is sampled.
+  const authorizedAt = new Date();
   if (
     !row ||
     row.status !== 'SENDING' ||
     !claimedAt ||
     !leaseExpiresAt ||
-    leaseExpiresAt.getTime() <= now.getTime()
+    leaseExpiresAt.getTime() <= authorizedAt.getTime()
   ) {
     throw new NotificationClaimInvalid();
   }
+  return leaseExpiresAt;
 }
 
 class EmailSendDeadlineExceeded extends Error {
@@ -277,6 +341,11 @@ async function persistAuthorizedResult(
       await updateAttemptOrThrow(tx, target, 'SENT', 'SENT');
       return;
     case 'SIMULATED':
+      // Simulación sin envío real (mock de desarrollo): la notificación queda
+      // SIMULATED y el intento se cierra como FAILED (no SENT), de modo que
+      // ambos estados son coherentes y el intento no queda PENDING para
+      // siempre. No se crea ningún enlace entregable: el descarte posterior se
+      // encarga de invalidar el token emitido.
       await updateNotificationOrThrow(
         tx,
         target,
@@ -289,6 +358,7 @@ async function persistAuthorizedResult(
         },
         'SENDING',
       );
+      await updateAttemptOrThrow(tx, target, 'FAILED', 'FAILED');
       return;
     case 'REJECTED_CONFIRMED':
       await updateNotificationOrThrow(
@@ -322,13 +392,16 @@ async function persistAuthorizedResult(
       );
       return;
     case 'NOT_CONFIGURED':
-      // No hubo llamada externa: vuelve a PENDING para un futuro despacho
-      // cuando se configure un proveedor.
+      // No hubo llamada externa porque el proveedor no está configurado. Se
+      // cierra la notificación como BLOCKED/NO_PROVIDER y el intento como
+      // FAILED/FAILED: no es un envío aceptado ni debe quedar PENDING para que
+      // el scheduler la reclame en cada vuelta rotando enlaces sin enviar nada.
+      // Un intento nuevo puede crearse cuando exista un proveedor operativo.
       await updateNotificationOrThrow(
         tx,
         target,
         {
-          status: 'PENDING',
+          status: 'BLOCKED',
           provider: result.provider,
           externalId: null,
           errorCode: 'NO_PROVIDER',
@@ -337,8 +410,33 @@ async function persistAuthorizedResult(
         },
         'SENDING',
       );
+      await updateAttemptOrThrow(tx, target, 'FAILED', 'FAILED');
       return;
   }
+}
+
+// Un enlace emitido para un envío que no llegó al cliente no debe quedar
+// activo: bloquearía el siguiente intento de recuperación hasta su vencimiento
+// (24 h). Sólo se conserva cuando el correo pudo llegar —aceptación confirmada
+// o resultado incierto— porque en el caso ambiguo el proveedor pudo haberlo
+// aceptado antes del fallo.
+export function keepsRecoveryLink(status: EmailSendResult['status']): boolean {
+  return status === 'SENT_CONFIRMED' || status === 'OUTCOME_UNKNOWN';
+}
+
+// Invalida (no borra) el token emitido en esta preparación. Es idempotente: si
+// ya se consumió o no existe, el conteo es 0 y la transacción continúa. Corre
+// dentro de la transacción del despacho, así que la invalidación y el resultado
+// persistido se confirman o revierten juntos.
+async function discardUndeliveredLink(
+  tx: Prisma.TransactionClient,
+  target: RecoveryNotificationTarget,
+  tokenHash: string,
+): Promise<void> {
+  await tx.abandonToken.updateMany({
+    where: { tokenHash, cartId: target.cartId, tenantId: target.tenantId, used: false },
+    data: { used: true },
+  });
 }
 
 function toOutcome(result: EmailSendResult): AuthorizedSendOutcome {
@@ -516,13 +614,18 @@ export function createNotificationDispatchRepository(db: PrismaClient) {
       target: RecoveryNotificationTarget,
       now: Date,
       leaseMs: number,
-    ): Promise<'GRANTED' | 'MISSING' | 'SKIPPED'> {
+    ): Promise<'GRANTED' | 'MISSING' | 'NOT_RECOVERABLE' | 'SKIPPED'> {
       if (!target.storeId) {
         return 'SKIPPED';
       }
       try {
         return await db.$transaction(
-          async (tx): Promise<'GRANTED' | 'MISSING' | 'SKIPPED'> => {
+          async (tx): Promise<'GRANTED' | 'MISSING' | 'NOT_RECOVERABLE' | 'SKIPPED'> => {
+            const cart = await lockAbandonmentCart(tx, {
+              cartId: target.cartId,
+              tenantId: target.tenantId,
+              storeId: target.storeId,
+            });
             const active = await lockConsentRow(tx, target);
             const consent = consentFromRaw(active?.contactJson ?? null);
             if (consent === 'MISSING') {
@@ -541,6 +644,43 @@ export function createNotificationDispatchRepository(db: PrismaClient) {
               );
               await updateAttemptOrThrow(tx, target, 'BLOCKED', 'NO_CONSENT');
               return 'MISSING';
+            }
+
+            if (!cart || cart.status !== 'ABANDONED') {
+              await updateNotificationOrThrow(
+                tx,
+                target,
+                {
+                  status: 'BLOCKED',
+                  provider: 'none',
+                  externalId: null,
+                  errorCode: 'CART_NOT_ABANDONED',
+                  claimedAt: null,
+                  leaseExpiresAt: null,
+                },
+                'PENDING',
+              );
+              await updateAttemptOrThrow(tx, target, 'FAILED', 'FAILED');
+              return 'NOT_RECOVERABLE';
+            }
+
+            // Idempotencia por carrito: mientras otro intento del mismo carrito
+            // tenga una notificación SENDING con lease vigente, no se reclama
+            // una segunda. El advisory/Cart y CheckoutSession ACTIVE serializan
+            // esta decisión entre instancias; carritos distintos no comparten
+            // esos locks ni filas.
+            const otherInFlight = await tx.notificationLog.count({
+              where: {
+                tenantId: target.tenantId,
+                cartId: target.cartId,
+                type: 'RECOVERY_EMAIL',
+                status: 'SENDING',
+                NOT: { id: target.id },
+                OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { gt: now } }],
+              },
+            });
+            if (otherInFlight > 0) {
+              return 'SKIPPED';
             }
 
             const claimed = await tx.notificationLog.updateMany({
@@ -574,13 +714,16 @@ export function createNotificationDispatchRepository(db: PrismaClient) {
       target: RecoveryNotificationTarget,
       send: (signal: AbortSignal) => Promise<EmailSendResult>,
       options: { timeoutMs: number },
+      prepare?: (tx: DispatchTransaction) => Promise<PreparedDispatch | void>,
     ): Promise<AuthorizedSendOutcome> {
       if (!target.storeId) {
-        return { kind: 'AUTHORIZATION_FAILED' };
+        return { kind: 'AUTHORIZATION_FAILED', stage: 'CLAIM' };
       }
       let sendStarted = false;
+      let preparing = false;
+      let preparedInTx: PreparedDispatch | void = undefined;
       const externalResult: { value: EmailSendResult | null } = { value: null };
-      const authorizationNow = new Date();
+      const claimStartedAt = new Date();
 
       try {
         return await db.$transaction(
@@ -592,6 +735,11 @@ export function createNotificationDispatchRepository(db: PrismaClient) {
               `SET LOCAL statement_timeout = '${NOTIFICATION_DISPATCH_TX_TIMEOUT_MS}ms'`,
             );
 
+            const cart = await lockAbandonmentCart(tx, {
+              cartId: target.cartId,
+              tenantId: target.tenantId,
+              storeId: target.storeId,
+            });
             const active = await lockConsentRow(tx, target);
             const consent = consentFromRaw(active?.contactJson ?? null);
             if (consent === 'MISSING') {
@@ -605,6 +753,7 @@ export function createNotificationDispatchRepository(db: PrismaClient) {
                   provider: 'none',
                   externalId: null,
                   errorCode: 'NO_CONSENT',
+                  claimedAt: null,
                   leaseExpiresAt: null,
                 },
                 'SENDING',
@@ -613,9 +762,130 @@ export function createNotificationDispatchRepository(db: PrismaClient) {
               return { kind: 'BLOCKED' };
             }
 
+            if (!cart || cart.status !== 'ABANDONED') {
+              // El carrito se recuperó o venció entre el claim y la
+              // autorización final. No se envía ni se rota un enlace nuevo.
+              await updateNotificationOrThrow(
+                tx,
+                target,
+                {
+                  status: 'BLOCKED',
+                  provider: 'none',
+                  externalId: null,
+                  errorCode: 'CART_NOT_ABANDONED',
+                  claimedAt: null,
+                  leaseExpiresAt: null,
+                },
+                'SENDING',
+              );
+              await updateAttemptOrThrow(tx, target, 'FAILED', 'FAILED');
+              return { kind: 'BLOCKED', reason: 'CART_NOT_ABANDONED' };
+            }
+
             // El claim debe seguir vigente: si el lease venció o la fila ya no
             // está en SENDING, no se invoca al proveedor.
-            await lockValidClaim(tx, target, authorizationNow);
+            const leaseExpiresAt = await lockValidClaim(tx, target);
+
+            // Preparación autorizada del contenido (emisión del enlace de
+            // recuperación). Corre bajo el mismo lock y dentro de esta
+            // transacción, después de la autorización final y antes de marcar
+            // el envío como iniciado: la invalidación de enlaces anteriores y la
+            // creación del nuevo se confirman o revierten con el claim. Si
+            // falla, la transacción revierte, el claim vuelve a PENDING y queda
+            // demostrado que no hubo llamada externa.
+            if (prepare) {
+              preparing = true;
+              try {
+                preparedInTx = await prepare(tx);
+              } catch (err) {
+                if (err instanceof ActiveAbandonTokenError) {
+                  preparing = false;
+                  const currentConsent = consentFromRaw(
+                    (await lockConsentRow(tx, target))?.contactJson ?? null,
+                  );
+                  if (currentConsent === 'MISSING') {
+                    await updateNotificationOrThrow(
+                      tx,
+                      target,
+                      {
+                        status: 'BLOCKED',
+                        provider: 'none',
+                        externalId: null,
+                        errorCode: 'NO_CONSENT',
+                        claimedAt: null,
+                        leaseExpiresAt: null,
+                      },
+                      'SENDING',
+                    );
+                    await updateAttemptOrThrow(tx, target, 'BLOCKED', 'NO_CONSENT');
+                    return { kind: 'BLOCKED', reason: 'NO_CONSENT' };
+                  }
+                  if ((await cartRecoverability(tx, target)) !== 'ABANDONED') {
+                    await updateNotificationOrThrow(
+                      tx,
+                      target,
+                      {
+                        status: 'BLOCKED',
+                        provider: 'none',
+                        externalId: null,
+                        errorCode: 'CART_NOT_ABANDONED',
+                        claimedAt: null,
+                        leaseExpiresAt: null,
+                      },
+                      'SENDING',
+                    );
+                    await updateAttemptOrThrow(tx, target, 'FAILED', 'FAILED');
+                    return { kind: 'BLOCKED', reason: 'CART_NOT_ABANDONED' };
+                  }
+                  await updateNotificationOrThrow(
+                    tx,
+                    target,
+                    {
+                      status: 'PENDING',
+                      provider: 'none',
+                      externalId: null,
+                      errorCode: 'ACTIVE_TOKEN',
+                      claimedAt: null,
+                      leaseExpiresAt: null,
+                    },
+                    'SENDING',
+                  );
+                  return { kind: 'SKIPPED_ACTIVE_TOKEN' };
+                }
+                throw err;
+              }
+              preparing = false;
+            }
+
+            // Reafirma el alcance y el estado después de preparar el enlace. El
+            // Cart FOR SHARE adquirido al inicio sigue vigente, por lo que un
+            // cambio de estado concurrente no puede confirmarse antes del envío.
+            // Si el carrito no es recuperable, se cierran ambos registros y se
+            // descarta el enlace en esta transacción.
+            if ((await cartRecoverability(tx, target, { lock: true })) !== 'ABANDONED') {
+              await updateNotificationOrThrow(
+                tx,
+                target,
+                {
+                  status: 'BLOCKED',
+                  provider: 'none',
+                  externalId: null,
+                  errorCode: 'CART_NOT_ABANDONED',
+                  claimedAt: null,
+                  leaseExpiresAt: null,
+                },
+                'SENDING',
+              );
+              await updateAttemptOrThrow(tx, target, 'FAILED', 'FAILED');
+              if (preparedInTx?.tokenHash) {
+                await discardUndeliveredLink(tx, target, preparedInTx.tokenHash);
+              }
+              return { kind: 'BLOCKED', reason: 'CART_NOT_ABANDONED' };
+            }
+
+            if (leaseExpiresAt.getTime() <= Date.now()) {
+              throw new NotificationClaimInvalid();
+            }
 
             sendStarted = true;
             let classified: EmailSendResult;
@@ -629,6 +899,13 @@ export function createNotificationDispatchRepository(db: PrismaClient) {
             externalResult.value = classified;
 
             await persistAuthorizedResult(tx, target, classified);
+            // El enlace emitido en esta preparación sólo sobrevive cuando el
+            // correo pudo llegar al cliente. Con rechazo definitivo, proveedor
+            // no configurado o simulación se invalida: ese enlace nunca llegó y
+            // bloquearía el siguiente intento hasta su vencimiento (24 h).
+            if (preparedInTx?.tokenHash && !keepsRecoveryLink(classified.status)) {
+              await discardUndeliveredLink(tx, target, preparedInTx.tokenHash);
+            }
             return toOutcome(classified);
           },
           {
@@ -643,8 +920,11 @@ export function createNotificationDispatchRepository(db: PrismaClient) {
         // la fila queda en SENDING (claim confirmado) y el lease la llevará a
         // AMBIGUOUS; nunca a PENDING.
         if (!sendStarted) {
-          await releaseUnstartedClaim(db, target, authorizationNow);
-          return { kind: 'AUTHORIZATION_FAILED' };
+          await releaseUnstartedClaim(db, target, claimStartedAt);
+          return {
+            kind: 'AUTHORIZATION_FAILED',
+            stage: preparing ? 'PREPARATION' : 'CLAIM',
+          };
         }
         if (externalResult.value?.status === 'SENT_CONFIRMED') {
           return {
