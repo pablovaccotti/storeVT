@@ -152,9 +152,32 @@ como tal (sin afirmaciones de certificación legal).
   reembolsos) y reutiliza la liberación de reservas existente. Confirmar una
   transferencia es una constatación manual (no hay integración de pagos) y
   exige pedido/pago `PENDING`; rechazarla exige motivo y no libera stock por
-  sí sola. Todo queda en `OrderEvent` con actor, estados, motivo y fecha.
-- La respuesta incluye contacto y dirección del comprador, por lo que queda
-  limitada a roles internos del tenant y no se expone en el storefront.
+  sí sola. El cobro en efectivo (D55) solo se registra desde el panel con
+  confirmación explícita sobre un pedido ya confirmado y pago `PENDING`, con
+  `FOR UPDATE`, actualización condicional y evento atómico
+  `payment.cash_collected`; no cambia el estado del pedido ni el stock. Todo
+  queda en `OrderEvent` con actor, estados, motivo y fecha.
+- **Configuración de pagos manuales (D55):** `StorePaymentConfig` por tienda
+  (efectivo/transferencia habilitados y datos de transferencia) se administra
+  con OWNER/ADMIN + CSRF; nunca se auditan alias, titular ni instrucciones en
+  `AuditLog`. La actualización bloquea la tienda con `FOR UPDATE`, guarda la
+  configuración y registra `payment.settings_updated` con `insertAuditTx` en la
+  misma transacción: si falla la auditoría, se revierte el cambio. El storefront
+  expone solo métodos habilitados y los datos de
+  transferencia cuando corresponde; servidor rechaza métodos deshabilitados en
+  checkout y al crear el pedido con `PAYMENT_METHOD_UNAVAILABLE`. Esos pasos
+  (`PAYMENT` y `REVIEW`) y la creación del pedido bloquean la tienda con
+  `FOR SHARE` antes de validar la configuración, serializándolos contra un
+  cambio concurrente. Pruebas reales en PostgreSQL del TEST aislado
+  (`payments-admin.test.ts`, D58) cubren ambas direcciones: el `PUT` espera al
+  `FOR SHARE` de checkout/pedido y, mientras el `PUT` retiene `FOR UPDATE`
+  sobre `store_payment_configs`, `PATCH /checkout` (`PAYMENT` y `REVIEW`) y
+  `POST /checkout/order` esperan el `FOR SHARE` sobre `stores` (verificado en
+  `pg_stat_activity`) y al liberarse responden `422 PAYMENT_METHOD_UNAVAILABLE`
+  sin crear pedido. Mercado Pago sigue rechazado. La respuesta incluye contacto
+  y dirección del comprador, por
+  lo que queda limitada a roles internos del tenant y no se expone en el
+  storefront.
 - **Abandono:** `AbandonToken` con hash, vencimiento 24 h y consumo
   transaccional de un solo uso. Hay endpoints públicos de consumo y endpoint
   administrativo de barrido manual, ambos acotados por tenant/tienda. Falta
@@ -166,22 +189,46 @@ como tal (sin afirmaciones de certificación legal).
 - Recuperación de contraseña y verificación de email (requiere proveedor).
 - Pagos reales: Mercado Pago, verificación de firma de webhooks, idempotencia,
   conciliación y reembolsos. No debe almacenarse ningún dato de tarjeta.
-- Suite API/E2E: la API reportó **204/204** en una base aislada, pero el E2E de
-  navegador sigue pendiente.
-- Checkout de producción: tarifas reales cargadas y probadas; la migración de
-  zonas debe aplicarse en DEV/TEST con autorización.
+- Suite API/E2E: la última evidencia verificada es la suite completa de API del
+  2026-12-21 (**57 archivos / 844 tests** en TEST aislado, tras D58; ver
+  `docs/PROGRESS.md`). El E2E de
+  navegador sigue pendiente porque no hay framework instalado ni decisión para
+  agregar Playwright; no asumir resultados de ejecuciones previas.
+- Checkout de producción: faltan tarifas reales cargadas y probadas, datos
+  comerciales/Geoapify/WhatsApp y zonas reales; las migraciones 20–23 se
+  aplicaron solo en TEST aislado, no en shared TEST/DEV/PROD (requieren
+  autorización y backup). `/ready` y la guardia de arranque de producción
+  están implementados localmente, pero no hay infraestructura ni build
+  productivo verificado.
 - Reservas con vencimiento parcial: si solo vencen algunas, la confirmación se
   bloquea con `ORDER_RESERVATION_EXPIRED` pero el pedido sigue `PENDING` con
   las reservas restantes. Falta definir la política operativa (resolver,
   cancelar o esperar) y no debe automatizarse sin aprobación.
-- Cobro en efectivo: confirmar deja `paymentStatus = PENDING` (cobro al
-  retirar) y no existe una acción para registrar el cobro. Falta decisión de
-  negocio; no debe marcarse `APPROVED` por conveniencia.
+- Funciones D55 (cobro en efectivo y configuración de pagos por tienda):
+  implementadas y cubiertas por pruebas locales/API y por la suite completa
+  (ver `docs/PROGRESS.md`); las observaciones de la auditoría estática D55
+  (auditoría transaccional, serialización con `FOR UPDATE`/`FOR SHARE`,
+  liveness/readiness acotados, etiqueta admin, pruebas de roles) quedaron
+  corregidas en D56. Faltan E2E de navegador, segunda auditoría/lectura
+  independiente y commit. No hay pagos automáticos reales (Mercado Pago) ni
+  conciliación bancaria.
 - Endurecimiento Fase 9: RLS como defensa en profundidad, rotación de
   secretos, copia externa de backups y prueba de recuperación ante fallo;
-  monitoreo y revisión de dependencias (`npm audit` con 7 avisos heredados
-  registrados en PROGRESS). Los backups post-migración locales están
-  verificados por TOC, pero no restaurados.
+  monitoreo/alertas y revisión de dependencias con `npm audit` (D57: revisión
+  hecha sin `--force`; quedan 3 high / 0 critical en producción por cadena
+  `prisma`/`effect` y 2 critical dev `vitest`/`tinypool` + 1 moderate en el
+  audit completo, con correcciones automáticas que exigen upgrades mayores no
+  aplicados). Además la resolución instalada deja `prisma` CLI y cliente
+  generado en 7.10.1 frente a `@prisma/client` y `@prisma/adapter-pg` 7.10.0:
+  desalineación de parche no soportada oficialmente (D58), pendiente de
+  alinear con autorización y `prisma generate` antes de verificar el build de
+  producción. Los backups post-migración locales están
+  verificados por TOC, pero no restaurados. La guardia de configuración de
+  producción (`assertProductionConfigReady`, incluida la validación de hosts
+  locales/IPv6) y `/ready` (sondeo acotado a 2 s; `/health` no espera a la base y
+  reporta el último estado conocido) están implementados; el despliegue real,
+  TLS, orquestación y checklist completa siguen pendientes
+  (`docs/DEPLOYMENT.md`, `docs/OPERATIONS.md`, `docs/LAUNCH_CHECKLIST.md`).
 
 ## 7. Higiene permanente
 

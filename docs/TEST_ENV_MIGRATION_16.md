@@ -241,3 +241,48 @@ suites HTTP.
   alteraron las pruebas.
 - `npx prisma migrate status` final: "Database schema is up to date!".
 - DEV y la TEST compartida de 5432 no se tocaron y siguen en 15/15.
+
+## 13. Addendum 2026-12-17: migración 20 (tema de tienda) y harness H1–H3
+
+- **TEST aislado (5433):** se aplicó `prisma migrate deploy` para
+  `20261218120000_store_theme_preset` (D52), pasando a **20/20 migraciones y 27
+  tablas públicas**. La aplicación fue directa, sin dump/restauración previa
+  de esta base descartable; no se tocaron shared TEST (5432, 19/19), DEV
+  (última evidencia 16/16) ni PROD (no definido). No hay backup de la
+  migración 20 para esos entornos.
+- **Cambio de schema:** `stores.themePreset TEXT NOT NULL DEFAULT 'storevt'`
+  con `CHECK (themePreset IN ('storevt','emerald','amber'))`. La API pública
+  expone el preset controlado; el admin lo edita en `/apariencia` con rol
+  OWNER/ADMIN y auditoría `store.updated`.
+- **Harness PostgreSQL H1/H2/H3 (D53):** validación focalizada en TEST aislado
+  con 5 archivos PostgreSQL (42/42) y, tras agregar serialización por cliente
+  al guard H1, 2 archivos H1 (9/9). H1 mantiene una ventana TOCTOU entre la
+  verificación del lock de control y la sentencia reenviada, y no es fencing
+  de base; H2 usa manifiestos por fila y conserva identidad/tienda/auditoría
+  en scopes de catálogo; H3 cubre rollback y concurrencia reales. No se validó
+  en shared TEST, CI efímero ni PROD.
+- **Estado:** cambios locales sin commit ni auditoría independiente pendiente
+  de cierre. Ver `docs/PROGRESS.md` y `docs/ROADMAP.md`.
+
+## 14. Addendum 2026-12-19: migraciones 21–22 (al menos un OWNER, B8.1-R3)
+
+- **TEST aislado (5433):** se aplicaron `20261219120000_membership_requires_owner`
+  y `20261219130000_fix_owner_trigger_function` (D54), pasando a **22/22
+  migraciones y 27 tablas públicas**. Ambas se aplicaron solo al TEST aislado,
+  que es descartable; no se tocaron shared TEST (5432, 19/19), DEV (última
+  evidencia 16/16) ni PROD (no definido). No hay backup de estas migraciones
+  para esos entornos porque no se aplicaron allí.
+- **Migración 21:** preflight aborta si algún tenant no tiene exactamente un
+  OWNER (en TEST aislado: 2 tenants, 0 inválidos); crea
+  `enforce_tenant_has_owner()` y los triggers de constraint diferidos
+  `tenants_require_owner` y `memberships_require_tenant_owner`. El alta
+  atómica tenant + OWNER y la transferencia degradar→promover siguen válidas;
+  el borrado completo del tenant se permite.
+- **Migración 22:** corrige la función de la migración 21 para no evaluar
+  `OLD`/`NEW` en ramas ajenas a `UPDATE`; no cambia triggers ni datos. Se
+  mantuvo como migración separada porque la 21 ya estaba aplicada.
+- **Validación:** pruebas PostgreSQL focalizadas (9 archivos, 108/108; archivo
+  de membresías 34/34) y suite API completa (55 archivos, 811/811, `EXIT=0`)
+  en TEST aislado; además `reservation` + `test-fixtures-unit` 29/29 tras
+  corregir las tres fallas iniciales. Ver `docs/PROGRESS.md`. Sigue sin haber
+  auditoría independiente ni validación en shared TEST/CI/PROD.

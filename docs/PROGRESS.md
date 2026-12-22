@@ -1,5 +1,369 @@
 # Bitácora de progreso
 
+## 2026-12-21 - D63: recuperación integral, cierre de bloques y commits locales
+
+- **Alcance**: revisión integral del estado real, corrección de problemas
+  detectados, separación de hunks por bloque, verificación focalizada y
+  creación de commits locales pequeños. Sin push. No se tocaron shared TEST
+  (5432), DEV ni PROD; las pruebas PostgreSQL se ejecutaron solo contra el TEST
+  aislado (`127.0.0.1:5433`, `ecommerce_saas_test`, perfil `local-isolated`).
+  El archivo raíz `{` no se abrió, leyó, modificó ni incluyó.
+- **Commits locales**:
+  - `4bacca1` `feat(store): add per-store theme preset (D52)` (19 archivos).
+  - `d08d65b` `test(db): harden isolated PostgreSQL harness and enforce store owner invariant (D53-D54)` (41 archivos).
+  - `444676f` `feat(payments): add manual payment settings, cash collection and readiness (D55-D56)` (48 archivos).
+  - `508d7a2` `fix(cart): bound mutation transaction waits to avoid P2028` (1 archivo).
+  - `1ebad26` `feat(abandoned): add recovery dispatch scheduler, locks and tokens (R2/R5)` (26 archivos).
+  - `e831f68` `chore(deps): pin Prisma 7.10.1 and update audited lockfile (D57+D59)` (3 archivos).
+  - `da8f4fd` `chore(agents): document env and forbidden-file read permissions` (4 archivos).
+  - `1722875` `test(admin): stabilize report period test against current date` (1 archivo).
+- **Verificaciones reales por bloque**:
+  - D52: `npm test -w packages/validation` 68/68; admin `AppearancePage.test.tsx` 4/4; storefront `Layout.test.tsx` 3/3; `npm run typecheck` OK en los 5 workspaces; `npm run build` OK; API `tenants.test.ts` + `storefront-public.test.ts` 15/15 en TEST aislado.
+  - D53+D54: `npm run typecheck` OK; API focalizado 20 archivos, 284/284 en TEST aislado (guard, pool, fixtures, owner invariant, reservation, tenants, storefront, memberships, auth, cart, categories, imports, inventory, products, shipping-admin, tenant-isolation, checkout, order, admin-orders, notification-dispatch-postgres). Limitación: el worktree tenía D55 en `global-setup.ts`/`test-fixtures.ts` contra una base 23/28; la copia commiteada queda en 22/27 para el bloque aislado.
+  - D55+D56: `npm run typecheck` y `npm run build` OK; validation 68/68; admin 4 archivos 14/14; storefront 2 archivos 27/27; API 8 archivos 129/129 en TEST aislado (payments-admin, production-config, health, admin-orders-unit, checkout-view, checkout, order, admin-orders).
+  - P2028: `npm run typecheck` OK; API `cart.test.ts` 26/26.
+  - R2/R5: `npm run typecheck` y `npm run build` OK; admin `AbandonedPage.test.tsx` 22/22; API focalizado 11 archivos 245/245 en TEST aislado.
+  - D57+D59: `npm ls prisma @prisma/client @prisma/adapter-pg --depth=0` con los tres en 7.10.1; se mantiene la evidencia previa de D59 (typecheck/build/prisma generate) sin repetirla.
+  - Estabilización: admin `ReportsPage.test.tsx` 10/10.
+- **Separación de cambios**: los hunks de D52, D53+D54, D55+D56 y P2028 se aislaron desde HEAD con edición selectiva de blobs, sin modificar el working tree. Se excluyeron de cada commit los cambios de bloques posteriores (p. ej. `StorePaymentConfig` fuera de D53+D54; scheduler/R2 fuera de D55+D56; P2028 fuera de R2/R5).
+- **Pendientes**: no se hizo push; la documentación acumulativa y las fichas de agentes quedaron registradas en commits separados. No se repitieron auditorías D58/D59. El TEST aislado sigue en 23/23 migraciones y 28 tablas; shared TEST (19/19), DEV (16/16) y PROD (no definido) no se tocaron.
+
+## 2026-12-21 - Cierre de observaciones D56/D57: email `none`, hosts locales, concurrencia PostgreSQL y compatibilidad Prisma (D58)
+
+- **Alcance**: cierre acotado de las observaciones del dictamen D56/D57 sin
+  reabrir bloques ya auditados. Trabajo local sin commit ni push; sin cambios
+  de código de producción, schema, migraciones, `package.json` ni
+  `package-lock.json`; shared TEST (5432), DEV y PROD no se tocaron. La
+  migración 23 sigue solo en TEST aislado (23/23 migraciones, 28 tablas) y no
+  se ejecutaron migraciones, seeds, backups ni restores.
+- **Cambios por archivo**:
+  - `apps/api/tests/payments-admin.test.ts`: tres pruebas nuevas inversas de
+    concurrencia contra PostgreSQL real del TEST aislado (`127.0.0.1:5433`,
+    `TEST_DB_PROFILE=local-isolated`, base `ecommerce_saas_test`). Conserva la
+    prueba existente donde checkout/pedido con `FOR SHARE` mantienen bloqueado
+    el `PUT` de pagos. Las nuevas invierten la carrera: una transacción de
+    prueba retiene `FOR UPDATE` sobre `store_payment_configs`; el `PUT` de
+    pagos avanza, toma `FOR UPDATE` sobre `stores` y queda esperando en el
+    upsert. Verificado en `pg_stat_activity` (`wait_event_type='Lock'`, query
+    con `FOR SHARE` sobre `"stores"`), el `PATCH` de checkout en `PAYMENT`, el
+    `PATCH` de checkout en `REVIEW` y el `POST /checkout/order` quedan
+    esperando sin resolverse. Al liberar, el `PUT` responde `200` y la
+    operación pública responde `422 PAYMENT_METHOD_UNAVAILABLE`; en el intento
+    a `REVIEW` la sesión queda `ACTIVE`/`currentStep='PAYMENT'`/
+    `paymentMethod='cash'`, y en el alta de pedido la sesión queda
+    `ACTIVE`/`REVIEW` con 0 pedidos en el tenant. Helpers añadidos:
+    `setupLockProduct`, `prepareGuestCheckout`, `withPaymentConfigRowLock`,
+    `waitForConfigRowLockWait`, `waitForSharedStoreLockWait`; el fixture
+    expone `storeSlug`. Sin cambios en locks de producción.
+  - `.env.example`: comentarios de `EMAIL_PROVIDER=none` unificados con el
+    comportamiento real (creación `PENDING` con `provider='none'` y
+    `errorCode='NO_PROVIDER'`; scheduler con proveedor `none` omite la vuelta
+    completa sin lecturas ni escrituras y la fila permanece `PENDING`; si se
+    invoca el despacho y el proveedor devuelve `NOT_CONFIGURED`, la
+    notificación se cierra `BLOCKED/NO_PROVIDER` con intento `FAILED/FAILED`).
+    `mock` sigue prohibido en producción; no hay envío real.
+  - `docs/DEPLOYMENT.md`: §3 enumera todos los hosts locales/loopback
+    rechazados en producción (`localhost`, `*.localhost`, `localhost.`
+    normalizado, IPv4 `127.0.0.0/8`, `0.0.0.0`, IPv6 `::`/`::1`, IPv4
+    mapeada/compatible `::ffff:127.0.0.1`/`::127.0.0.1`, con o sin corchetes,
+    mayúsculas o punto final) y documenta ambos caminos de email `none`; §7
+    registra el residual exacto de `npm audit` y la desalineación Prisma
+    pendiente antes del build de producción (no verificado).
+  - `docs/OPERATIONS.md`: §2 punto 4 unifica email `none` (sin interpretar
+    `PENDING` como envío en curso ni `BLOCKED` como fallo transitorio); §7
+    registra residual de `npm audit`, pendiente de alineación Prisma y
+    verificación del build.
+  - `docs/DECISIONS.md`: corregida la frase histórica de D57 que daba a todo
+    `@prisma/*` como 7.10.1 (el cliente generado y CLI quedaron 7.10.1, pero
+    `@prisma/client` y `@prisma/adapter-pg` quedaron 7.10.0); agregada **D58**
+    con email `none`, hosts locales, evidencia de concurrencia bidireccional,
+    conclusión Prisma, residual `npm audit` y límites.
+  - `docs/BACKLOG.md` (deuda ítem 5 y encabezado de estado), `docs/ROADMAP.md`
+    (Fase 9 y ampliación local D58), `docs/SECURITY.md` (§5 cobertura de
+    concurrencia, §6 evidencia y nota Prisma) y `docs/LAUNCH_CHECKLIST.md`
+    (evidencia de suite y dependencias/Prisma): referencias obsoletas de
+    «7 avisos/vulnerabilidades» reemplazadas por el residual actual y nota de
+    alineación Prisma; checkboxes pendientes y «No cumplido» se mantienen.
+- **Pruebas ejecutadas con evidencia real (TEST aislado 127.0.0.1:5433)**:
+  - `payments-admin.test.ts` con las 2 primeras pruebas nuevas: **11/11** en
+    43,49 s (`%TEMP%\b840-payments-admin.txt`, exit 0; fixtures 77/77).
+  - Focalizada de 6 archivos afectados (`production-config`, `health`,
+    `payments-admin`, `checkout`, `order`, `checkout-view`): **6 archivos /
+    71 tests** en 257,77 s (`%TEMP%\b842-focused.txt`).
+  - `payments-admin.test.ts` final con las 3 pruebas nuevas (incluye `REVIEW`):
+    **12/12** en 19,29 s (`%TEMP%\b845-payments-admin.txt`, exit 0; fixtures
+    95/95 eliminados).
+  - Suite completa de API (`npx vitest run` en `apps/api`): **57 archivos /
+    844 tests** en verde, 450,94 s, exit 0
+    (`%TEMP%\b846-api-full.txt`). La corrida previa con las 2 primeras pruebas
+    nuevas había dado **57 archivos / 843 tests** en 608,29 s
+    (`%TEMP%\b843-api-full.txt`); tras agregar la prueba de `REVIEW` se
+    reejecutó la suite completa final.
+  - `npm run typecheck`: OK en los 5 workspaces (`@tienda-saas/api`,
+    `admin`, `storefront`, `shared`, `validation`; `%TEMP%\b844-typecheck.txt`).
+  - `npx prettier --check apps/api/tests/payments-admin.test.ts`: OK
+    (`%TEMP%\b844-prettier-ts.txt`). Los `.md` no siguen el formateo de
+    Prettier (warnings masivos preexistentes por wrapping); no se
+    reformatearon para no introducir diffs ajenos.
+  - `npm audit` de solo lectura (sin fix ni cambios de dependencias):
+    `--omit=dev` **3 high / 0 critical** (`prisma` → `@prisma/config` →
+    `effect`; fix automático propone `prisma@6.12.0`, incompatible, no
+    aplicado; `%TEMP%\b841-audit-prod.json`) y completo **6 avisos (2
+    critical, 3 high, 1 moderate)**: `vitest`/`tinypool` críticas y
+    `@vitest/mocker` moderada (fix propone `vitest@4.1.12`, salto mayor, no
+    aplicado; `%TEMP%\b841-audit-full.json`).
+- **Conclusión Prisma (`7.10.1` CLI/generado vs `7.10.0` cliente/adapter)**:
+  `package.json` declara `prisma`, `@prisma/client` y `@prisma/adapter-pg` con
+  `^7.10.0`; la resolución instalada dejó `prisma@7.10.1` (con
+  `@prisma/config@7.10.1` y `@prisma/engines@7.10.1`), cliente generado
+  `node_modules/.prisma/client@7.10.1` y `@prisma/client@7.10.0` /
+  `@prisma/adapter-pg@7.10.0` (con `@prisma/client-runtime-utils@7.10.0` y
+  `@prisma/driver-adapter-utils@7.10.0`). El peer `prisma: "*"` de
+  `@prisma/client` es opcional y npm no bloquea la instalación. La
+  documentación oficial consultada (guía de upgrade a v7 y
+  `https://www.prisma.io/docs/versioning-and-support`) indica que los paquetes
+  Prisma ORM se liberan juntos y que CLI y cliente deben actualizarse y
+  regenerarse en la misma release. Las notas de 7.10.1 corrigen un bug de
+  `$transaction` interactivo anidado y actualizan dependencias con avisos de
+  seguridad. Dictamen: misma rama 7.10.x y rangos `^7.10.0` son compatibles en
+  semver, pero la combinación de parches 7.10.1 (CLI/generado) con 7.10.0
+  (cliente/runtime/adapter) **no está soportada ni garantizada oficialmente** y
+  no se garantiza que incluya el fix de transacciones anidadas de 7.10.1. No se
+  observaron fallos en typecheck ni en las pruebas actuales. Pendiente alinear
+  los tres paquetes a 7.10.1 (o mismo parche exacto) con autorización separada,
+  actualizar lockfile y ejecutar `prisma generate`, verificando luego el build
+  de producción (no verificado con la combinación actual). No se modificaron
+  versiones ni se ejecutó `npm audit fix`.
+- **Aclaración histórica**: las menciones a «7 avisos/vulnerabilidades» en
+  entradas anteriores de esta bitácora (líneas históricas de la línea base
+  previa a D57) no describen el estado actual; el residual vigente es el de D57
+  verificado arriba (3 high prod / 6 avisos completos). `docs/BACKLOG.md` y
+  `docs/ROADMAP.md` ya reflejan el estado actual.
+- **Límites y pendientes**: sin E2E de navegador (Playwright no instalado),
+  integraciones reales, auditoría independiente, segunda lectura de ChatGPT ni
+  commit/push; producción no está lista ni verificada y los entornos shared
+  TEST/DEV/PROD no se verificaron en esta tarea.
+
+## 2026-12-20 - Endurecimiento de dependencias con `npm audit` (D57)
+
+- **Alcance**: trabajo local sin commit ni push; no se conectaron shared TEST
+  (5432), DEV ni PROD; no se tocó el archivo raíz `{` ni cambios locales ajenos.
+  Sin migraciones ni cambios de schema; la 23 sigue solo en TEST aislado
+  (23/23 migraciones, 28 tablas). No se agregaron dependencias directas ni se
+  modificaron `package.json`; solo `package-lock.json` y `node_modules`.
+- **Cambio**: `npm audit fix --omit=dev` y luego `npm audit fix`, **sin
+  `--force`**. Parcheados `multer` 2.5.0, `react-router`/`react-router-dom`
+  7.18.8, `prisma` CLI y cliente generado 7.10.1 mientras
+  `@prisma/client` y `@prisma/adapter-pg` quedaron 7.10.0 (desalineación de
+  parche documentada en D58), `body-parser` 2.4.0, `cross-spawn`
+  7.1.2, `deepmerge-ts` 8.0.2, `fast-uri` 3.1.9, `mysql2` 3.24.4, `vite`
+  7.3.8, `ws` 8.23.4 y `semver` 6.3.2, entre otros; se agregaron
+  `@prisma/debug`, `fsevents` y `sql-escaper` y se quitaron `denque`,
+  `seq-queue` y `sqlstring`.
+- **Riesgo residual**: `npm audit --omit=dev` queda en **3 high / 0 critical**
+  (cadena `prisma` → `@prisma/config` → `effect`; la corrección automática
+  requiere bajar a `prisma@6.12.0`, incompatible, no aplicada). `npm audit`
+  completo queda en **6 (2 critical, 3 high, 1 moderate)**: `vitest` y
+  `tinypool` críticas y `@vitest/mocker` moderada, cuya corrección sin
+  `--force` exige `vitest@4.1.12` (salto mayor no aplicado). Avisos
+  documentados en D57; no se afirma que no queden vulnerabilidades.
+- **Evidencia verificada**:
+  - `npm install` exit 0; `npx prisma generate` (7.10.1) exit 0; `npm run
+    typecheck` OK en los 5 workspaces.
+  - Validación **68/68**; storefront **11 archivos / 78 tests**; admin completo
+    en serie (`--fileParallelism=false`) **20 archivos / 122 tests**. Un pase
+    paralelo de admin tuvo 4 fallas en 2 archivos que pasaron focalizadas
+    (26/26) y en serie (122/122).
+  - API `checkout.test.ts` reejecutada en TEST aislado: **24/24** (80,7 s,
+    exit 0) tras un timeout aislado por una pausa de reloj del entorno de
+    ~17 min en una corrida anterior.
+  - Suite completa de API en TEST aislado (`npx vitest run`): **57 archivos /
+    841 tests** en verde (715,82 s, exit 0), posterior a la actualización de
+    dependencias y a la última corrección de `package-lock.json`.
+- **Pendientes/limitaciones**: sin E2E de navegador (Playwright no instalado y
+  requiere decisión), sin auditoría independiente real, segunda lectura de
+  ChatGPT ni commit. Producción no está verificada ni lista; shared TEST/DEV/
+  PROD no se tocaron.
+
+## 2026-12-20 - Readiness, guarda de producción y correcciones de auditoría D55 (D56)
+
+- **Alcance**: trabajo local sin commit ni push; no se conectaron shared TEST
+  (5432), DEV ni PROD; no se tocó el archivo raíz `{` ni cambios locales ajenos.
+  No hubo migraciones nuevas: la 23 sigue aplicada solo al TEST aislado
+  (`127.0.0.1:5433`, `ecommerce_saas_test`, 23/23 migraciones, 28 tablas).
+- **Salud y arranque (D56)**: `/api/v1/health` es liveness sin consulta a la
+  base (200, `db` = último estado conocido por `/ready`, inicialmente `down`);
+  `/api/v1/ready` sondea PostgreSQL con timeout de 2 s y responde 200/503 sin
+  detalles internos; pool sin harness con `connectionTimeoutMillis` 5 s; ambos
+  con `Cache-Control: no-store`. Contratos en `shared`/`validation`.
+  `assertProductionConfigReady(env)` se ejecuta antes de `createApp()` solo en
+  `NODE_ENV=production`: DATABASE_URL PostgreSQL, CORS/storefront HTTPS no
+  local, rechazo de `EMAIL_PROVIDER=mock`, sin exponer valores; detección
+  robusta de hosts locales (localhost/`*.localhost`, `127.0.0.0/8`, `0.0.0.0`,
+  `::`, `::1`, IPv4 mapeada/compatible).
+- **Auditoría D55 (dictamen estático «APROBADO CON OBSERVACIONES», 3 MEDIO y 3 BAJO)**:
+  - `updatePaymentSettings` ahora ejecuta el lock `FOR UPDATE` de la tienda, el
+    upsert y `identity.insertAuditTx` en una sola transacción; un fallo de
+    auditoría revierte la configuración.
+  - Checkout (`PAYMENT`/`REVIEW`) y creación de pedido (incluida la rama de claim
+    fallido) toman `FOR SHARE` sobre la fila de la tienda antes de validar la
+    configuración de pagos, serializándose contra el `PUT` concurrente.
+  - `/health` ya no espera a la base, `/ready` y `checkDatabase()` tienen timeout
+    acotado, pool con timeout de conexión.
+  - `EVENT_LABELS` admin incluye `payment.cash_collected`.
+  - Pruebas nuevas de rollback de auditoría, STAFF 403/ADMIN permitido y
+    serialización por lock.
+- **Evidencia verificada**:
+  - Prettier exit 0 en archivos tocados; `npm run typecheck` OK (5 workspaces).
+  - Limpieza de manifiesto propio de corrida interrumpida: `LIMPIADOS 62
+    AUSENTES 0`, `MANIFIESTOS ELIMINADOS 1`.
+  - API focalizada en TEST aislado (`health`, `production-config`,
+    `payments-admin`, `checkout`, `order`, `checkout-view`): **69/69** (6
+    archivos); `payments-admin`: 9/9.
+  - Suite completa de API en TEST aislado: **57 archivos / 841 tests** en verde
+    (`npx vitest run`, 486 s).
+  - Admin suite completa en serie (`--fileParallelism=false`): **20 archivos /
+    122 tests** en verde; storefront completo: **11 archivos / 78 tests**;
+    validación: **68/68**. Un pase paralelo previo de admin tuvo 4 fallas en 2
+    archivos que pasaron focalizadas (26/26) y en serie.
+- **Pendientes/limitaciones**: sin E2E de navegador (Playwright no instalado y
+  requiere decisión), sin proveedor real de pagos/email, sin auditoría
+  independiente real, segunda lectura de ChatGPT ni commit. Producción no está
+  verificada ni lista; shared TEST/DEV/PROD no se tocaron.
+
+## 2026-12-19 - Cobro en efectivo y configuración de pagos manuales por tienda (D55)
+
+- **Alcance**: trabajo local sin commit ni push; no se conectaron shared TEST
+  (5432), DEV ni PROD y no se tocó el archivo raíz `{` ni cambios locales
+  ajenos. La migración 23 se aplicó únicamente al TEST aislado
+  (`127.0.0.1:5433`, `ecommerce_saas_test`, 23/23 migraciones y 28 tablas).
+- **Pagos manuales por tienda (D55)**: modelo `StorePaymentConfig` / tabla
+  `store_payment_configs`, migración
+  `20261219140000_store_payment_settings`, validación Zod
+  `storePaymentSettingsInputSchema`, endpoints admin `GET`/`PUT
+  /tenants/:tenantId/stores/:storeId/payment` (OWNER/ADMIN, CSRF en `PUT`,
+  auditoría `payment.settings_updated`), configuración pública en checkout y
+  pedidos, rechazo server-side 422 `PAYMENT_METHOD_UNAVAILABLE` de medios
+  deshabilitados en `PAYMENT`, `REVIEW` y creación del pedido, y UI de
+  checkout/pedido con alias/CBU, titular e instrucciones sin simular cobros.
+  Admin `/pagos` + enlace en navegación, con manejo de respuestas obsoletas y
+  errores sin valores por defecto engañosos.
+- **Cobro en efectivo**: `AdminOrderActions.canCollectCash`, servicio
+  `collectAdminCash` con `FOR UPDATE`, endpoint
+  `POST /tenants/:tenantId/orders/:orderId/payment/cash/collect` bajo rol
+  `manage`, evento `payment.cash_collected` atómico y confirmación explícita en
+  `OrderActionsPanel`; no altera stock ni estado del pedido.
+- **Validación ejecutada**:
+  - `npx prisma generate` OK y `npm run typecheck` OK en los 5 workspaces.
+  - Admin focalizado (`PaymentSettingsPage`, `OrderActionsPanel`,
+    `OrderDetailPage`): **12/12** (3 archivos); storefront focalizado
+    (`CheckoutPage`, `OrderPage`): **27/27** (2 archivos); validación:
+    **66/66**.
+  - API focalizada en TEST aislado: `payments-admin` + `checkout-view` +
+    `checkout` + `order`: **51/51** (4 archivos);
+    `admin-orders-unit` + `admin-orders`: **57/57** (2 archivos).
+  - `prisma migrate deploy` sobre TEST aislado: **23/23** migraciones.
+- **Pendientes/limitaciones**: Prettier y typecheck se completaron el
+  2026-12-20 y la suite API completa se verificó en verde ese día (ver entrada
+  siguiente); sin E2E de navegador, proveedor real de pagos/email, auditoría
+  independiente ni commit. No se modificó shared TEST/DEV/PROD.
+
+## 2026-12-19 — B8.1-R3: al menos un OWNER por comercio y correcciones de suite
+
+- **Alcance**: trabajo local sin commit ni push; no se conectaron DEV ni PROD,
+  no se tocó el archivo raíz `{` ni se reemplazaron cambios locales ajenos. Las
+  migraciones 21–22 se aplicaron únicamente al TEST aislado (`127.0.0.1:5433`,
+  `ecommerce_saas_test`); shared TEST (5432), DEV y PROD no se tocaron.
+- **B8.1-R3 (D54)**: se implementó la opción (b) de D45 con triggers de
+  constraint diferidos `tenants_require_owner` y
+  `memberships_require_tenant_owner` y la función `enforce_tenant_has_owner()`.
+  Al commit, todo tenant existente debe conservar exactamente un OWNER: se
+  rechazan alta directa de tenant sin OWNER, eliminación o degradación del
+  último OWNER y traslado de membresía que deje sin OWNER al tenant origen. Se
+  permiten el alta atómica tenant + OWNER, la transferencia degradar→promover
+  y el borrado completo del tenant en cascada. Preflight aborta si hay tenants
+  inválidos, sin backfill.
+- **Migraciones**: `20261219120000_membership_requires_owner` (21) y
+  `20261219130000_fix_owner_trigger_function` (22). La segunda reemplaza solo la
+  función porque la primera ya estaba aplicada y evaluaba `OLD`/`NEW` fuera de
+  la rama de `UPDATE`, haciendo fallar `INSERT`/`DELETE`. TEST aislado quedó en
+  **22/22 migraciones y 27 tablas públicas**; `prisma migrate deploy` terminó
+  OK. Preflight en TEST aislado: 2 tenants, 0 inválidos.
+- **Fixtures y limpieza**: `createOwnedTenantFixture` crea tenant + usuario +
+  OWNER atómicamente; `createLegacyTenantWithoutOwnerFixture` simula un tenant
+  legado sin OWNER solo en TEST aislado con `SET LOCAL session_replication_role
+  = 'replica'` dentro de una transacción y crea la membresía ADMIN legada en la
+  misma transacción. La limpieza de `test-fixtures.ts` reconoce por nombre y
+  tabla solo los dos triggers verificados y sigue rechazando triggers
+  desconocidos. Se actualizaron fixtures de suites de notificaciones,
+  recuperación y guard del pool.
+- **Correcciones adicionales de suite**:
+  - `reservation.test.ts`: las regex de claves `reserve:`/`release:` ahora
+    aceptan guiones porque los IDs son UUID; antes rechazaban las claves reales
+    generadas por `order-service.ts`. Se conserva el límite de 128 caracteres.
+  - `test-fixtures.ts`: `assertSafeUpsert` da el mensaje específico «exactamente
+    un selector único conocido» también cuando `where` tiene cantidad distinta
+    de un selector (incluido un selector ajeno más un slug propio), sin
+    debilitar el rechazo.
+- **Validación ejecutada**:
+  - 9 archivos PostgreSQL focalizados (tenants, memberships, ownership,
+    membership-owner-invariant, membership-unit, dispatch, scheduler,
+    recovery-token, test-db-pool): **108/108**; luego
+    `membership-owner-invariant` con dos casos nuevos: **34/34**.
+  - `reservation.test.ts` + `test-fixtures-unit.test.ts` tras correcciones:
+    **29/29** (2 archivos).
+  - `npm run typecheck`: **OK** en los 5 workspaces.
+  - `npm run build`: **OK** en los 5 workspaces.
+  - Prettier: **OK** en los archivos TS tocados.
+  - Suite API completa contra TEST aislado: **55 archivos, 811/811 pruebas en
+    verde** (`EXIT=0`, duración 500,78 s). La primera ejecución había marcado
+    3 fallos (2 regex de `reservation.test.ts` y 1 mensaje de
+    `test-fixtures-unit.test.ts`), corregidos antes de esta reejecución.
+- **Pendientes/limitaciones**: sin auditoría independiente ni revisión final del
+  diff; sin E2E de navegador; migraciones 20–22 aplicadas solo en TEST aislado
+  (shared TEST 19/19, DEV 16/16, PROD no definido); los triggers pueden ser
+  omitidos por superusuario/`session_replication_role = 'replica'`, recurso
+  acotado al fixture de TEST; la validación es al commit, no fencing ni RLS.
+  Ver `docs/DECISIONS.md` D54, `docs/TEST_ENV_MIGRATION_16.md` §14 y
+  `docs/ROADMAP.md`.
+
+## 2026-12-17 — Theming 4b, harness PostgreSQL H1–H3 y estabilidad de carrito
+
+- **Alcance**: trabajo local sin commit ni push; no se conectaron DEV ni PROD,
+  no se tocó el archivo raíz `{` ni se reemplazaron cambios locales ajenos. La
+  migración 20 se aplicó únicamente al TEST aislado (`127.0.0.1:5433`,
+  `ecommerce_saas_test`).
+- **Theming 4b (D52)**: `themePreset` controlado (`storevt`/`emerald`/`amber`)
+  en `@tienda-saas/validation`, `Store.themePreset` con `CHECK`
+  (`20261218120000_store_theme_preset`), DTO público, PATCH OWNER/ADMIN con
+  metadato de auditoría, página admin `/apariencia`, `data-theme` y tokens CSS
+  en storefront, y corrección del pie de tienda. La migración 20 se aplicó
+  directamente con `prisma migrate deploy` sobre TEST aislado (20/20, 27
+  tablas), sin backup previo de esa base descartable; shared TEST (5432), DEV
+  y PROD no se tocaron.
+- **Harness H1–H3 (D53)**: H1 serializa consultas por cliente `pg` y valida el
+  lock de control en cada sentencia (con ventana TOCTOU y límites de fencing
+  documentados); H2 usa manifiestos por fila, identificadores reales camelCase
+  y limpieza con control de relaciones/tenant; H3 cubre rollbacks y
+  concurrencia reales con clientes independientes.
+- **Cart P2028**: `cart-service.ts` acota `maxWait`/`timeout` de la transacción
+  de mutación (10 s/15 s) para evitar el falso 500 por espera de pool bajo
+  ráfaga concurrente; sigue habiendo un timeout finito y locks serializados por
+  fila.
+- **Validación ejecutada**: `npm run typecheck` y `npm run build` OK en los 5
+  workspaces; API suite completa contra TEST aislado 55 archivos/804 pruebas
+  todas verdes; validación 64/64; admin 18 archivos/115 pruebas; storefront 11
+  archivos/72 pruebas; PostgreSQL focalizado H1–H3 42/42 y H1 9/9 tras la
+  serialización y el refuerzo contra SQL multi-sentencia; dirigidas
+  `tenants`+`storefront-public`+`cart` 41/41; Prettier OK en archivos tocados
+  (no aplica a `schema.prisma`).
+- **Pendientes/limitaciones**: sin auditoría independiente ni revisión final del
+  diff; sin E2E/validación visual de navegador; migración 20 no aplicada en
+  shared TEST/DEV/PROD; sin validación en producción ni sandbox externo; el
+  scheduler R2 sigue apagado por defecto y B5.3/B5.4c sin cerrar; R2/R5 siguen
+  en remediación local. Ver `docs/DECISIONS.md` D52/D53 y
+  `docs/ROADMAP.md`.
+
 ## 2026-12-14 — B5.4c-R1: remediación de auditoría de preparación de email
 
 - **Alcance**: correcciones de los hallazgos I1–I5 y menores M1–M6 de la

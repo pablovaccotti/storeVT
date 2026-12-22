@@ -891,8 +891,9 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
 
 ## D45 — Unicidad estructural de OWNER (B8.1-R2)
 
-- Fecha: 2026-12-02. Estado: aceptada e implementada en código; migración
-  creada y **no ejecutada**; verificación pendiente.
+- Fecha: 2026-12-02; actualizado 2026-12-19. Estado: aceptada e implementada en
+  código; migración creada y aplicada solo en TEST aislado (ver D54 para R3);
+  shared TEST, DEV y PROD no se migraron.
 - Contexto: D44 dejó la transferencia atómica, pero "un solo OWNER por tenant"
   dependía solo del código. `ensureOwnerMembership` hacía `upsert` de `OWNER`
   sin mirar si el comercio ya tenía dueño, `createMembership` aceptaba
@@ -958,26 +959,24 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
 - Garantías y límites:
   - Garantizado por PostgreSQL **una vez aplicada la migración**: como máximo
     un OWNER por tenant.
-  - **No garantizado**: que siempre exista al menos un OWNER. Un `DELETE`
-    directo de la membresía OWNER, el borrado en cascada del usuario dueño o
-    un tenant creado sin membresía dejan el comercio sin dueño. Los flujos de
-    aplicación lo evitan (`deleteMembership` excluye OWNER), pero la base no
-    lo impone.
-  - Alternativas evaluadas para "al menos uno", no implementadas:
-    (a) `Tenant.ownerUserId` con FK `NOT NULL`: exige migración de datos,
-    cambia la fuente de verdad y obliga a reescribir todos los caminos de
-    alta y la transferencia;
-    (b) trigger de constraint diferible (`CONSTRAINT TRIGGER ... DEFERRABLE
-INITIALLY DEFERRED`) que valide al commit: compatible con el orden
-    degradar→promover de R1, pero agrega lógica en la base fuera de
-    Prisma y necesita revisar operaciones masivas y cascadas;
+  - **Al menos un OWNER**: originalmente no garantizado por esta migración;
+    desde B8.1-R3 (D54) lo garantizan los triggers de constraint diferidos
+    `tenants_require_owner` y `memberships_require_tenant_owner` al commit. Un
+    `DELETE` directo de la última membresía OWNER, degradarla o crear un tenant
+    sin OWNER falla en base; el borrado completo del tenant en la misma
+    transacción se permite.
+  - Alternativas evaluadas en D45: (a) `Tenant.ownerUserId` con FK `NOT NULL`:
+    exige migración de datos, cambia la fuente de verdad y obliga a reescribir
+    alta y transferencia; (b) trigger de constraint diferible: adoptada e
+    implementada en D54, compatible con el orden degradar→promover de R1;
     (c) RLS o `CHECK` no sirven: la regla es de existencia entre filas.
-  - Queda como incremento candidato **B8.1-R3**, con la opción (b) como
-    preferida y la (a) si se acepta cambiar el modelo.
-- Consecuencias: la migración no se ejecutó y los tests de integración nuevos
-  requieren PostgreSQL con la migración aplicada (el archivo falla con un
-  mensaje explícito si el índice no existe). Ningún endpoint cambia de
-  contrato. `docs/DB_MIGRATIONS_RUNBOOK.md` no se modificó.
+  - B8.1-R3 quedó implementado en D54 con la opción (b), sin `Tenant.ownerUserId`
+    ni backfill automático.
+- Consecuencias: la migración 17 se aplicó solo en TEST aislado y el TEST
+  compartido alcanzó 19/19 en la ejecución R3 del 2026-12-16; los tests de
+  integración requieren PostgreSQL con el índice aplicado y fallan con un
+  mensaje explícito si no existe. Ningún endpoint cambia de contrato.
+  `docs/DB_MIGRATIONS_RUNBOOK.md` no se modificó.
 
 ## D46 - Infraestructura de email y estados de notificación (B5.4b-R2)
 
@@ -1086,6 +1085,11 @@ INITIALLY DEFERRED`) que valide al commit: compatible con el orden
 
 ## D48 — Consentimiento canónico, integridad de lease y resolución manual (B5.4b-R1/R2 rev. 2)
 
+- **Supersesión de orden (D51):** los órdenes de locks registrados en los
+  puntos 2 y 8 se conservan como historial de B5.4b. Para los flujos de
+  recuperación de carritos de B5.4c-R2 y sus remediaciones, D51 reemplaza
+  expresamente esos órdenes; las demás decisiones de consentimiento, leases y
+  resolución de D48 siguen vigentes.
 - Fecha: 2026-12-04. Estado inicial de esa fecha: aceptada e implementada en
   código; migración aditiva creada y **no ejecutada**; pruebas y typecheck
   **no ejecutados**. La ejecución posterior quedó registrada en el addendum de
@@ -1110,12 +1114,14 @@ INITIALLY DEFERRED`) que valide al commit: compatible con el orden
      impide dos ACTIVE por carrito con el índice parcial
      `checkout_one_active_per_cart` de `20261015220000_checkout_session`; no
      se crea tabla ni índice nuevo.
-  2. **Mismo lock y mismo orden**: revocación (`advanceCheckout`), reclamo,
-     despacho, historial de recuperación y alta de intento manual usan
+  2. **Orden histórico de B5.4b, reemplazado para recuperación de carritos por
+     D51**: revocación (`advanceCheckout`), reclamo, despacho, historial de
+     recuperación y alta de intento manual usan
      `lockActiveCheckoutSession`/`findActiveCheckoutSession`. El orden de
-     bloqueos de esos caminos es `CheckoutSession ACTIVE → NotificationLog`
-     (la resolución manual agrega `Cart → NotificationLog`, ver punto 8). Una
-     sesión histórica no puede escribir consentimiento ni autorizar un envío.
+     bloqueos de esos caminos era `CheckoutSession ACTIVE → NotificationLog`
+     (la resolución manual agregaba `Cart → NotificationLog`, ver punto 8).
+     Una sesión histórica no puede escribir consentimiento ni autorizar un
+     envío.
   3. **Integridad de lease**: `SENDING` implica `claimedAt` y
      `leaseExpiresAt` no nulos; cualquier otro estado no conserva lease. Se
      agrega un CHECK PostgreSQL y una detección defensiva en el repositorio.
@@ -1162,9 +1168,9 @@ INITIALLY DEFERRED`) que valide al commit: compatible con el orden
      e impide que un `UPDATE`/`DELETE` concurrente mueva la tienda o elimine
      el carrito durante la resolución. Si el carrito ya no pertenece al
      alcance, se falla cerrado como `NOT_FOUND` sin escribir ni auditar. El
-     orden de locks es `Cart → NotificationLog`; el despacho conserva
-     `CheckoutSession → NotificationLog` y ningún camino toma esos locks en
-     orden inverso, por lo que no se agrega un ciclo de deadlock. La
+     orden de locks era `Cart → NotificationLog` en resolución manual y
+     `CheckoutSession → NotificationLog` en despacho; este último queda
+     reemplazado para B5.4c por D51. La
      reconciliación del proveedor no revalida tienda porque su `target` puede
      no incluir `storeId`; sigue acotada por tenant/carrito/intento.
 - Consecuencias: el consentimiento deja de depender de la sesión "más
@@ -1288,3 +1294,415 @@ INITIALLY DEFERRED`) que valide al commit: compatible con el orden
   pendientes la elección/contratación del proveedor, el adaptador real, el
   endpoint de webhooks con firma concreta, la persistencia de eventos, el estado
   de entrega (requiere schema/migración) y la reconciliación real.
+
+## D51 — Orden común de locks de recuperación (B5.4c-R2-R4)
+
+- Fecha: 2026-12-17. Estado: remediación implementada localmente, pendiente de
+  auditoría y validación PostgreSQL; no se agrega schema ni migración.
+- Supersede, únicamente para el orden de locks de los flujos de recuperación
+  de carritos, los órdenes históricos de D48 (puntos 2 y 8). D48 conserva el
+  resto de sus decisiones.
+- Decisión: las operaciones que compiten por un carrito de recuperación
+  adquieren los locks en este orden: advisory `hashtext(cartId), hashtext(tenantId)`,
+  fila `Cart`, `CheckoutSession ACTIVE`, `NotificationLog` y `AbandonToken`.
+  Cada flujo toma solo el sufijo que necesita. La creación de intentos SCAN y
+  manual, el claim/despacho y la rotación/consumición de tokens comparten el
+  advisory y la fila Cart como prefijo. La resolución manual toma `Cart` antes
+  de `NotificationLog`; la revocación del consentimiento toma solo
+  `CheckoutSession`. La recuperación de leases y la reconciliación toman solo
+  filas de notificación/intento y no adquieren después locks anteriores. Las
+  transiciones de carrito ajenas al token toman únicamente `Cart`; los avances
+  de checkout toman únicamente `CheckoutSession`.
+- Consecuencias: una fila Cart `FOR SHARE` mantiene estable `status`, tenant y
+  tienda hasta terminar la creación o el despacho; el consumo toma `FOR UPDATE`
+  antes de reclamar `AbandonToken`. Los registros de intento y notificación se
+  insertan en la misma transacción; al insertar un par nuevo no existe una fila
+  de notificación previa que otro flujo pueda bloquear en orden inverso.
+  `SKIPPED_ACTIVE_TOKEN` revalida carrito y consentimiento antes de devolver la
+  notificación a `PENDING`, limpia el claim y el lease, y usa `ACTIVE_TOKEN`
+  como motivo; el scheduler difiere la fila mientras el token esté vigente y
+  vuelve a evaluarla al vencer. Las pruebas DB-free verifican las llamadas y
+  transiciones, pero no demuestran el comportamiento de locks, MVCC ni ausencia
+  de deadlocks; eso requiere PostgreSQL aislado y autorizado. No hay ciclo
+  entre los flujos descritos: los caminos que toman `NotificationLog` no
+  solicitan después `Cart`/advisory; los locks compartidos de `Cart` son
+  compatibles entre despacho y resolución manual; y los caminos de checkout o
+  cambios de carrito no solicitan un segundo lock en orden inverso.
+
+## D52 — Apariencia controlada por tienda (Fase 4b)
+
+- Fecha: 2026-12-17. Estado: implementada localmente, sin commit ni auditoría
+  independiente; migración 20 aplicada **solo en el TEST aislado de 5433**.
+- Contexto: la tienda pública no tenía forma de variar su acento visual por
+  tienda y el pie anunciaba un checkout «próximamente» pese a estar operativo.
+- Decisión:
+  1. **Lista cerrada de variantes**: `storeThemePresetSchema` en
+     `@tienda-saas/validation` acepta únicamente `storevt`, `emerald` y `amber`.
+     `storeUpdateSchema` suma `themePreset` opcional y exige al menos un campo.
+  2. **Persistencia**: `Store.themePreset` es `TEXT NOT NULL DEFAULT 'storevt'`
+     con `CHECK` `stores_themePreset_check` en la migración
+     `20261218120000_store_theme_preset`. No se aceptan CSS, HTML, URLs ni
+     nombres libres. Una escritura directa fuera de la lista falla en base.
+  3. **API y permisos**: `PATCH /api/v1/tenants/:tenantId/stores/:storeId`
+     mantiene auth, tenant, CSRF y rol OWNER/ADMIN; reenvía `themePreset` y
+     agrega `themePreset` como metadato de auditoría `store.updated` cuando se
+     envía en la petición. El DTO público `store` expone solo el identificador
+     controlado.
+  4. **Admin**: nueva página `/apariencia` (solo OWNER/ADMIN, enlace oculto a
+     STAFF), con selector de tienda y de variante, estados de carga/error/
+     reintento/guardado. No permite editar colores ni subir recursos.
+  5. **Storefront**: `data-theme` en el contenedor raíz; `index.css` define
+     las variantes como sobrescritura de tokens existentes (`--sv-cyan`,
+     `--sv-cyan-bright`, gradiente CTA, sombras y brillos). Un valor ausente o
+     desconocido cae a `storevt`. El pie ahora informa checkout online con
+     envío o retiro en local.
+- Consecuencias: la estructura, el contraste de texto negro sobre acento y los
+  componentes no cambian; solo el acento. Queda pendiente la validación visual/
+  E2E en navegador y decidir si tres presets alcanzan o se requiere más
+  alcance. Shared TEST (5432), DEV y PROD no se migraron; cada entorno requiere
+  autorización y runbook propios.
+
+## D53 — Garantías y límites del harness PostgreSQL de TEST (H1/H2/H3)
+
+- Fecha: 2026-12-17. Estado: mejoras implementadas y validadas en el TEST
+  aislado de 5433; sin commit, auditoría independiente ni validación en shared
+  TEST/CI/PROD.
+- Decisión:
+  1. **H1 control lock por sentencia**: el pool de tests envuelve cada
+     `PoolClient` con un Proxy que serializa las consultas por cliente e
+     intercepta las formas promesa y callback de `.query()`. Antes de reenviar
+     SQL de usuario verifica base/usuario actuales y que la conexión de control
+     siga sosteniendo el lock de admisión compartido; omite las sentencias de
+     control de transacción (`BEGIN`, `START TRANSACTION`, `SET TRANSACTION`,
+     `ROLLBACK`, `SAVEPOINT`, `RELEASE SAVEPOINT`), tolera transacciones
+     abortadas (`25P02`), verifica `COMMIT` y destruye el cliente al perder el
+     lock. Solo omite una sentencia de control aislada: si el SQL contiene más
+     de una sentencia (`BEGIN; INSERT ...`) se verifica igual. La prueba
+     `test-db-pool-postgres.test.ts` simula la pérdida de lock y comprueba que
+     ni una escritura directa ni un intento multi-sentencia persisten.
+  2. **Límites honestos de H1**: existe una ventana TOCTOU pequeña entre la
+     consulta de guardia y la sentencia reenviada; sentencias o locks ya en
+     vuelo pueden completar; no es un fencing impuesto por la base ni reemplaza
+     aislamiento real de red. Se documenta antes de declarar cerrado el bloque.
+  3. **H2 limpieza por manifiesto**: `test-fixtures.ts` registra claves propias
+     por ejecución, usa los identificadores reales camelCase citados de la base,
+     conserva los modelos de identidad/tienda/auditoría en los scopes de
+     catálogo y genera slugs válidos sin recortar el runId. Las suites de
+     auth/cart ya no dependen de conteos globales ni de `findFirstOrThrow({})`.
+  4. **H3 rollback/concurrencia real**: las pruebas PostgreSQL usan clientes
+     Prisma independientes y fallas reales de la base (rollback de
+     `NotificationLog` con testigo, falla de FK de `AuditLog`, tokens,
+     concurrencia y orden de locks) en lugar de simular el rollback.
+- Validación registrada: 5 archivos PostgreSQL focalizados (42/42) y, tras la
+  serialización H1, 2 archivos H1 (9/9); la suite API completa se reejecuta
+  contra TEST aislado al cerrar la sesión. Nada de esto afirma comportamiento
+  equivalente en shared TEST, CI efímero o PROD.
+
+## D54 — Al menos un OWNER por comercio (B8.1-R3)
+
+- Fecha: 2026-12-19. Estado: implementada localmente y validada contra
+  PostgreSQL real en el TEST aislado (`127.0.0.1:5433`, `ecommerce_saas_test`),
+  sin commit ni auditoría independiente. Migraciones
+  `20261219120000_membership_requires_owner` y
+  `20261219130000_fix_owner_trigger_function` aplicadas solo en ese TEST
+  aislado (22/22 migraciones, 27 tablas públicas); shared TEST, DEV y PROD no
+  se tocaron.
+- Contexto: D45 garantizaba como máximo un OWNER por tenant con el índice
+  parcial `memberships_one_owner_per_tenant`, pero no impedía que un comercio
+  quedara sin ninguno. Los caminos de aplicación lo evitaban, pero un `DELETE`,
+  una degradación o un `INSERT` directo podían dejar el tenant huérfano.
+- Decisión:
+  1. **Opción (b) de D45 — triggers de constraint diferidos**: la función
+     `enforce_tenant_has_owner()` valida en COMMIT que todo tenant existente
+     conserve exactamente un OWNER. Se crean `tenants_require_owner`
+     (`AFTER INSERT ON tenants`) y `memberships_require_tenant_owner`
+     (`AFTER INSERT OR UPDATE OR DELETE ON memberships`), ambos
+     `DEFERRABLE INITIALLY DEFERRED`. No se agrega `Tenant.ownerUserId` ni se
+     cambia la fuente de verdad.
+  2. **Compatibilidad transaccional**: la validación al commit permite crear
+     tenant y OWNER en la misma transacción y conserva el orden degradar→
+     promover de la transferencia R1. Si el tenant fue eliminado en la misma
+     transacción, el trigger no exige OWNER y el borrado en cascada completo
+     sigue funcionando. Un `UPDATE` que mueva una membresía entre tenants
+     verifica tanto el tenant origen como el destino.
+  3. **Preflight sin backfill**: la migración aborta con un mensaje explícito
+     (`ERRCODE check_violation`) si existe algún tenant sin exactamente un
+     OWNER. En el TEST aislado la comprobación pasó con 2 tenants y 0
+     inválidos. No se elige un OWNER histórico automáticamente.
+  4. **Corrección de función**: la primera migración evaluó `OLD`/`NEW` fuera
+     de la rama segura para `INSERT`/`DELETE`, lo que hizo fallar las pruebas
+     de membresías. Como la migración 21 ya estaba aplicada, la migración 22
+     reemplaza únicamente `enforce_tenant_has_owner()` con la misma lógica
+     limitada a `TG_OP = 'UPDATE'`; conserva triggers y nombres. Ambas se
+     aplican en orden en una base nueva.
+  5. **Errores y defensa en profundidad**: la violación usa
+     `ERRCODE = 'check_violation'` (SQLSTATE `23514`) y la restricción
+     declarada `tenant_requires_owner`; el mensaje de negocio es «El comercio
+     <id> debe conservar exactamente un OWNER». Los servicios que ya impedían
+     borrar/degradar al último OWNER no cambian de contrato; la base es la
+     garantía estructural ante escrituras directas o carreras.
+  6. **Fixtures de TEST**: los datos que solo necesitan un comercio usan
+     `createOwnedTenantFixture` (tenant + usuario + OWNER atómicos). Las pruebas
+     de recuperación de un tenant legado sin OWNER usan exclusivamente
+     `createLegacyTenantWithoutOwnerFixture`, que dentro de una transacción
+     ejecuta `SET LOCAL session_replication_role = 'replica'` y crea tenant y,
+     si corresponde, la membresía ADMIN legada; requiere el rol privilegiado
+     del contenedor TEST descartable y no se usa en código de aplicación, seed
+     ni migraciones. La limpieza de fixtures reconoce por nombre y tabla solo
+     estos dos triggers verificados y sigue rechazando triggers desconocidos.
+  7. **Pruebas PostgreSQL reales**: se agregaron casos para tenant creado sin
+     OWNER rechazado al commit, creación atómica válida, borrado/degradación
+     del último OWNER rechazados, borrado en cascada del tenant permitido,
+     reemplazo transitorio del OWNER dentro de una transacción, metadatos de
+     triggers diferidos y compatibilidad con transferencia/concurrencia
+     existentes. La suite focalizada de membresías/tenants/recuperación/
+  notificaciones/guarda pasó 108/108 (9 archivos), el archivo de membresías
+  34/34 y la suite API completa 811/811 (55 archivos) en TEST aislado; el
+  detalle se registra en `docs/PROGRESS.md`.
+- Límites: es una garantía de base mientras los triggers estén habilitados; un
+  superusuario o `session_replication_role = 'replica'` puede omitirlos, por eso
+  ese recurso queda acotado al fixture de TEST aislado. La validación es de
+  commit, no de sentencia: un estado intermedio sin OWNER es válido si se
+  corrige antes del commit. No es RLS ni fencing entre conexiones; las
+  operaciones de transferencia siguen serializadas por el bloqueo `FOR UPDATE`
+  de la aplicación y el índice parcial sigue impidiendo dos OWNER. Migrar
+  shared TEST/DEV/PROD requiere resolver antes cualquier tenant sin OWNER y
+  seguir el runbook con autorización y backup.
+- Consecuencias: no hay cambios de schema Prisma ni de endpoints; el esquema
+  suma una función y dos triggers, y las migraciones pasan de 20 a 22. Las
+  migraciones no se aplicaron fuera del TEST aislado y no hay auditoría
+  independiente todavía.
+
+## D55 — Pagos manuales configurables por tienda y registro del cobro en efectivo
+
+- **Contexto**: hasta D54 el checkout ofrecía siempre efectivo y transferencia,
+  aunque el comercio no pudiera cobrar uno de los medios o necesitara compartir
+  alias/CBU e instrucciones. Además, un pedido en efectivo confirmado quedaba
+  con `paymentStatus = 'PENDING'` para siempre porque no existía una acción
+  administrativa para registrar el cobro. Mercado Pago sigue rechazado como
+  medio no verificado.
+- **Schema y migración**: nuevo modelo `StorePaymentConfig` (tabla
+  `store_payment_configs`, relación 1:0..1 con `Store`, borrado en cascada),
+  campos `cashEnabled`/`transferEnabled` con default `true` y
+  `transferAlias`/`transferHolder`/`transferInstructions` opcionales. La
+  migración `20261219140000_store_payment_settings` (23) se creó y se aplicó
+  **solo** al TEST aislado (`127.0.0.1:5433`, `ecommerce_saas_test`, 23/23
+  migraciones, 28 tablas públicas). La ausencia de fila equivale a ambos medios
+  habilitados y sin datos bancarios, conservando el comportamiento previo. No se
+  migraron shared TEST, DEV ni PROD.
+- **Validación y API admin**: `storePaymentSettingsInputSchema` normaliza
+  textos vacíos a `null`, limita longitudes (alias/titular 120, instrucciones
+  500) y rechaza con 400 ambos medios deshabilitados
+  (`Habilitá al menos un método de pago`). `GET` y `PUT
+  /api/v1/tenants/:tenantId/stores/:storeId/payment` requieren OWNER/ADMIN y
+  aislamiento por tenant; el `PUT` exige CSRF y audita
+  `payment.settings_updated` sobre `StorePaymentConfig` (`entityId` = tienda),
+  sin incluir los datos bancarios en metadatos de auditoría.
+- **Storefront**: la vista de checkout y el pedido exponen la configuración
+  pública de pagos de la tienda; los pasos `PAYMENT`/`REVIEW` y la creación del
+  pedido rechazan un medio deshabilitado con 422
+  `PAYMENT_METHOD_UNAVAILABLE` (misma protección ante carreras de
+  configuración). La UI de checkout solo ofrece medios habilitados, muestra
+  alias/titular/instrucciones para transferencia y bloquea la continuidad si no
+  hay ninguno. La página de pedido muestra instrucciones de pago solo mientras
+  el pago está pendiente y el pedido no está cancelado; no simula cobros ni
+  pagos reales.
+- **Cobro en efectivo**: `OrderActions` incorpora `canCollectCash` (efectivo,
+  pago `PENDING`, estado `CONFIRMED`/`PREPARING`/`SHIPPED`/`DELIVERED`) y el
+  endpoint `POST /api/v1/tenants/:tenantId/orders/:orderId/payment/cash/collect`
+  registra el cobro con lock `FOR UPDATE`, validación de medio/estado, guarda
+  contra carreras y evento `payment.cash_collected` en la misma transacción; no
+  modifica stock, reservas ni el estado del pedido. El panel admin exige
+  confirmación explícita antes de llamar a la API.
+- **Evidencia verificada**: `npm run typecheck` OK (5 workspaces); admin
+  focalizado 12/12 (3 archivos); storefront focalizado 27/27 (2 archivos);
+  validación 66/66; API `payments-admin` + `checkout-view` + `checkout` +
+  `order` 51/51 contra TEST aislado; `admin-orders-unit` + `admin-orders`
+  57/57 contra TEST aislado. La suite API completa se ejecuta por separado y su
+  resultado se registra en `docs/PROGRESS.md`.
+- **Límites**: no hay integración de pagos reales, proveedor de email ni E2E de
+  navegador. Sin auditoría independiente, segunda lectura ni commit. La
+  configuración vive por tienda y no cambia la política de reservas vencidas ni
+  reembolsos.
+
+## D56 — Salud liveness/readiness, guarda de arranque de producción y correcciones de auditoría D55
+
+- **Contexto**: antes `/health` consultaba PostgreSQL sin timeout y podía
+  colgarse si la base no respondía; no existía `/ready`; el arranque productivo
+  no validaba configuración mínima. Una auditoría estática de D55 (modelo
+  DeepSeek V4.1 Flash 1214 Free, proveedor opencode; declaró posible no
+  independencia si el implementador usó el mismo modelo/proveedor; no ejecutó
+  pruebas) emitió dictamen «APROBADO CON OBSERVACIONES» con 3 hallazgos MEDIO y
+  3 BAJO, sin CRÍTICO/ALTO.
+- **Salud y arranque**:
+  - `GET /api/v1/health` es liveness: responde `200` sin consultar la base con
+    `{status:'ok',version,uptimeSeconds,db}`; `db` es el último estado conocido
+    por `/ready` (`down` al arrancar hasta la primera comprobación).
+  - `GET /api/v1/ready` es readiness: sondea la base con timeout acotado
+    (`DB_HEALTH_TIMEOUT_MS = 2 s`) y responde `200` con
+    `{status:'ready',version,db:'up'}` o `503` con
+    `{status:'not_ready',version,db:'down'}` sin exponer errores internos. El
+    pool sin harness usa `connectionTimeoutMillis: 5 s`.
+  - Ambas respuestas usan `Cache-Control: no-store`. Contratos en
+    `packages/shared` (`HealthResponse`, `ReadinessResponse`) y
+    `packages/validation` (`readinessResponseSchema`).
+  - `assertProductionConfigReady(env)` se ejecuta antes de `createApp()` en
+    `apps/api/src/index.ts` solo con `NODE_ENV=production`: exige
+    `DATABASE_URL` PostgreSQL válida y `CORS_ORIGIN`/`STOREFRONT_PUBLIC_URL`
+    HTTPS no locales, rechaza `EMAIL_PROVIDER=mock` (`none` permitido) y no
+    expone valores en los mensajes. La detección de host local normaliza
+    mayúsculas, corchetes y punto final, y rechaza `localhost`, `*.localhost`,
+    `127.0.0.0/8`, `0.0.0.0`, `::`, `::1` e IPv4 mapeada/compatible local
+    (por ejemplo `::ffff:127.0.0.1`).
+- **Correcciones de auditoría D55**:
+  - La actualización de configuración de pagos toma `FOR UPDATE` sobre la fila
+    de la tienda, hace el upsert y registra `payment.settings_updated` con
+    `identity.insertAuditTx` dentro de la misma transacción; si falla la
+    auditoría se revierte la configuración. Se quitó `safeAudit` de ese flujo.
+  - Checkout (pasos `PAYMENT` y `REVIEW`) y creación de pedido (incluida la rama
+    de claim fallido) toman `FOR SHARE` sobre la fila de la tienda antes de leer
+    y validar `StorePaymentConfig`, serializándose contra el `PUT` concurrente.
+  - `EVENT_LABELS` admin incorpora `payment.cash_collected: 'Cobro en efectivo
+    registrado'`.
+- **Evidencia verificada (2026-12-20)**:
+  - Prettier exit 0 en los archivos tocados; `npm run typecheck` OK (5
+    workspaces).
+  - Limpieza del manifiesto propio de la corrida interrumpida anterior:
+    `LIMPIADOS 62 AUSENTES 0`, `MANIFIESTOS ELIMINADOS 1`.
+  - API focalizada en TEST aislado (`health`, `production-config`,
+    `payments-admin`, `checkout`, `order`, `checkout-view`): **69/69** (6
+    archivos); `payments-admin` **9/9** incluye rollback por fallo de auditoría,
+    STAFF 403 / ADMIN permitido y espera del `PUT` bloqueado por `FOR SHARE`.
+  - Suite completa de API en TEST aislado (`npx vitest run`): **57 archivos /
+    841 tests** en verde, 486 s.
+  - Admin: focalizado 14/14 (4 archivos); suite completa en serie
+    (`--fileParallelism=false`) **20 archivos / 122 tests** en verde. Un pase
+    paralelo previo tuvo 4 fallas por contención en 2 archivos que pasaron
+    focalizadas (26/26) y en serie. Storefront completo **11 archivos / 78
+    tests**; validación **68/68**.
+- **Límites**: las observaciones se corrigieron y tienen pruebas, pero no hubo
+  segunda ronda de auditoría independiente ni lectura de ChatGPT; el dictamen
+  fue estático. No hubo migraciones nuevas (la 23 sigue solo en TEST aislado,
+  23/23 y 28 tablas) ni se tocaron shared TEST (5432), DEV o PROD. Sin E2E de
+  navegador, infraestructura/TLS/backups/monitoreo ni commit. `/health` informa
+  `db:'down'` hasta el primer `/ready` y puede quedar desactualizado si no se
+  consulta readiness.
+
+## D57 — Endurecimiento de dependencias con `npm audit` (sin `--force`)
+
+- **Motivo**: al revisar las dependencias del monorepo, `npm audit --omit=dev`
+  reportó 11 vulnerabilidades de producción (1 crítica, 9 altas, 1 moderada) y
+  `npm audit` completo 17 (4 críticas, 10 altas, 3 moderadas), incluidas
+  `multer`, `react-router-dom`, `prisma`, `body-parser`, `cross-spawn`,
+  `vite`, `vitest`, `tinypool`, `ws` y `semver`.
+- **Cambio**: se actualizó únicamente `package-lock.json` (y `node_modules`)
+  aplicando `npm audit fix --omit=dev` y luego `npm audit fix`, **sin
+  `--force`**; no se agregaron dependencias directas ni se modificó ningún
+  `package.json`, schema o migración. Quedaron parcheados, entre otros:
+  `multer` 2.5.0, `react-router`/`react-router-dom` 7.18.8, `prisma` CLI y
+  cliente generado 7.10.1 mientras `@prisma/client` y `@prisma/adapter-pg`
+  quedaron en 7.10.0 (`prisma generate` OK; desalineación documentada en D58),
+  `body-parser` 2.4.0,
+  `cross-spawn` 7.1.2, `deepmerge-ts` 8.0.2, `fast-uri` 3.1.9, `mysql2`
+  3.24.4, `vite` 7.3.8, `ws` 8.23.4 y `semver` 6.3.2; se agregaron
+  `@prisma/debug`, `fsevents` y `sql-escaper` y se quitaron `denque`,
+  `seq-queue` y `sqlstring`.
+- **Riesgo residual documentado**: tras los cambios, `npm audit --omit=dev`
+  queda en **3 high / 0 critical** (cadena `prisma` → `@prisma/config` →
+  `effect`; la corrección automática bajaría a `prisma@6.12.0`, cambio
+  incompatible que no se aplicó). `npm audit` completo queda en **6
+  vulnerabilidades (2 critical, 3 high, 1 moderate)**: `vitest` y `tinypool`
+  críticas y `@vitest/mocker` moderada, cuya corrección sin `--force` requiere
+  un salto mayor a `vitest@4.1.12`; no se aplicó ni se ocultó el aviso. Revisar
+  esos upgrades mayores con el usuario antes de forzarlos.
+- **Evidencia verificada (2026-12-20, TEST aislado)**: `npm install` y
+  `npx prisma generate` (7.10.1) exit 0; `npm run typecheck` OK en los 5
+  workspaces. Validación **68/68**; storefront **11 archivos / 78 tests**;
+  admin completo en serie **20 archivos / 122 tests** (un pase paralelo previo
+  tuvo 4 fallas en 2 archivos, luego focalizadas 26/26 y en serie 122/122).
+  API focalizada `checkout.test.ts` **24/24**; suite completa de API en TEST
+  aislado **57 archivos / 841 tests** en verde (715,82 s, exit 0). Una corrida
+  previa de la suite tras actualizar dependencias tuvo un único timeout en
+  `checkout.test.ts` tras una pausa de reloj del entorno de ~17 min; la
+  reejecución focalizada (24/24) y la corrida final (841/841) pasaron.
+- **Límites**: sin E2E de navegador, sin auditoría independiente, segunda
+  lectura ni commit; shared TEST (5432), DEV y PROD no se tocaron; no hay
+  migraciones nuevas (la 23 sigue solo en TEST aislado, 23/23 y 28 tablas).
+  Los avisos residuales de `npm audit` no hacen afirmar que el proyecto esté
+  libre de vulnerabilidades.
+
+## D58 — Cierre de observaciones D56/D57: email `none`, hosts locales, concurrencia y compatibilidad Prisma
+
+- **Contexto**: cierre acotado de observaciones del dictamen D56/D57 sin
+  reabrir bloques ya auditados. Sin cambios de código de producción, schema,
+  migraciones, `package.json` ni `package-lock.json`; shared TEST (5432), DEV
+  y PROD no se tocaron.
+- **Email `EMAIL_PROVIDER=none` (documentación unificada)**: el comportamiento
+  real queda documentado igual en `docs/DEPLOYMENT.md`, `docs/OPERATIONS.md` y
+  `.env.example`, sin cambiar código: al crear una notificación de recuperación
+  se inserta `PENDING` con `provider='none'` y `errorCode='NO_PROVIDER'`; con
+  proveedor `none` el scheduler omite la vuelta completa sin lecturas ni
+  escrituras (`PROVIDER_NOT_CONFIGURED`) y la fila permanece `PENDING`; si se
+  invoca el despacho y `UnconfiguredEmailProvider.send()` devuelve
+  `NOT_CONFIGURED`, la notificación se cierra `BLOCKED/NO_PROVIDER` y el
+  intento `FAILED/FAILED`, sin reintentos indefinidos. No hay envío real.
+- **Hosts locales en producción (documentación)**: `src/config/production.ts`
+  ya rechazaba `localhost`, `*.localhost` (incluido `localhost.` normalizado),
+  IPv4 `127.0.0.0/8`, `0.0.0.0`, IPv6 `::`/`::1` e IPv4 mapeada/compatible
+  (`::ffff:127.0.0.1`, `::127.0.0.1`), con o sin corchetes, mayúsculas o punto
+  final, además de exigir `https://` en `CORS_ORIGIN` y
+  `STOREFRONT_PUBLIC_URL`. `docs/DEPLOYMENT.md` §3 ahora enumera la lista
+  completa; los casos están cubiertos por `tests/production-config.test.ts`.
+- **Concurrencia PostgreSQL real (`payments-admin.test.ts`)**: se conserva la
+  prueba existente donde un `FOR SHARE` de checkout/pedido mantiene bloqueado
+  el `PUT` de pagos. Se agregaron tres pruebas inversas contra PostgreSQL real
+  del TEST aislado: con una transacción de prueba que retiene `FOR UPDATE`
+  sobre `store_payment_configs`, el `PUT` queda esperando tras tomar
+  `FOR UPDATE` sobre `stores`; mientras tanto se verifica en
+  `pg_stat_activity` (`wait_event_type='Lock'`, query con `FOR SHARE` sobre
+  `"stores"`) que `PATCH /checkout` (`PAYMENT`), `PATCH /checkout` (`REVIEW`) y
+  `POST /checkout/order` quedan bloqueados sin resolverse hasta liberar el
+  `PUT`. Al liberar, el `PUT` responde `200` y la operación pública
+  `422 PAYMENT_METHOD_UNAVAILABLE`: en `PAYMENT` la sesión conserva el paso y el
+  método elegido, en `REVIEW` queda en `PAYMENT` con `paymentMethod: cash`, y en
+  el pedido la sesión queda `ACTIVE`/`REVIEW` y no se crea ningún pedido.
+  Evidencia: `payments-admin.test.ts` **12/12** (`%TEMP%\b845-payments-admin.txt`),
+  focalizada de 6 archivos afectados **71/71** (`%TEMP%\b842-focused.txt`) y
+  suite completa de API en TEST aislado **57 archivos / 844 tests** en verde,
+  450,94 s, exit 0 (`%TEMP%\b846-api-full.txt`); ver `docs/PROGRESS.md`.
+- **Compatibilidad Prisma (`7.10.1` CLI/generado vs `7.10.0` cliente/adapter)**:
+  `package.json` declara `prisma`, `@prisma/client` y `@prisma/adapter-pg` con
+  `^7.10.0`; la resolución instalada dejó `prisma@7.10.1` (con
+  `@prisma/config@7.10.1` y `@prisma/engines@7.10.1`), cliente generado
+  `node_modules/.prisma/client@7.10.1`, y `@prisma/client@7.10.0` /
+  `@prisma/adapter-pg@7.10.0` (con `@prisma/client-runtime-utils@7.10.0` y
+  `@prisma/driver-adapter-utils@7.10.0`); el peer `prisma: "*"` de
+  `@prisma/client` es opcional y npm no bloquea la instalación. La documentación
+  oficial consultada el 2026-12-20 (guía de upgrade a v7 y
+  `https://www.prisma.io/docs/versioning-and-support`) indica que los paquetes
+  Prisma ORM se liberan juntos y que CLI y cliente deben actualizarse y
+  regenerarse en la misma release; las notas de 7.10.1 corrigen un bug de
+  `$transaction` interactivo anidado y dependencias con avisos de seguridad.
+  Dictamen: misma rama 7.10.x y rangos `^7.10.0` son compatibles en semver,
+  pero la combinación de parches 7.10.1 (CLI/generado) con 7.10.0
+  (cliente/runtime/adapter) **no está soportada ni garantizada oficialmente**;
+  el fix de transacciones anidadas de 7.10.1 no está garantizado en el runtime
+  7.10.0. No se observaron fallos en typecheck ni en la suite actual, pero
+  queda pendiente alinear los tres paquetes al mismo parche (7.10.1 o exacto)
+  con autorización, actualizar el lockfile y ejecutar `prisma generate`,
+  verificando luego el build de producción. No se ejecutó ninguna actualización
+  ni `npm audit fix` en esta tarea. Esta nota corrige la afirmación de D57 que
+  daba a todo `@prisma/*` como 7.10.1.
+- **`npm audit` residual verificado (2026-12-20)**: `npm audit --omit=dev`
+  queda en **3 high / 0 critical** (`prisma` → `@prisma/config` → `effect`;
+  fix automático propone `prisma@6.12.0`, incompatible, no aplicado) y
+  `npm audit` completo en **6 avisos (2 critical, 3 high, 1 moderate)**:
+  `vitest`/`tinypool` críticas y `@vitest/mocker` moderada (fix automático
+  propone `vitest@4.1.12`, salto mayor, no aplicado). Evidencia:
+  `%TEMP%\b841-audit-prod.json` y `%TEMP%\b841-audit-full.json`. Las menciones
+  históricas a «7 avisos/vulnerabilidades» en `docs/PROGRESS.md` corresponden
+  a la línea base anterior a D57, no al estado actual; `docs/BACKLOG.md` y
+  `docs/ROADMAP.md` se actualizaron al residual vigente.
+- **Límites**: sin E2E de navegador, integraciones reales, auditoría
+  independiente real, segunda lectura ni commit; producción no está verificada
+  ni lista.

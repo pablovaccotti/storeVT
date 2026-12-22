@@ -1,5 +1,15 @@
 # StoreVT
 
+> **Estado vivo (2026-12-21):** el bloque siguiente es una foto histórica del
+> 2026-10-21 y puede estar desactualizado. La fuente vigente es
+> `docs/PROGRESS.md`, `docs/ROADMAP.md`, `docs/DEPLOYMENT.md`,
+> `docs/OPERATIONS.md` y `docs/LAUNCH_CHECKLIST.md`. El trabajo local quedó
+> commiteado en bloques locales (D52, D53+D54, D55+D56, P2028, R2/R5, D57+D59,
+> gobernanza y estabilización de tests), **sin push**; solo el TEST aislado
+> (`127.0.0.1:5433`, `ecommerce_saas_test`) tiene **23/23 migraciones y 28
+> tablas** (shared TEST 19/19, DEV 16/16, PROD no definido). No se declara listo
+> para producción.
+
 StoreVT es el sistema digital del negocio propio: una tienda online de
 electrodomésticos y productos eléctricos para Argentina, con una futura área de
 servicios profesionales. La prioridad actual es la tienda; la plataforma

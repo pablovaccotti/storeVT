@@ -1,7 +1,29 @@
 # Backlog
 
-> Estado de referencia: 2026-11-25. DEV y el TEST aislado están en **16/16
-> migraciones y 25 tablas**; la TEST compartida sigue en **15/15 y 23 tablas**.
+> Estado de referencia: 2026-12-21. El TEST aislado (`127.0.0.1:5433`,
+> `ecommerce_saas_test`) está en **23/23 migraciones y 28 tablas**; la TEST
+> compartida sigue en **19/19 y 27 tablas**. DEV está documentada en **16/16 y
+> 25 tablas** (no se tocó en esta sesión). PROD no está definido ni operativo.
+> Las migraciones 20 (tema, D52), 21 (al menos un OWNER, D54), 22 (corrección
+> de función del trigger, D54) y 23 (configuración de pagos, D55) solo se
+> aplicaron al TEST aislado; no hubo migraciones nuevas en D56, D57 ni D58.
+> El 2026-12-20, tras readiness/guardia de producción y correcciones de
+> auditoría D55 (D56), la suite completa de API pasó **57 archivos / 841
+> tests** en TEST aislado; admin **20/122** en serie, storefront **11/78** y
+> validación **68/68**. Luego de la actualización de dependencias con `npm
+> audit fix` sin `--force` (D57; sin cambios en `package.json`, schema ni
+> migraciones), se reejecutó la API completa y volvió a pasar **57/841**
+> (715,82 s). El 2026-12-21, tras el cierre D58 (pruebas de concurrencia
+> bidireccionales de pagos, sin cambios de código de producción), la suite
+> completa de API volvió a pasar **57 archivos / 844 tests** en TEST aislado
+> (`%TEMP%\b846-api-full.txt`); la focalizada de pagos quedó **12/12**. Quedan
+> avisos residuales de `npm audit`: **3 high / 0 critical** en producción
+> (cadena `prisma`/`effect` con corrección incompatible no aplicada) y 2
+> críticas dev (`vitest`/`tinypool`) + 1 moderada en el audit completo,
+> documentados en D57/D58 y `docs/PROGRESS.md`; además, la resolución instalada
+> deja `prisma` CLI/generado 7.10.1 frente a `@prisma/client`/`@prisma/adapter-pg`
+> 7.10.0 (desalineación de parche pendiente de alinear antes del release,
+> D58). Sin E2E de navegador ni auditoría independiente.
 > `20261021130000_shipping_zones` está aplicada en DEV con el commit `89aa6f5`
 > y smoke tests 30/30. La suite de integración histórica es **204/204**; el
 > 2026-10-22 se reejecutaron las suites dirigidas
@@ -63,7 +85,13 @@
 - [x] B4.3 Carrito en `localStorage` (solo ids+cantidades) con revalidación
       server-side de precios/stock (verificado 2026-10-15; carrito server
       con checkout en Fase 5).
-- [ ] B4.4 Theming por tienda (lista controlada).
+- [x] B4.4 Theming por tienda (lista controlada). (2026-12-17: D52
+      implementado con `themePreset` controlado `storevt`/`emerald`/`amber`,
+      validación Zod, CHECK en base, PATCH con rol OWNER/ADMIN y auditoría,
+      pantalla admin `/apariencia`, `data-theme` y tokens CSS en storefront.
+      Migración 20 aplicada solo al TEST aislado; validación local focalizada y
+      suites verdes. Pendiente: E2E/validación visual en navegador y auditoría
+      independiente.)
 
 ## Fase 5 — Checkout, pedidos y recupero
 
@@ -186,8 +214,9 @@
       lectura en `/envios` mediante `GET .../shipping/coverage`, que reutiliza
       la cotización del checkout y no requiere migración. 2026-11-25: migración
       16 aplicada en el TEST aislado (16/16) y prueba HTTP de envíos/equipo
-      22/22 en verde. Faltan tarifas reales, configuración de pagos y
-      plantillas/visual.)
+      22/22 en verde. Faltan tarifas reales y
+      plantillas/visual. 2026-12-19: D55 implementó pagos manuales configurables
+      por tienda y cobro en efectivo con migración 23 solo en TEST aislado.)
 - [ ] B7.4 Cargar tarifas reales, definir zonas comerciales y ejecutar el E2E
       de navegador con un pedido de prueba de alcance verificable. La migración
       `20261021130000_shipping_zones` ya está aplicada en DEV (16/16) y en el
@@ -201,7 +230,10 @@
       alcance por tenant y roles OWNER/ADMIN/STAFF (STAFF solo lectura).
       B7.3b-R1 corrigió el endpoint genérico para que solo confirme efectivo o
       pagos ya aprobados, sin sustituir la confirmación de transferencias ni
-      habilitar Mercado Pago pendiente. La misma sesión corrigió la integridad
+      habilitar Mercado Pago pendiente. D55 agregó el registro del cobro en
+      efectivo con confirmación explícita y evento `payment.cash_collected`
+      atómico, sin cambiar stock ni estado; faltan E2E y auditoría independiente.
+      La misma sesión corrigió la integridad
       de reservas: la confirmación exige un hold activo, expira bajo el lock
       del pedido y responde `ORDER_RESERVATION_EXPIRED` o
       `RESERVATION_REQUIRED` en lugar de consumir reservas vencidas o
@@ -258,8 +290,9 @@
       `@@unique([email])`. Sin índice
       funcional no se puede impedir un escritor externo que inserte una variante
       histórica en paralelo; la búsqueda falla cerrada al detectar ambigüedad.
-      Pendiente: aplicar la migración y decidir B8.1-R3 sobre "al menos un
-      OWNER".)
+      Pendiente: aplicar la migración en cada entorno. B8.1-R3 quedó resuelto
+      con triggers de constraint diferidos (migraciones 21 y 22) aplicados solo
+      en TEST aislado; ver D54.)
 
 ## Fase 9 — Lanzamiento
 
@@ -277,5 +310,11 @@
    OAuth multi-vendedor, panel global, dominios personalizados.
 4. Turborepo/Nx al sumar frontends reales (reevaluar antes de sumar más
    aplicaciones; no es necesario con los cuatro workspaces actuales).
-5. Revisión de dependencias con `npm audit` (7 vulnerabilidades reportadas en
-   la línea base; no se ejecutó una remediación posterior).
+5. Revisión de dependencias con `npm audit`: D57 aplicó `npm audit fix` sin
+   `--force`; quedan **3 high / 0 critical** en producción
+   (`prisma` → `@prisma/config` → `effect`) y **6 avisos** en el audit completo
+   (2 critical dev `vitest`/`tinypool`, 3 high, 1 moderate). Las correcciones
+   automáticas exigen bajar a `prisma@6.12.0` o subir a `vitest@4.1.12`
+   (upgrades mayores no aplicados). Además, alinear `prisma` CLI/generado
+   7.10.1 con `@prisma/client`/`@prisma/adapter-pg` 7.10.0 antes del release
+   (D58).
