@@ -182,11 +182,11 @@ describe('ReportsPage', () => {
     await screen.findByText('Pedidos creados');
     const callsBefore = vi.mocked(api.getOperationsReport).mock.calls.length;
 
-    fireEvent.change(screen.getByLabelText('Período desde'), {
-      target: { value: '2026-12-10' },
-    });
+    // El rango por defecto termina hoy; llevar "hasta" a un año anterior
+    // invierte el rango en un único cambio y evita consultas intermedias
+    // válidas que dependían de la fecha real de ejecución.
     fireEvent.change(screen.getByLabelText('Período hasta'), {
-      target: { value: '2026-12-01' },
+      target: { value: '2000-01-01' },
     });
 
     expect(
