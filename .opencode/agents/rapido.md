@@ -23,6 +23,18 @@ permissions:
   - action: grep
     resource: "*"
     effect: allow
+  - action: read
+    resource: "*.env"
+    effect: deny
+  - action: read
+    resource: "*.env.*"
+    effect: deny
+  - action: read
+    resource: "*.env.example"
+    effect: allow
+  - action: read
+    resource: "{"
+    effect: deny
 ---
 
 Sos el agente rápido de StoreVT (tienda de pequeños electrodomésticos con stock

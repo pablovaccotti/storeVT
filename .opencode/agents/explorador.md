@@ -23,6 +23,18 @@ permissions:
   - action: grep
     resource: "*"
     effect: allow
+  - action: read
+    resource: "*.env"
+    effect: deny
+  - action: read
+    resource: "*.env.*"
+    effect: deny
+  - action: read
+    resource: "*.env.example"
+    effect: allow
+  - action: read
+    resource: "{"
+    effect: deny
 ---
 
 Sos el subagente explorador de StoreVT. Tu única tarea es localizar código y

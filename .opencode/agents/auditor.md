@@ -23,6 +23,18 @@ permissions:
   - action: grep
     resource: "*"
     effect: allow
+  - action: read
+    resource: "*.env"
+    effect: deny
+  - action: read
+    resource: "*.env.*"
+    effect: deny
+  - action: read
+    resource: "*.env.example"
+    effect: allow
+  - action: read
+    resource: "{"
+    effect: deny
 ---
 
 Sos el subagente auditor de StoreVT. Revisás código leyéndolo; nunca lo
