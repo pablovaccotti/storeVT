@@ -1331,8 +1331,9 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
 
 ## D52 — Apariencia controlada por tienda (Fase 4b)
 
-- Fecha: 2026-12-17. Estado: implementada localmente, sin commit ni auditoría
-  independiente; migración 20 aplicada **solo en el TEST aislado de 5433**.
+- Fecha: 2026-12-17. Estado: implementada localmente y consolidada en D63
+  (commit local `4bacca1`, sin push), sin auditoría independiente; migración 20
+  aplicada **solo en el TEST aislado de 5433**.
 - Contexto: la tienda pública no tenía forma de variar su acento visual por
   tienda y el pie anunciaba un checkout «próximamente» pese a estar operativo.
 - Decisión:
@@ -1365,7 +1366,8 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
 ## D53 — Garantías y límites del harness PostgreSQL de TEST (H1/H2/H3)
 
 - Fecha: 2026-12-17. Estado: mejoras implementadas y validadas en el TEST
-  aislado de 5433; sin commit, auditoría independiente ni validación en shared
+  aislado de 5433; consolidadas localmente en D63 (commit local `d08d65b`,
+  junto con D54, sin push), sin auditoría independiente ni validación en shared
   TEST/CI/PROD.
 - Decisión:
   1. **H1 control lock por sentencia**: el pool de tests envuelve cada
@@ -1401,8 +1403,9 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
 ## D54 — Al menos un OWNER por comercio (B8.1-R3)
 
 - Fecha: 2026-12-19. Estado: implementada localmente y validada contra
-  PostgreSQL real en el TEST aislado (`127.0.0.1:5433`, `ecommerce_saas_test`),
-  sin commit ni auditoría independiente. Migraciones
+  PostgreSQL real en el TEST aislado (`127.0.0.1:5433`, `ecommerce_saas_test`);
+  consolidada en D63 (commit local `d08d65b`, junto con D53, sin push), sin
+  auditoría independiente. Migraciones
   `20261219120000_membership_requires_owner` y
   `20261219130000_fix_owner_trigger_function` aplicadas solo en ese TEST
   aislado (22/22 migraciones, 27 tablas públicas); shared TEST, DEV y PROD no
@@ -1469,9 +1472,9 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   shared TEST/DEV/PROD requiere resolver antes cualquier tenant sin OWNER y
   seguir el runbook con autorización y backup.
 - Consecuencias: no hay cambios de schema Prisma ni de endpoints; el esquema
-  suma una función y dos triggers, y las migraciones pasan de 20 a 22. Las
-  migraciones no se aplicaron fuera del TEST aislado y no hay auditoría
-  independiente todavía.
+  suma una función y dos triggers, y las migraciones pasan de 20 a 22. Al
+  2026-12-19 las migraciones no se aplicaron fuera del TEST aislado y no hay
+  auditoría independiente todavía.
 
 ## D55 — Pagos manuales configurables por tienda y registro del cobro en efectivo
 
@@ -1521,7 +1524,8 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   57/57 contra TEST aislado. La suite API completa se ejecuta por separado y su
   resultado se registra en `docs/PROGRESS.md`.
 - **Límites**: no hay integración de pagos reales, proveedor de email ni E2E de
-  navegador. Sin auditoría independiente, segunda lectura ni commit. La
+  navegador. Sin auditoría independiente ni segunda lectura; consolidada
+  localmente en D63 (commit local `444676f`, junto con D56, sin push). La
   configuración vive por tienda y no cambia la política de reservas vencidas ni
   reembolsos.
 
@@ -1584,7 +1588,8 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   segunda ronda de auditoría independiente ni lectura de ChatGPT; el dictamen
   fue estático. No hubo migraciones nuevas (la 23 sigue solo en TEST aislado,
   23/23 y 28 tablas) ni se tocaron shared TEST (5432), DEV o PROD. Sin E2E de
-  navegador, infraestructura/TLS/backups/monitoreo ni commit. `/health` informa
+  navegador, infraestructura/TLS/backups/monitoreo; consolidada localmente en
+  D63 (commit local `444676f`, junto con D55, sin push). `/health` informa
   `db:'down'` hasta el primer `/ready` y puede quedar desactualizado si no se
   consulta readiness.
 
@@ -1625,11 +1630,13 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   previa de la suite tras actualizar dependencias tuvo un único timeout en
   `checkout.test.ts` tras una pausa de reloj del entorno de ~17 min; la
   reejecución focalizada (24/24) y la corrida final (841/841) pasaron.
-- **Límites**: sin E2E de navegador, sin auditoría independiente, segunda
-  lectura ni commit; shared TEST (5432), DEV y PROD no se tocaron; no hay
+- **Límites**: sin E2E de navegador, sin auditoría independiente ni segunda
+  lectura; consolidada localmente en D63 (commit local `e831f68`, junto con
+  D59, sin push); shared TEST (5432), DEV y PROD no se tocaron; no hay
   migraciones nuevas (la 23 sigue solo en TEST aislado, 23/23 y 28 tablas).
   Los avisos residuales de `npm audit` no hacen afirmar que el proyecto esté
-  libre de vulnerabilidades.
+  libre de vulnerabilidades. Posteriormente D59 fijó `prisma`, `@prisma/client`
+  y `@prisma/adapter-pg` en `7.10.1` exactos y actualizó el lockfile.
 
 ## D58 — Cierre de observaciones D56/D57: email `none`, hosts locales, concurrencia y compatibilidad Prisma
 
@@ -1687,11 +1694,13 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   pero la combinación de parches 7.10.1 (CLI/generado) con 7.10.0
   (cliente/runtime/adapter) **no está soportada ni garantizada oficialmente**;
   el fix de transacciones anidadas de 7.10.1 no está garantizado en el runtime
-  7.10.0. No se observaron fallos en typecheck ni en la suite actual, pero
-  queda pendiente alinear los tres paquetes al mismo parche (7.10.1 o exacto)
-  con autorización, actualizar el lockfile y ejecutar `prisma generate`,
-  verificando luego el build de producción. No se ejecutó ninguna actualización
-  ni `npm audit fix` en esta tarea. Esta nota corrige la afirmación de D57 que
+  7.10.0. No se observaron fallos en typecheck ni en la suite actual, pero al
+  cierre de D58 quedaba pendiente alinear los tres paquetes al mismo parche
+  (7.10.1 o exacto) con autorización, actualizar el lockfile y ejecutar
+  `prisma generate`, verificando luego el build de producción. D59 (consolidado
+  en D63, commit local `e831f68`, sin push) resolvió esa alineación fijando los
+  tres paquetes en `7.10.1` exactos. No se ejecutó ninguna actualización ni
+  `npm audit fix` en esta tarea. Esta nota corrige la afirmación de D57 que
   daba a todo `@prisma/*` como 7.10.1.
 - **`npm audit` residual verificado (2026-12-20)**: `npm audit --omit=dev`
   queda en **3 high / 0 critical** (`prisma` → `@prisma/config` → `effect`;
@@ -1704,5 +1713,6 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   a la línea base anterior a D57, no al estado actual; `docs/BACKLOG.md` y
   `docs/ROADMAP.md` se actualizaron al residual vigente.
 - **Límites**: sin E2E de navegador, integraciones reales, auditoría
-  independiente real, segunda lectura ni commit; producción no está verificada
-  ni lista.
+  independiente real ni segunda lectura; producción no está verificada ni lista.
+  Los cambios de D58 quedaron consolidados en los commits locales de D63
+  (D55+D56 `444676f`, R2/R5 `1ebad26` y documentación `abbd9e9`, sin push).

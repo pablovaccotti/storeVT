@@ -261,8 +261,10 @@ suites HTTP.
   de base; H2 usa manifiestos por fila y conserva identidad/tienda/auditoría
   en scopes de catálogo; H3 cubre rollback y concurrencia reales. No se validó
   en shared TEST, CI efímero ni PROD.
-- **Estado:** cambios locales sin commit ni auditoría independiente pendiente
-  de cierre. Ver `docs/PROGRESS.md` y `docs/ROADMAP.md`.
+- **Estado al 2026-12-17:** cambios locales sin commit ni auditoría
+  independiente pendiente de cierre. **Actualización D63 (2026-12-21):**
+  consolidados en el commit local `d08d65b` (junto con D54), sin push. Ver
+  `docs/PROGRESS.md` y `docs/ROADMAP.md`.
 
 ## 14. Addendum 2026-12-19: migraciones 21–22 (al menos un OWNER, B8.1-R3)
 

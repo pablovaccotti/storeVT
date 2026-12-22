@@ -1,5 +1,32 @@
 # Bitácora de progreso
 
+## 2026-12-21 - D65: validación de D53+D54 sobre snapshot 22/27 y actualización documental
+
+- **Alcance**: cierre de las observaciones de D64 sin auditoría general ni push.
+  El archivo raíz `{` no se abrió, leyó, buscó ni modificó.
+- **Validación de D53+D54**: snapshot exacto `d08d65b` extraído con
+  `git archive` a una copia temporal y ejecutado contra una base TEST nueva y
+  descartable en el TEST aislado (`127.0.0.1:5433`, perfil `local-isolated`).
+  `prisma migrate deploy` aplicó 22 migraciones y la verificación confirmó 27
+  tablas públicas, sin migración 23 y sin `store_payment_configs`.
+- **Pruebas focalizadas (20 archivos)**: 19 archivos completos en verde y
+  `checkout.test.ts` con 21/22; total **277/278**. El único fallo fue
+  `checkout.test.ts:495` (`serializa avances concurrentes sin dejar un paso
+  obsoleto`: `expected 'CONTACT' to be 'ADDRESS'`), reproducido también al
+  ejecutar ese archivo aislado (21/22). Es una carrera de orden preexistente del
+  test, ajena al código de D53+D54 (que solo cambió el slug del fixture en ese
+  archivo); no se modificó por estar fuera de alcance. Los archivos propios de
+  harness, guards, fixtures, OWNER, triggers, aislamiento y regresión pasaron.
+- **Aislamiento y limpieza**: contenedor y volumen temporales identificados por
+  `runId` fueron eliminados; el contenedor TEST aislado preexistente quedó
+  restaurado y healthy. No se tocaron shared TEST (5432), DEV ni PROD; no se
+  ejecutaron seeds, backups ni restores.
+- **Documentación**: `docs/DECISIONS.md` actualizado en D52–D58 para reflejar
+  los commits locales de D63 (sin push) y la alineación Prisma de D59,
+  preservando decisiones, motivos y límites. `docs/ROADMAP.md` y
+  `docs/TEST_ENV_MIGRATION_16.md` recibieron notas de actualización D63 para sus
+  referencias históricas de estado. Commit documental local de D65 sin push.
+
 ## 2026-12-21 - D63: recuperación integral, cierre de bloques y commits locales
 
 - **Alcance**: revisión integral del estado real, corrección de problemas

@@ -506,6 +506,12 @@ El árbol de trabajo al 2026-12-17 contiene cambios preexistentes que no forman
 parte de `2d88fea` ni de los cierres publicados y no deben incluirse por
 accidente en un commit de documentación:
 
+> **Actualización 2026-12-21 (D63):** este trabajo local fue separado y
+> consolidado en commits locales (D52, D53+D54, D55+D56, P2028, R2/R5, D57+D59,
+> gobernanza, estabilización y documentación), **sin push**. Las descripciones
+> históricas de abajo se conservan como registro de su fecha; hashes y
+> verificaciones reales están en `docs/PROGRESS.md`.
+
 - Modificados locales preexistentes: `.env.example`, `.opencode/agents/auditor.md`,
   `.opencode/agents/explorador.md`, `.opencode/agents/rapido.md`,
   `apps/api/src/config/env.ts`, `apps/api/src/index.ts`,
