@@ -13,6 +13,8 @@ import {
 } from '../components/ui.js';
 import { ApiError } from '../lib/api.js';
 import * as api from '../lib/resources.js';
+import { CarriersSection } from '../components/CarriersSection.js';
+import { RateRulesSection } from '../components/RateRulesSection.js';
 import type {
   ShippingAdmin,
   ShippingCoverage,
@@ -32,9 +34,12 @@ const DELIVERY_METHODS: Array<{ method: ShippingZoneMethod['method']; label: str
 const COVERAGE_LABELS: Record<ShippingCoverageStatus, string> = {
   COVERED: 'La dirección está cubierta automáticamente.',
   ADDRESS_REQUIRED: 'Completá provincia, ciudad y código postal para probar la cobertura.',
+  INVALID_POSTAL_CODE: 'El código postal o la localidad no son válidos.',
   NOT_COVERED: 'Ninguna zona activa cubre esa dirección.',
   RATES_UNAVAILABLE: 'La cobertura no está disponible en este momento.',
   MANUAL_QUOTE_REQUIRED: 'La dirección requiere una cotización manual.',
+  PICKUP_DISABLED: 'El retiro en local está deshabilitado.',
+  SHIPPING_DISABLED: 'El envío a domicilio está deshabilitado.',
 };
 
 const MANUAL_REASON_LABELS: Record<string, string> = {
@@ -44,6 +49,10 @@ const MANUAL_REASON_LABELS: Record<string, string> = {
   ADDRESS_INCOMPLETE: 'Dirección incompleta',
   PROVIDER_UNAVAILABLE: 'Proveedor no disponible',
   CONFIG_MISSING: 'Configuración incompleta',
+  MISSING_LOGISTICS_DATA:
+    'La regla por peso o volumen necesita productos con peso y medidas cargados; probá desde un carrito real',
+  CARRIER_NOT_CONFIGURED: 'El transportista de la regla todavía no está configurado',
+  RATE_CONFIG_INCOMPLETE: 'La regla tarifaria está incompleta o daría un total no positivo',
 };
 
 interface ZoneDraft {
@@ -58,6 +67,16 @@ interface ZoneDraft {
 interface SettingsDraft {
   pickupAddress: string;
   pickupHours: string;
+  shippingEnabled: boolean;
+  pickupEnabled: boolean;
+  pickupInstructions: string;
+  originAddress: string;
+  originCity: string;
+  originProvinceCode: string;
+  originPostalCode: string;
+  volumetricDivisor: string;
+  quoteTtlMinutes: string;
+  specialHandlingSurcharge: string;
 }
 
 function zoneDraft(zone?: ShippingZone): ZoneDraft {
@@ -86,6 +105,16 @@ function settingsDraft(settings: ShippingSettings): SettingsDraft {
   return {
     pickupAddress: settings.pickupAddress ?? '',
     pickupHours: settings.pickupHours ?? '',
+    shippingEnabled: settings.shippingEnabled !== false,
+    pickupEnabled: settings.pickupEnabled !== false,
+    pickupInstructions: settings.pickupInstructions ?? '',
+    originAddress: settings.originAddress ?? '',
+    originCity: settings.originCity ?? '',
+    originProvinceCode: settings.originProvinceCode ?? '',
+    originPostalCode: settings.originPostalCode ?? '',
+    volumetricDivisor: String(settings.volumetricDivisor ?? 5000),
+    quoteTtlMinutes: String(settings.quoteTtlMinutes ?? 15),
+    specialHandlingSurcharge: settings.specialHandlingSurcharge ?? '',
   };
 }
 
@@ -94,14 +123,67 @@ function priceValue(value: string): string | null {
   return trimmed === '' ? null : trimmed;
 }
 
-function settingsBody(draft: SettingsDraft): ShippingSettings {
+function parseSettingsInteger(
+  raw: string,
+  label: string,
+  min: number,
+  max: number,
+): { value?: number; error?: string } {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { error: `${label} debe ser un número entero.` };
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    return { error: `${label} debe estar entre ${min} y ${max}.` };
+  }
+  return { value };
+}
+
+function settingsBody(
+  draft: SettingsDraft,
+  volumetricDivisor: number,
+  quoteTtlMinutes: number,
+): ShippingSettings {
+  const text = (value: string) => (value.trim() === '' ? null : value.trim());
   return {
-    pickupAddress: draft.pickupAddress.trim() === '' ? null : draft.pickupAddress.trim(),
-    pickupHours: draft.pickupHours.trim() === '' ? null : draft.pickupHours.trim(),
-    // El envío gratis está deshabilitado por política comercial.
+    pickupAddress: text(draft.pickupAddress),
+    pickupHours: text(draft.pickupHours),
+    // El envío gratis legado está deshabilitado por política comercial; las
+    // reglas nuevas de envío gratis se configuran por tarifa.
     freeShippingEnabled: false,
     freeShippingThreshold: null,
+    shippingEnabled: draft.shippingEnabled,
+    pickupEnabled: draft.pickupEnabled,
+    pickupInstructions: text(draft.pickupInstructions),
+    originAddress: text(draft.originAddress),
+    originCity: text(draft.originCity),
+    originProvinceCode: draft.originProvinceCode === '' ? null : draft.originProvinceCode,
+    originPostalCode: text(draft.originPostalCode),
+    volumetricDivisor,
+    quoteTtlMinutes,
+    specialHandlingSurcharge: text(draft.specialHandlingSurcharge),
   };
+}
+
+function validateSettingsDraft(draft: SettingsDraft): {
+  body?: ShippingSettings;
+  error?: string;
+} {
+  const divisor = parseSettingsInteger(
+    draft.volumetricDivisor,
+    'El divisor de peso volumétrico',
+    1000,
+    20000,
+  );
+  if (divisor.error || divisor.value === undefined) {
+    return { error: divisor.error ?? 'Revisá el divisor de peso volumétrico.' };
+  }
+  const ttl = parseSettingsInteger(draft.quoteTtlMinutes, 'La vigencia de la cotización', 1, 240);
+  if (ttl.error || ttl.value === undefined) {
+    return { error: ttl.error ?? 'Revisá la vigencia de la cotización.' };
+  }
+  return { body: settingsBody(draft, divisor.value, ttl.value) };
 }
 
 function zoneBody(draft: ZoneDraft): ShippingZoneBody {
@@ -257,6 +339,12 @@ export function ShippingPage() {
     if (!tenantId || !storeId || !settings || !canSave) {
       return;
     }
+    const validation = validateSettingsDraft(settings);
+    if (validation.error || !validation.body) {
+      setError(validation.error ?? 'Revisá la configuración de envíos.');
+      setNotice(null);
+      return;
+    }
     const targetStoreId = storeId;
     const key = `${tenantId}:${targetStoreId}`;
     const sequence = ++saveSequence.current;
@@ -267,7 +355,7 @@ export function ShippingPage() {
       const { settings: saved } = await api.updateShippingSettings(
         tenantId,
         targetStoreId,
-        settingsBody(settings),
+        validation.body,
       );
       if (
         sequence !== saveSequence.current ||
@@ -487,6 +575,30 @@ export function ShippingPage() {
               El envío gratis no está disponible por política comercial. Las entregas se cobran
               según la zona y el método configurados.
             </p>
+            <div className="mb-4 flex flex-wrap gap-6">
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={settings.shippingEnabled}
+                  disabled={!canManage}
+                  onChange={(event) =>
+                    setSettings({ ...settings, shippingEnabled: event.target.checked })
+                  }
+                />
+                Envío a domicilio habilitado
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={settings.pickupEnabled}
+                  disabled={!canManage}
+                  onChange={(event) =>
+                    setSettings({ ...settings, pickupEnabled: event.target.checked })
+                  }
+                />
+                Retiro en local habilitado
+              </label>
+            </div>
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Dirección de retiro">
                 <TextInput
@@ -507,6 +619,90 @@ export function ShippingPage() {
                   disabled={!canManage}
                   onChange={(event) =>
                     setSettings({ ...settings, pickupHours: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Instrucciones para retirar (opcional)">
+                <TextInput
+                  value={settings.pickupInstructions}
+                  maxLength={500}
+                  disabled={!canManage}
+                  onChange={(event) =>
+                    setSettings({ ...settings, pickupInstructions: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Dirección de origen de los envíos (opcional)">
+                <TextInput
+                  value={settings.originAddress}
+                  maxLength={200}
+                  disabled={!canManage}
+                  onChange={(event) =>
+                    setSettings({ ...settings, originAddress: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Ciudad de origen (opcional)">
+                <TextInput
+                  value={settings.originCity}
+                  maxLength={120}
+                  disabled={!canManage}
+                  onChange={(event) => setSettings({ ...settings, originCity: event.target.value })}
+                />
+              </Field>
+              <Field label="Provincia de origen (opcional)">
+                <SelectInput
+                  value={settings.originProvinceCode}
+                  disabled={!canManage}
+                  onChange={(event) =>
+                    setSettings({ ...settings, originProvinceCode: event.target.value })
+                  }
+                >
+                  <option value="">Sin especificar</option>
+                  {argentinaProvinces.map((province) => (
+                    <option key={province.code} value={province.code}>
+                      {province.name}
+                    </option>
+                  ))}
+                </SelectInput>
+              </Field>
+              <Field label="Código postal de origen (opcional)">
+                <TextInput
+                  value={settings.originPostalCode}
+                  maxLength={10}
+                  disabled={!canManage}
+                  onChange={(event) =>
+                    setSettings({ ...settings, originPostalCode: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Divisor de peso volumétrico (cm³/kg)">
+                <TextInput
+                  value={settings.volumetricDivisor}
+                  inputMode="numeric"
+                  disabled={!canManage}
+                  onChange={(event) =>
+                    setSettings({ ...settings, volumetricDivisor: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Vigencia de la cotización (minutos)">
+                <TextInput
+                  value={settings.quoteTtlMinutes}
+                  inputMode="numeric"
+                  disabled={!canManage}
+                  onChange={(event) =>
+                    setSettings({ ...settings, quoteTtlMinutes: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Recargo por manipulación especial (ARS, opcional)">
+                <TextInput
+                  value={settings.specialHandlingSurcharge}
+                  inputMode="decimal"
+                  disabled={!canManage}
+                  onChange={(event) =>
+                    setSettings({ ...settings, specialHandlingSurcharge: event.target.value })
                   }
                 />
               </Field>
@@ -694,6 +890,26 @@ export function ShippingPage() {
               </div>
             </div>
           </div>
+
+          <RateRulesSection
+            key={`${activeTenant.id}:${storeId}:rules`}
+            tenantId={activeTenant.id}
+            storeId={storeId}
+            zones={admin.zones}
+            rules={admin.rateRules ?? []}
+            canManage={canManage}
+            onChanged={load}
+          />
+
+          <CarriersSection
+            key={`${activeTenant.id}:${storeId}:carriers`}
+            tenantId={activeTenant.id}
+            storeId={storeId}
+            carriers={admin.carriers ?? []}
+            encryptionConfigured={admin.carrierEncryptionConfigured === true}
+            canManage={canManage}
+            onChanged={load}
+          />
 
           <div className="rounded border bg-white p-4">
             <h2 className="text-lg font-semibold">Probar cobertura</h2>

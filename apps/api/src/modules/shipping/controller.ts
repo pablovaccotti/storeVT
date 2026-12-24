@@ -1,6 +1,10 @@
 import type { Request, Response } from 'express';
 import {
+  carrierConfigInputSchema,
+  carrierProviderSchema,
   shippingCoveragePreviewSchema,
+  shippingRateRuleInputSchema,
+  shippingRateRuleUpdateSchema,
   shippingSettingsSchema,
   shippingZoneInputSchema,
 } from '@tienda-saas/validation';
@@ -10,9 +14,13 @@ import { parseBody, requestContext } from '../../lib/validation.js';
 import { createIdentityRepository } from '../identity/repository.js';
 import { createShippingRepository } from './repository.js';
 import {
+  createShippingRateRule,
   createShippingZone,
+  deactivateShippingRateRule,
   getShippingAdmin,
   previewShippingCoverage,
+  updateShippingCarrier,
+  updateShippingRateRule,
   updateShippingSettings,
   updateShippingZone,
 } from './service.js';
@@ -122,4 +130,80 @@ export const updateZoneHandler = asyncHandler(async (req: Request, res: Response
     requestContext(req),
   );
   res.status(200).json({ data: { zone } });
+});
+
+export const createRateRuleHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const input = parseBody(shippingRateRuleInputSchema, req.body);
+  const { identity, shipping } = repos();
+  const rule = await createShippingRateRule(
+    shipping,
+    identity,
+    tenant.tenantId,
+    storeId,
+    auth.userId,
+    input,
+    requestContext(req),
+  );
+  res.status(201).json({ data: { rule } });
+});
+
+export const updateRateRuleHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const ruleId = param(req, 'rateId', 'Falta el identificador de la tarifa');
+  const input = parseBody(shippingRateRuleUpdateSchema, req.body);
+  const { identity, shipping } = repos();
+  const rule = await updateShippingRateRule(
+    shipping,
+    identity,
+    tenant.tenantId,
+    storeId,
+    auth.userId,
+    ruleId,
+    input,
+    requestContext(req),
+  );
+  res.status(200).json({ data: { rule } });
+});
+
+export const deactivateRateRuleHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const ruleId = param(req, 'rateId', 'Falta el identificador de la tarifa');
+  const { identity, shipping } = repos();
+  const rule = await deactivateShippingRateRule(
+    shipping,
+    identity,
+    tenant.tenantId,
+    storeId,
+    auth.userId,
+    ruleId,
+    requestContext(req),
+  );
+  res.status(200).json({ data: { rule } });
+});
+
+export const updateCarrierHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const provider = parseBody(carrierProviderSchema, req.params['provider']);
+  const input = parseBody(carrierConfigInputSchema, req.body);
+  const { identity, shipping } = repos();
+  const carrier = await updateShippingCarrier(
+    shipping,
+    identity,
+    tenant.tenantId,
+    storeId,
+    auth.userId,
+    provider,
+    input,
+    requestContext(req),
+  );
+  res.status(200).json({ data: { carrier } });
 });

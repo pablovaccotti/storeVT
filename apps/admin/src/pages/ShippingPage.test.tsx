@@ -307,4 +307,39 @@ describe('ShippingPage', () => {
       ),
     );
   });
+
+  it('rechaza divisor y vigencia inválidos sin reemplazarlos por valores por defecto', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getShipping).mockResolvedValue(shippingAdmin('Tienda 1'));
+    renderPage();
+
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    const divisor = screen.getByLabelText('Divisor de peso volumétrico (cm³/kg)');
+    await user.clear(divisor);
+    await user.type(divisor, 'abc');
+    await user.click(screen.getByRole('button', { name: 'Guardar configuración' }));
+    expect(
+      await screen.findByText('El divisor de peso volumétrico debe ser un número entero.'),
+    ).toBeInTheDocument();
+    expect(api.updateShippingSettings).not.toHaveBeenCalled();
+
+    await user.clear(divisor);
+    await user.type(divisor, '500');
+    await user.click(screen.getByRole('button', { name: 'Guardar configuración' }));
+    expect(
+      await screen.findByText('El divisor de peso volumétrico debe estar entre 1000 y 20000.'),
+    ).toBeInTheDocument();
+    expect(api.updateShippingSettings).not.toHaveBeenCalled();
+
+    await user.clear(divisor);
+    await user.type(divisor, '5000');
+    const ttl = screen.getByLabelText('Vigencia de la cotización (minutos)');
+    await user.clear(ttl);
+    await user.type(ttl, '0');
+    await user.click(screen.getByRole('button', { name: 'Guardar configuración' }));
+    expect(
+      await screen.findByText('La vigencia de la cotización debe estar entre 1 y 240.'),
+    ).toBeInTheDocument();
+    expect(api.updateShippingSettings).not.toHaveBeenCalled();
+  });
 });

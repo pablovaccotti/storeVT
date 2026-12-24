@@ -30,6 +30,8 @@ import {
   publicProductQuerySchema,
   registerSchema,
   shippingCoveragePreviewSchema,
+  shippingRateRuleInputSchema,
+  shippingRateRuleUpdateSchema,
   shippingSettingsSchema,
   storePaymentSettingsInputSchema,
   shippingZoneInputSchema,
@@ -435,6 +437,225 @@ describe('shippingSettingsSchema', () => {
       freeShippingEnabled: false,
       freeShippingThreshold: null,
     });
+  });
+});
+
+describe('shippingRateRuleInputSchema y shippingRateRuleUpdateSchema', () => {
+  const ruleBase = {
+    zoneId: 'zone-1',
+    method: 'standard_shipping' as const,
+    name: 'Tarifa',
+    strategy: 'FLAT' as const,
+  };
+
+  it('crea con valores por defecto y convierte omitidos en null', () => {
+    const own = shippingRateRuleInputSchema.parse({ ...ruleBase, basePrice: '10.00' });
+    expect(own).toMatchObject({
+      carrierCode: null,
+      basePrice: '10.00',
+      pricePerKg: null,
+      minPrice: null,
+      minWeightGrams: null,
+      maxWeightGrams: null,
+      surcharge: null,
+      estimatedDaysMin: null,
+      estimatedDaysMax: null,
+      priority: 0,
+      isActive: true,
+    });
+
+    const carrier = shippingRateRuleInputSchema.parse({
+      ...ruleBase,
+      carrierCode: 'andreani',
+    });
+    expect(carrier.carrierCode).toBe('andreani');
+    expect(carrier.basePrice).toBeNull();
+    expect(carrier.estimatedDaysMin).toBeNull();
+  });
+
+  it('acepta null explícito y valores informados con validación estricta', () => {
+    const parsed = shippingRateRuleInputSchema.parse({
+      ...ruleBase,
+      carrierCode: '',
+      basePrice: '25.50',
+      pricePerKg: null,
+      minPrice: null,
+      minWeightGrams: '100',
+      maxWeightGrams: 5000,
+      surcharge: '0.00',
+      estimatedDaysMin: '1',
+      estimatedDaysMax: 3,
+      priority: '7',
+      isActive: false,
+    });
+    expect(parsed).toMatchObject({
+      carrierCode: null,
+      basePrice: '25.50',
+      pricePerKg: null,
+      minPrice: null,
+      minWeightGrams: 100,
+      maxWeightGrams: 5000,
+      surcharge: '0.00',
+      estimatedDaysMin: 1,
+      estimatedDaysMax: 3,
+      priority: 7,
+      isActive: false,
+    });
+  });
+
+  it('rechaza decimales en enteros, no numéricos y valores fuera de rango', () => {
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...ruleBase,
+        basePrice: '10.00',
+        priority: '1.5',
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...ruleBase,
+        basePrice: '10.00',
+        priority: 'abc',
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...ruleBase,
+        basePrice: '10.00',
+        estimatedDaysMin: '1.5',
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...ruleBase,
+        basePrice: '10.00',
+        estimatedDaysMax: 366,
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...ruleBase,
+        basePrice: '10.00',
+        minWeightGrams: -1,
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...ruleBase,
+        basePrice: '10,00',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('en actualización parcial conserva los campos omitidos como undefined', () => {
+    const parsed = shippingRateRuleUpdateSchema.parse(ruleBase);
+    expect(parsed.carrierCode).toBeUndefined();
+    expect(parsed.basePrice).toBeUndefined();
+    expect(parsed.pricePerKg).toBeUndefined();
+    expect(parsed.minPrice).toBeUndefined();
+    expect(parsed.minWeightGrams).toBeUndefined();
+    expect(parsed.maxWeightGrams).toBeUndefined();
+    expect(parsed.surcharge).toBeUndefined();
+    expect(parsed.estimatedDaysMin).toBeUndefined();
+    expect(parsed.estimatedDaysMax).toBeUndefined();
+    expect(parsed.priority).toBeUndefined();
+    expect(parsed.isActive).toBeUndefined();
+  });
+
+  it('en actualización parcial distingue null explícito de valor informado', () => {
+    const cleared = shippingRateRuleUpdateSchema.parse({
+      ...ruleBase,
+      carrierCode: null,
+      basePrice: null,
+      pricePerKg: null,
+      minPrice: null,
+      minWeightGrams: null,
+      maxWeightGrams: null,
+      surcharge: null,
+      estimatedDaysMin: null,
+      estimatedDaysMax: null,
+    });
+    expect(cleared).toMatchObject({
+      carrierCode: null,
+      basePrice: null,
+      pricePerKg: null,
+      minPrice: null,
+      minWeightGrams: null,
+      maxWeightGrams: null,
+      surcharge: null,
+      estimatedDaysMin: null,
+      estimatedDaysMax: null,
+    });
+    expect(cleared.priority).toBeUndefined();
+    expect(cleared.isActive).toBeUndefined();
+
+    const updated = shippingRateRuleUpdateSchema.parse({
+      ...ruleBase,
+      carrierCode: 'correo_argentino',
+      basePrice: '20.00',
+      pricePerKg: '5.50',
+      minPrice: '1.00',
+      minWeightGrams: '10',
+      maxWeightGrams: '2000',
+      surcharge: '3.00',
+      estimatedDaysMin: '2',
+      estimatedDaysMax: '4',
+      priority: '-5',
+      isActive: false,
+    });
+    expect(updated).toMatchObject({
+      carrierCode: 'correo_argentino',
+      basePrice: '20.00',
+      pricePerKg: '5.50',
+      minPrice: '1.00',
+      minWeightGrams: 10,
+      maxWeightGrams: 2000,
+      surcharge: '3.00',
+      estimatedDaysMin: 2,
+      estimatedDaysMax: 4,
+      priority: -5,
+      isActive: false,
+    });
+  });
+
+  it('en actualización parcial rechaza valores informados inválidos', () => {
+    expect(
+      shippingRateRuleUpdateSchema.safeParse({
+        ...ruleBase,
+        basePrice: '0.00',
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleUpdateSchema.safeParse({
+        ...ruleBase,
+        minWeightGrams: '12.5',
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleUpdateSchema.safeParse({
+        ...ruleBase,
+        priority: 'abc',
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleUpdateSchema.safeParse({
+        ...ruleBase,
+        priority: 1001,
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleUpdateSchema.safeParse({
+        ...ruleBase,
+        carrierCode: 'desconocido',
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleUpdateSchema.safeParse({
+        ...ruleBase,
+        minWeightGrams: 200,
+        maxWeightGrams: 100,
+      }).success,
+    ).toBe(false);
   });
 });
 

@@ -271,6 +271,9 @@ const variantInputSchema = z
     { message: 'El precio de comparación debe ser mayor al precio', path: ['compareAtPrice'] },
   );
 
+export const productHandlingSchema = z.enum(['FRAGILE', 'BULKY', 'FRAGILE_BULKY']);
+export type ProductHandling = z.infer<typeof productHandlingSchema>;
+
 export const productCreateSchema = z.object({
   name: nameSchema,
   slug: slugSchema,
@@ -278,6 +281,12 @@ export const productCreateSchema = z.object({
   brand: z.string().trim().max(120).nullish(),
   status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).default('DRAFT'),
   categoryIds: z.array(idSchema).max(20).default([]),
+  // B7: logística en unidades explícitas (gramos, milímetros). Null = desconocido.
+  weightGrams: z.coerce.number().int().min(1).max(1000000).nullish(),
+  heightMm: z.coerce.number().int().min(1).max(3000).nullish(),
+  widthMm: z.coerce.number().int().min(1).max(3000).nullish(),
+  depthMm: z.coerce.number().int().min(1).max(3000).nullish(),
+  specialHandling: productHandlingSchema.nullish(),
   variants: z.array(variantInputSchema).min(1, 'Al menos una variante').max(50),
 });
 
@@ -292,6 +301,11 @@ export const productUpdateSchema = z
     brand: z.string().trim().max(120).nullable().optional(),
     status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).optional(),
     categoryIds: z.array(idSchema).max(20).optional(),
+    weightGrams: z.coerce.number().int().min(1).max(1000000).nullable().optional(),
+    heightMm: z.coerce.number().int().min(1).max(3000).nullable().optional(),
+    widthMm: z.coerce.number().int().min(1).max(3000).nullable().optional(),
+    depthMm: z.coerce.number().int().min(1).max(3000).nullable().optional(),
+    specialHandling: productHandlingSchema.nullable().optional(),
   })
   .refine(
     (value) =>
@@ -299,7 +313,12 @@ export const productUpdateSchema = z
       value.description !== undefined ||
       value.brand !== undefined ||
       value.status !== undefined ||
-      value.categoryIds !== undefined,
+      value.categoryIds !== undefined ||
+      value.weightGrams !== undefined ||
+      value.heightMm !== undefined ||
+      value.widthMm !== undefined ||
+      value.depthMm !== undefined ||
+      value.specialHandling !== undefined,
     { message: 'Nada para actualizar' },
   );
 
@@ -787,6 +806,20 @@ export const shippingSettingsSchema = z
     pickupHours: nullableText(200),
     freeShippingEnabled: z.boolean(),
     freeShippingThreshold: moneySchema.nullable(),
+    // B7: opcionales para no romper el contrato previo del panel.
+    shippingEnabled: z.boolean().optional(),
+    pickupEnabled: z.boolean().optional(),
+    pickupInstructions: nullableText(500).optional(),
+    originAddress: nullableText(200).optional(),
+    originCity: nullableText(120).optional(),
+    originProvinceCode: z
+      .union([argentinaProvinceCodeSchema, z.literal(''), z.null()])
+      .optional()
+      .transform((value) => (value === undefined ? undefined : value || null)),
+    originPostalCode: nullableText(10).optional(),
+    volumetricDivisor: z.coerce.number().int().min(1000).max(20000).optional(),
+    quoteTtlMinutes: z.coerce.number().int().min(1).max(240).optional(),
+    specialHandlingSurcharge: moneySchema.nullable().optional(),
   })
   .superRefine((value, ctx) => {
     if (value.freeShippingEnabled) {
@@ -804,6 +837,270 @@ export const shippingSettingsSchema = z
   }));
 
 export type ShippingSettingsInput = z.infer<typeof shippingSettingsSchema>;
+
+export const shippingRateStrategySchema = z.enum([
+  'FLAT',
+  'PER_WEIGHT',
+  'WEIGHT_RANGE',
+  'VOLUMETRIC',
+]);
+export type ShippingRateStrategy = z.infer<typeof shippingRateStrategySchema>;
+
+export const carrierProviderSchema = z.enum(['andreani', 'correo_argentino']);
+export type CarrierProvider = z.infer<typeof carrierProviderSchema>;
+
+// Campos opcionales con tres estados: omitido (`undefined`, conserva el valor
+// actual en un PUT parcial), `null` explícito (limpia el campo) y valor
+// informado (se valida y actualiza).
+const optionalMoney = z.union([z.null(), moneySchema]).optional();
+
+function integerInputSchema(min: number, max: number, label = 'El valor') {
+  const rangeMessage = `${label} debe estar entre ${min} y ${max}`;
+  return z.union([
+    z.number().int().min(min, rangeMessage).max(max, rangeMessage),
+    z
+      .string()
+      .trim()
+      .regex(/^-?\d+$/, `${label} debe ser un número entero`)
+      .transform((value) => Number(value))
+      .refine((value) => value >= min && value <= max, rangeMessage),
+  ]);
+}
+
+const optionalInt = (min: number, max: number, label?: string) =>
+  z.union([z.null(), integerInputSchema(min, max, label)]).optional();
+
+const optionalCarrierCode = z
+  .union([carrierProviderSchema, z.literal(''), z.null()])
+  .optional()
+  .transform((value) => (value === undefined ? undefined : value ? value : null));
+
+interface ShippingRateRuleValidationValue {
+  strategy: ShippingRateStrategy;
+  carrierCode?: CarrierProvider | null;
+  basePrice?: string | null;
+  pricePerKg?: string | null;
+  minWeightGrams?: number | null;
+  maxWeightGrams?: number | null;
+  estimatedDaysMin?: number | null;
+  estimatedDaysMax?: number | null;
+}
+
+function validateShippingRateRule(
+  value: ShippingRateRuleValidationValue,
+  ctx: z.RefinementCtx,
+  requireOwnCarrierFields: boolean,
+) {
+  // La base de datos exige que cualquier importe presente en basePrice o
+  // pricePerKg sea positivo, incluso si la estrategia no lo usa o la regla
+  // pertenece a un transportista pendiente. Se valida en el borde para no
+  // terminar en un error de constraint.
+  if (value.basePrice !== undefined && value.basePrice !== null && Number(value.basePrice) <= 0) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'El importe base debe ser mayor a 0',
+      path: ['basePrice'],
+    });
+  }
+  if (
+    value.pricePerKg !== undefined &&
+    value.pricePerKg !== null &&
+    Number(value.pricePerKg) <= 0
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'El precio por kg debe ser mayor a 0',
+      path: ['pricePerKg'],
+    });
+  }
+  if (requireOwnCarrierFields && (value.carrierCode === null || value.carrierCode === undefined)) {
+    // Las tarifas de transportista se resolverán con integración real; no se
+    // inventan importes. Los campos propios pueden quedar vacíos.
+    if (
+      (value.strategy === 'FLAT' ||
+        value.strategy === 'VOLUMETRIC' ||
+        value.strategy === 'WEIGHT_RANGE') &&
+      (value.basePrice === null || value.basePrice === undefined)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          value.strategy === 'FLAT'
+            ? 'La tarifa fija necesita un importe base'
+            : value.strategy === 'VOLUMETRIC'
+              ? 'La tarifa volumétrica necesita un importe base'
+              : 'El tramo de peso necesita un importe',
+        path: ['basePrice'],
+      });
+    }
+    if (
+      (value.strategy === 'PER_WEIGHT' || value.strategy === 'VOLUMETRIC') &&
+      (value.pricePerKg === null || value.pricePerKg === undefined)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'La tarifa por peso necesita un precio por kg',
+        path: ['pricePerKg'],
+      });
+    }
+  }
+  if (
+    value.minWeightGrams !== undefined &&
+    value.minWeightGrams !== null &&
+    value.maxWeightGrams !== undefined &&
+    value.maxWeightGrams !== null &&
+    value.maxWeightGrams < value.minWeightGrams
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'El peso máximo no puede ser menor al mínimo',
+      path: ['maxWeightGrams'],
+    });
+  }
+  if (
+    value.estimatedDaysMin !== undefined &&
+    value.estimatedDaysMin !== null &&
+    value.estimatedDaysMax !== undefined &&
+    value.estimatedDaysMax !== null &&
+    value.estimatedDaysMax < value.estimatedDaysMin
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'El máximo estimado no puede ser menor al mínimo',
+      path: ['estimatedDaysMax'],
+    });
+  }
+}
+
+const shippingRateRuleBaseShape = {
+  zoneId: idSchema,
+  method: deliveryMethodSchema,
+  name: nameSchema,
+  strategy: shippingRateStrategySchema,
+  carrierCode: optionalCarrierCode,
+  basePrice: optionalMoney,
+  pricePerKg: optionalMoney,
+  minPrice: optionalMoney,
+  minWeightGrams: optionalInt(0, 100000000, 'El peso mínimo'),
+  maxWeightGrams: optionalInt(0, 100000000, 'El peso máximo'),
+  surcharge: optionalMoney,
+  estimatedDaysMin: optionalInt(0, 365, 'Los días mínimos'),
+  estimatedDaysMax: optionalInt(0, 365, 'Los días máximos'),
+};
+
+// PUT parcial: los campos omitidos quedan en `undefined` para que el servicio
+// conserve el valor guardado; `null` explícito limpia y un valor se valida.
+export const shippingRateRuleUpdateSchema = z
+  .object({
+    ...shippingRateRuleBaseShape,
+    priority: integerInputSchema(-1000, 1000, 'La prioridad').optional(),
+    isActive: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    validateShippingRateRule(value, ctx, false);
+  });
+
+export type ShippingRateRuleUpdateInput = z.infer<typeof shippingRateRuleUpdateSchema>;
+
+// Creación: mismas reglas de tres estados, con defaults de prioridad/estado y
+// exigencia de importes propios cuando no hay transportista.
+export const shippingRateRuleInputSchema = z
+  .object({
+    ...shippingRateRuleBaseShape,
+    priority: integerInputSchema(-1000, 1000, 'La prioridad').default(0),
+    isActive: z.boolean().default(true),
+  })
+  .superRefine((value, ctx) => {
+    validateShippingRateRule(value, ctx, true);
+  })
+  .transform((value) => ({
+    ...value,
+    carrierCode: value.carrierCode ?? null,
+    basePrice: value.basePrice ?? null,
+    pricePerKg: value.pricePerKg ?? null,
+    minPrice: value.minPrice ?? null,
+    minWeightGrams: value.minWeightGrams ?? null,
+    maxWeightGrams: value.maxWeightGrams ?? null,
+    surcharge: value.surcharge ?? null,
+    estimatedDaysMin: value.estimatedDaysMin ?? null,
+    estimatedDaysMax: value.estimatedDaysMax ?? null,
+  }));
+
+export type ShippingRateRuleInput = z.infer<typeof shippingRateRuleInputSchema>;
+
+export const carrierConfigInputSchema = z.object({
+  enabled: z.boolean(),
+  // Credenciales write-only: nunca se devuelven por API ni se registran.
+  credentials: z.record(z.string().trim().min(1).max(100), z.string().max(2000)).optional(),
+});
+export type CarrierConfigInput = z.infer<typeof carrierConfigInputSchema>;
+
+export const shipmentStatusSchema = z.enum([
+  'PENDING_PREPARATION',
+  'PREPARING',
+  'READY_TO_DISPATCH',
+  'DISPATCHED',
+  'IN_TRANSIT',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'INCIDENT',
+  'CANCELLED',
+  'RETURNED',
+]);
+export type ShipmentStatus = z.infer<typeof shipmentStatusSchema>;
+
+const optionalDateTime = z
+  .union([z.string().datetime({ offset: true }), z.null()])
+  .optional()
+  .transform((value) =>
+    value === undefined ? undefined : value === null ? null : new Date(value),
+  );
+
+// Solo se aceptan enlaces http/https para evitar esquemas peligrosos al
+// renderizar el seguimiento en el storefront.
+const optionalTrackingUrl = z
+  .union([
+    z.literal('').transform(() => null),
+    z.null(),
+    z
+      .string()
+      .trim()
+      .max(500)
+      .regex(/^https?:\/\/[^\s]+$/i, 'La URL de seguimiento debe ser http o https'),
+  ])
+  .optional();
+
+export const shipmentUpdateSchema = z
+  .object({
+    trackingCode: nullableText(120).optional(),
+    carrierProvider: nullableText(60).optional(),
+    trackingUrl: optionalTrackingUrl,
+    estimatedDeliveryDate: optionalDateTime,
+    description: nullableText(300).optional(),
+  })
+  .refine(
+    (value) =>
+      value.trackingCode !== undefined ||
+      value.carrierProvider !== undefined ||
+      value.trackingUrl !== undefined ||
+      value.estimatedDeliveryDate !== undefined ||
+      value.description !== undefined,
+    { message: 'Nada para actualizar' },
+  );
+export type ShipmentUpdateInput = z.infer<typeof shipmentUpdateSchema>;
+
+export const shipmentEventInputSchema = z.object({
+  status: shipmentStatusSchema,
+  description: nullableText(300).optional(),
+  externalEventId: nullableText(200).optional(),
+  occurredAt: z
+    .string()
+    .datetime({ offset: true })
+    .optional()
+    .transform((value) => (value ? new Date(value) : new Date())),
+  source: z.enum(['MANUAL', 'PROVIDER', 'WEBHOOK']).default('MANUAL'),
+});
+export type ShipmentEventInput = z.infer<typeof shipmentEventInputSchema>;
 
 const paymentSettingsText = (max: number) =>
   z
