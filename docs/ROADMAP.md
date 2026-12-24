@@ -38,7 +38,7 @@ ejecutadas y criterio de salida cumplido).
 | Fase 4 — Web pública                           | `en curso`                         | 4a verificada; 4b (theming controlado) implementada localmente y probada; E2E de navegador pendiente.                        |
 | Fase 5 — Checkout, pedidos y recupero          | `en curso`                         | B5.0–B5.2c y B5.4a/B5.4b cerrados o verificados; B5.3 parcial y B5.4c con proveedor/scheduler/E2E pendientes.                |
 | Fase 6 — Pagos y ciclo de vida                 | `pendiente`                        | Sin código de cobro; Mercado Pago diseñado en D19.                                                                           |
-| Fase 7 — Envíos, promociones y panel comercial | `en curso`                         | Zonas/retiro, cobertura por distancia y B7.3a–f implementados; faltan cupones, seguimiento, tarifas reales y panel completo. |
+| Fase 7 — Envíos, promociones y panel comercial | `en curso`                         | Zonas/retiro, cobertura, B7 logística/tarifas/transportistas pendientes y B7.3a–f implementados; faltan cupones, integración real de transportistas, tarifas reales/E2E y panel completo. |
 | Fase 8 — Administración                        | `en curso`                         | Equipo, transferencia de propiedad, auditoría y al menos un OWNER (B8.1-R3) implementados y probados; faltan retención y E2E 9. |
 | Fase 9 — Endurecimiento y lanzamiento          | `pendiente`                        | Seguridad, rendimiento, backups externos, despliegue, monitoreo y checklist.                                                 |
 | Dropi (dropshipping)                           | `no planificada / no implementada` | Solo objetivo comercial en `AGENTS.md`; sin arquitectura, decisión, código ni integración.                                   |
@@ -355,10 +355,24 @@ inventario y alertas, reportes por períodos. Cálculos validados en servidor.
   - [ ] Faltan métricas comerciales aprobadas (ventas/conversión/ticket),
         integración PostgreSQL/E2E específicos, evaluar índices con volumen
         real y completar clientes/alertas/resto del panel.
+- [x] **B7 logística, tarifas por reglas y transportistas pendientes (D66)**:
+      configuración logística por tienda, motor tarifario en centavos con
+      estrategias `FLAT`, `PER_WEIGHT`, `WEIGHT_RANGE` y `VOLUMETRIC`, reglas
+      con edición parcial atómica y auditoría, desempate por prioridad y
+      antigüedad, credenciales de transportistas cifradas AES-256-GCM y
+      seguimiento manual de envíos. Implementado localmente y verificado con
+      pruebas focalizadas: validation 74/74, admin 19/19 y API 110/110 en TEST
+      aislado (5433). Las integraciones reales de Andreani y Correo Argentino
+      siguen pendientes (adaptadores etiquetados sin red); la suite completa y
+      el E2E no se ejecutaron. No se aplicaron migraciones ni se verificó
+      paridad entre entornos.
 - [ ] **B7.4 Datos comerciales reales y E2E**: cargar tarifas reales, definir
       zonas y ejecutar E2E de navegador con un pedido de prueba alcanzable.
       La migración `20261021130000_shipping_zones` ya está en DEV (16/16) y en
-      TEST compartido (19/19); no hay tarifas reales cargadas.
+      TEST compartido (19/19); no hay tarifas reales cargadas. Próximo paso
+      concreto de Fase 7: cerrar B7.4 y, tras documentación oficial y
+      credenciales verificadas, definir si se habilitan los transportistas
+      reales.
 - [ ] **B7.5 (propuesto) — Integración Dropi**: ubicación propuesta en esta fase
       por ser integración de suministro/logística de proveedor, con dependencia
       de Fase 3 (catálogo/inventario), Fase 5 (pedidos y reservas) y del panel
@@ -372,7 +386,8 @@ inventario y alertas, reportes por períodos. Cálculos validados en servidor.
   de cobertura automática (`SHIPPING_LANUS_PRICE`, `SHIPPING_DISTANCE_PRICE`),
   coordenadas verificadas del origen, número de WhatsApp, clave Geoapify,
   atribución, persistencia/auditoría de cobertura, cupones/descuentos,
-  transportistas/seguimiento y definición de métricas de venta/conversión.
+  integración real de transportistas, seguimiento externo y definición de
+  métricas de venta/conversión.
 - **Criterio de cierre:** migraciones aplicadas y verificadas, tarifas y reglas
   comerciales reales cargadas, cupones/descuentos y seguimiento implementados o
   fuera de alcance aprobados, panel comercial completo con pruebas PostgreSQL y

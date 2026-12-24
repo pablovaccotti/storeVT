@@ -1,5 +1,57 @@
 # Bitácora de progreso
 
+## 2026-12-24 - B7: logística, tarifas por reglas y transportistas pendientes
+
+- **Alcance**: implementación y corrección integral de B7 (D66). Se revisaron
+  atomicidad y concurrencia, aislamiento por tenant/tienda, permisos
+  OWNER/ADMIN, validación Zod, persistencia de reglas y credenciales, cálculo y
+  vigencia de cotizaciones, transportistas pendientes y UI administrativa. No
+  se tocaron `.env`, migraciones, esquema, bases de datos ni el archivo raíz
+  `{`; se preservaron los cambios locales ajenos.
+- **Funcionalidad implementada**:
+  - Configuración logística por tienda: origen, retiro, envío, divisor
+    volumétrico (`1000..20000`), TTL de cotización (`1..240`), recargo por
+    manipulación especial y normalización de envío gratis deshabilitado (D39).
+  - Zonas y métodos administrables, cobertura de solo lectura y cotización
+    server-side con motor tarifario puro en centavos: `FLAT`, `PER_WEIGHT`,
+    `WEIGHT_RANGE` y `VOLUMETRIC`, mínimos, recargos y datos logísticos
+    faltantes. Desempate de reglas por prioridad descendente, antigüedad
+    ascendente y `id` como último criterio estable (D66/`SHIPPING.md`).
+  - Reglas tarifarias con creación, edición parcial y desactivación atómicas:
+    transacción con bloqueo de tienda (`FOR UPDATE`) y de regla, validación de
+    zona dentro de la transacción, fusión de tres estados (`undefined` conserva,
+    `null` limpia, valor informa), revalidación del resultado contra
+    `shippingRateRuleInputSchema` y auditoría en la misma transacción.
+  - Transportistas Andreani y Correo Argentino como adaptadores pendientes
+    etiquetados, sin llamadas de red ni tarifas simuladas. Credenciales
+    cifradas con AES-256-GCM mediante `CARRIER_CREDENTIALS_KEY` y nunca
+    devueltas por la API.
+  - Panel administrativo con `RateRulesSection`, `CarriersSection` y
+    `ShippingPage`: validación estricta antes de guardar, sincronización de
+    formularios y errores de API visibles. Seguimiento manual de envíos con
+    transiciones controladas y eventos auditables.
+- **Pruebas ejecutadas**:
+  - `packages/validation`: 74/74.
+  - `apps/admin` focalizado: 19/19 (`RateRulesSection` 6, `CarriersSection` 3,
+    `ShippingPage` 10).
+  - API contra PostgreSQL TEST aislado (`127.0.0.1:5433`): 7 archivos, 110/110
+    (`shipping-admin` 20/20 —incluye PUT parciales concurrentes con `Promise.all`
+    y aserciones sobre el estado persistido—, `shipping-rules-unit` 11/11,
+    `shipping-config` 12/12, `shipping-settings` 5/5, más `admin-orders`,
+    `checkout` y `order`).
+  - `npm run typecheck`: OK en los cinco workspaces. `npx prettier --check`:
+    OK sobre los archivos tocados.
+  - La primera corrida API completa tuvo un timeout aislado no reproducido y un
+    error de cleanup `40001`; la corrida limpia posterior terminó 110/110. La
+    interleaving exacta del test de concurrencia no está instrumentada.
+- **Pendientes y límites**: integraciones reales de Andreani y Correo Argentino
+  pendientes de documentación oficial y credenciales verificadas; no se validó
+  allowlist de claves de credenciales porque `CarrierAdapter` no expone
+  `credentialKeys`. Suite completa del repositorio y E2E de navegador no
+  ejecutados. B7.4 (tarifas y zonas comerciales reales, E2E) sigue pendiente. No
+  se ejecutaron migraciones, seeds ni operaciones sobre datos preexistentes y no
+  se verificó paridad entre entornos.
+
 ## 2026-12-21 - D65: validación de D53+D54 sobre snapshot 22/27 y actualización documental
 
 - **Alcance**: cierre de las observaciones de D64 sin auditoría general ni push.

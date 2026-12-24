@@ -216,7 +216,15 @@
       16 aplicada en el TEST aislado (16/16) y prueba HTTP de envíos/equipo
       22/22 en verde. Faltan tarifas reales y
       plantillas/visual. 2026-12-19: D55 implementó pagos manuales configurables
-      por tienda y cobro en efectivo con migración 23 solo en TEST aislado.)
+      por tienda y cobro en efectivo con migración 23 solo en TEST aislado.
+      2026-12-24: B7 logística (D66) implementó configuración logística,
+      motor tarifario en centavos, reglas con edición parcial atómica y
+      auditoría, desempate por prioridad/antigüedad, transportistas pendientes
+      con credenciales cifradas AES-256-GCM y seguimiento manual de envíos.
+      Verificado con pruebas focalizadas: validation 74/74, admin 19/19 y API
+      110/110 en TEST aislado (5433). Pendientes: integraciones reales de
+      Andreani y Correo Argentino, suite completa, E2E, tarifas/zonas
+      comerciales reales (B7.4) y validación de paridad entre entornos.)
 - [ ] B7.4 Cargar tarifas reales, definir zonas comerciales y ejecutar el E2E
       de navegador con un pedido de prueba de alcance verificable. La migración
       `20261021130000_shipping_zones` ya está aplicada en DEV (16/16) y en el
