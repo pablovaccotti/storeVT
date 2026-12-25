@@ -1,5 +1,49 @@
 # Bitácora de progreso
 
+## 2026-12-25 - B7: allowlist de credenciales, doble envío y verificación focalizada
+
+- **Alcance**: cierre de los pendientes verificables de B7 sobre el WIP local,
+  sin tocar `.env`, seeds, DEV, TEST compartida, PROD ni el archivo raíz `{`.
+  No se aplicaron migraciones nuevas: la migración B7 sigue aplicada solo en el
+  TEST aislado 5433 (24/24 migraciones, 32 tablas).
+- **Correcciones**:
+  - Allowlist de credenciales de transportistas: `CarrierAdapter` expone
+    `credentialKeys` (`andreani`: `username`, `password`, `contractNumber`;
+    `correo_argentino`: `username`, `password`, `customerId`). Un payload con
+    claves desconocidas responde `400 VALIDATION_ERROR` antes de comprobar
+    `CARRIER_CREDENTIALS_KEY` o cifrar; actualizar sin credenciales conserva las
+    existentes. Tests añadidos en `shipping-rules-unit` y `shipping-admin`.
+  - `apps/storefront/src/pages/CheckoutPage.tsx`: guarda síncrona
+    `confirmingRef` para impedir doble `createOrder` antes de que React aplique
+    el estado deshabilitado; el test de doble clic pasó.
+  - Se limpiaron dos manifiestos de fixtures huérfanos dejados por una corrida
+    API concurrente interrumpida (47 filas eliminadas, 0 ausentes) únicamente en
+    el TEST aislado 5433; no quedaron manifiestos pendientes.
+- **Pruebas ejecutadas**:
+  - API contra TEST aislado 5433, cada archivo en proceso separado y en serie:
+    `shipping-rules-unit` 11/11, `shipping-config` 12/12, `shipping-settings`
+    5/5, `shipping-admin` 20/20, `admin-orders` 21/21, `checkout` 24/24,
+    `checkout-transition`, `checkout-view`, `order` 17/17, `shipping-changed`
+    5/5, `shipping-distance` 23/23, `shipping-coverage-unit` 6/6,
+    `admin-orders-unit` 38/38 y `tenant-isolation` 6/6.
+  - `packages/validation`: 1 archivo/74 tests. `apps/storefront`: 11
+    archivos/78 tests. `apps/admin`: 22 archivos/132 tests con
+    `--no-file-parallelism`; la corrida paralela por defecto bajo carga tuvo
+    timeouts de 5 s en `RateRulesSection`, `AbandonedPage` y
+    `PaymentSettingsPage`, que pasaron aislados/secuenciales sin omitir pruebas.
+  - `npm run typecheck`: OK en los cinco workspaces. `npm run build`: OK (solo
+    avisos no bloqueantes de zod y tamaño de bundle admin). Prettier: OK en
+    código y documentación tocados (excluidos `.env.example`, `.sql` y
+    `prisma/schema.prisma`, sin parser).
+- **Pendientes y límites**: integraciones reales de Andreani y Correo Argentino
+  pendientes de documentación oficial, acuerdo y credenciales verificadas;
+  etiquetas, webhooks y sincronización automática; dirección de origen efectiva
+  y tarifas/zonas comerciales reales (B7.4); suite completa de API y E2E de
+  navegador; aplicar la migración B7 en DEV/TEST compartida/PROD con runbook y
+  verificar paridad; segunda lectura independiente de ChatGPT. Se actualizan
+  PROGRESS/ROADMAP/BACKLOG/SHIPPING/DECISIONS y se preparan commits locales B7
+  con rutas explícitas, sin push.
+
 ## 2026-12-24 - B7: logística, tarifas por reglas y transportistas pendientes
 
 - **Alcance**: implementación y corrección integral de B7 (D66). Se revisaron
@@ -64,7 +108,7 @@
 - **Pruebas focalizadas (20 archivos)**: 19 archivos completos en verde y
   `checkout.test.ts` con 21/22; total **277/278**. El único fallo fue
   `checkout.test.ts:495` (`serializa avances concurrentes sin dejar un paso
-  obsoleto`: `expected 'CONTACT' to be 'ADDRESS'`), reproducido también al
+obsoleto`: `expected 'CONTACT' to be 'ADDRESS'`), reproducido también al
   ejecutar ese archivo aislado (21/22). Es una carrera de orden preexistente del
   test, ajena al código de D53+D54 (que solo cambió el slug del fixture en ese
   archivo); no se modificó por estar fuera de alcance. Los archivos propios de
@@ -248,7 +292,7 @@
   documentados en D57; no se afirma que no queden vulnerabilidades.
 - **Evidencia verificada**:
   - `npm install` exit 0; `npx prisma generate` (7.10.1) exit 0; `npm run
-    typecheck` OK en los 5 workspaces.
+typecheck` OK en los 5 workspaces.
   - Validación **68/68**; storefront **11 archivos / 78 tests**; admin completo
     en serie (`--fileParallelism=false`) **20 archivos / 122 tests**. Un pase
     paralelo de admin tuvo 4 fallas en 2 archivos que pasaron focalizadas
@@ -295,7 +339,7 @@
 - **Evidencia verificada**:
   - Prettier exit 0 en archivos tocados; `npm run typecheck` OK (5 workspaces).
   - Limpieza de manifiesto propio de corrida interrumpida: `LIMPIADOS 62
-    AUSENTES 0`, `MANIFIESTOS ELIMINADOS 1`.
+AUSENTES 0`, `MANIFIESTOS ELIMINADOS 1`.
   - API focalizada en TEST aislado (`health`, `production-config`,
     `payments-admin`, `checkout`, `order`, `checkout-view`): **69/69** (6
     archivos); `payments-admin`: 9/9.
@@ -320,7 +364,7 @@
   `store_payment_configs`, migración
   `20261219140000_store_payment_settings`, validación Zod
   `storePaymentSettingsInputSchema`, endpoints admin `GET`/`PUT
-  /tenants/:tenantId/stores/:storeId/payment` (OWNER/ADMIN, CSRF en `PUT`,
+/tenants/:tenantId/stores/:storeId/payment` (OWNER/ADMIN, CSRF en `PUT`,
   auditoría `payment.settings_updated`), configuración pública en checkout y
   pedidos, rechazo server-side 422 `PAYMENT_METHOD_UNAVAILABLE` de medios
   deshabilitados en `PAYMENT`, `REVIEW` y creación del pedido, y UI de
@@ -371,7 +415,7 @@
 - **Fixtures y limpieza**: `createOwnedTenantFixture` crea tenant + usuario +
   OWNER atómicamente; `createLegacyTenantWithoutOwnerFixture` simula un tenant
   legado sin OWNER solo en TEST aislado con `SET LOCAL session_replication_role
-  = 'replica'` dentro de una transacción y crea la membresía ADMIN legada en la
+= 'replica'` dentro de una transacción y crea la membresía ADMIN legada en la
   misma transacción. La limpieza de `test-fixtures.ts` reconoce por nombre y
   tabla solo los dos triggers verificados y sigue rechazando triggers
   desconocidos. Se actualizaron fixtures de suites de notificaciones,

@@ -1,17 +1,18 @@
 # Backlog
 
-> Estado de referencia: 2026-12-21. El TEST aislado (`127.0.0.1:5433`,
-> `ecommerce_saas_test`) está en **23/23 migraciones y 28 tablas**; la TEST
+> Estado de referencia: 2026-12-25. El TEST aislado (`127.0.0.1:5433`,
+> `ecommerce_saas_test`) está en **24/24 migraciones y 32 tablas**; la TEST
 > compartida sigue en **19/19 y 27 tablas**. DEV está documentada en **16/16 y
 > 25 tablas** (no se tocó en esta sesión). PROD no está definido ni operativo.
 > Las migraciones 20 (tema, D52), 21 (al menos un OWNER, D54), 22 (corrección
-> de función del trigger, D54) y 23 (configuración de pagos, D55) solo se
+> de función del trigger, D54), 23 (configuración de pagos, D55) y 24 (envíos
+> B7, D66, aplicada el 2026-12-22 con backup/restore de verificación) solo se
 > aplicaron al TEST aislado; no hubo migraciones nuevas en D56, D57 ni D58.
 > El 2026-12-20, tras readiness/guardia de producción y correcciones de
 > auditoría D55 (D56), la suite completa de API pasó **57 archivos / 841
 > tests** en TEST aislado; admin **20/122** en serie, storefront **11/78** y
 > validación **68/68**. Luego de la actualización de dependencias con `npm
-> audit fix` sin `--force` (D57; sin cambios en `package.json`, schema ni
+audit fix` sin `--force` (D57; sin cambios en `package.json`, schema ni
 > migraciones), se reejecutó la API completa y volvió a pasar **57/841**
 > (715,82 s). El 2026-12-21, tras el cierre D58 (pruebas de concurrencia
 > bidireccionales de pagos, sin cambios de código de producción), la suite
@@ -221,10 +222,19 @@
       motor tarifario en centavos, reglas con edición parcial atómica y
       auditoría, desempate por prioridad/antigüedad, transportistas pendientes
       con credenciales cifradas AES-256-GCM y seguimiento manual de envíos.
-      Verificado con pruebas focalizadas: validation 74/74, admin 19/19 y API
-      110/110 en TEST aislado (5433). Pendientes: integraciones reales de
-      Andreani y Correo Argentino, suite completa, E2E, tarifas/zonas
-      comerciales reales (B7.4) y validación de paridad entre entornos.)
+      2026-12-25: se agregó allowlist de claves por adaptador (rechazo 400 antes
+      de cifrar/exigir clave), guarda síncrona contra doble confirmación en
+      `CheckoutPage` y verificación focalizada ampliada. Pasaron API en TEST
+      aislado 5433 (shipping-rules-unit 11/11, shipping-config 12/12,
+      shipping-settings 5/5, shipping-admin 20/20, admin-orders 21/21, checkout
+      24/24, checkout-transition, checkout-view, order 17/17, shipping-changed
+      5/5, shipping-distance 23/23, shipping-coverage-unit 6/6,
+      admin-orders-unit 38/38, tenant-isolation 6/6), validation 74/74,
+      storefront 11/78, admin 22/132 en serie, typecheck/build/Prettier.
+      Pendientes: integraciones reales de Andreani y Correo Argentino, suite
+      completa de API, E2E, tarifas/zonas comerciales reales (B7.4), aplicar la
+      migración 24 en DEV/TEST compartida/PROD y validar paridad entre
+      entornos.)
 - [ ] B7.4 Cargar tarifas reales, definir zonas comerciales y ejecutar el E2E
       de navegador con un pedido de prueba de alcance verificable. La migración
       `20261021130000_shipping_zones` ya está aplicada en DEV (16/16) y en el

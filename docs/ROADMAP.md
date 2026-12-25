@@ -1,6 +1,6 @@
 # Roadmap por fases
 
-> **Última actualización:** 2026-12-21.
+> **Última actualización:** 2026-12-25.
 > **Documento canónico del roadmap:** este archivo. Ante diferencias con
 > `docs/BACKLOG.md`, `docs/ARCHITECTURE.md`, `docs/PROGRESS.md` o
 > `docs/SHIPPING.md`, prevalece el estado verificado aquí y se registran las
@@ -15,8 +15,11 @@
 > evidencias. No reejecuta pruebas ni consulta bases: en particular, DEV no fue
 > reverificado en esta actualización y el estado de TEST compartido proviene de
 > la ejecución R3 del 2026-12-16. El TEST aislado de 5433 fue actualizado y
-> validado el 2026-12-19 y reutilizado para la suite completa del 2026-12-21
-> tras el cierre D58 (evidencia en `docs/PROGRESS.md`).
+> validado el 2026-12-19, reutilizado para la suite completa del 2026-12-21
+> tras el cierre D58 y recibió la migración B7 el 2026-12-22 (24/24 migraciones,
+> 32 tablas); las pruebas focalizadas B7 se reejecutaron el 2026-12-25
+> (evidencia en `docs/PROGRESS.md`). No se tocaron DEV, TEST compartida ni PROD
+> en esa verificación.
 
 Leyenda de estado: `pendiente` · `en curso` · `verificada` (solo con pruebas
 ejecutadas y criterio de salida cumplido).
@@ -29,19 +32,19 @@ ejecutadas y criterio de salida cumplido).
 
 ## Estado general
 
-| Fase                                           | Estado                             | Resumen                                                                                                                      |
-| ---------------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Fase 0 — Auditoría y planificación             | `verificada`                       | Documentos base y plan ejecutable.                                                                                           |
-| Fase 1 — Base del proyecto                     | `verificada`                       | Monorepo, API base, PostgreSQL/Prisma, CI y health.                                                                          |
-| Fase 2 — Identidad y aislamiento               | `en curso`                         | 2a–2c verificadas; 2d (recuperación/verificación de email) pendiente.                                                        |
-| Fase 3 — Catálogo e inventario                 | `verificada`                       | 3a–3e verificadas.                                                                                                           |
-| Fase 4 — Web pública                           | `en curso`                         | 4a verificada; 4b (theming controlado) implementada localmente y probada; E2E de navegador pendiente.                        |
-| Fase 5 — Checkout, pedidos y recupero          | `en curso`                         | B5.0–B5.2c y B5.4a/B5.4b cerrados o verificados; B5.3 parcial y B5.4c con proveedor/scheduler/E2E pendientes.                |
-| Fase 6 — Pagos y ciclo de vida                 | `pendiente`                        | Sin código de cobro; Mercado Pago diseñado en D19.                                                                           |
+| Fase                                           | Estado                             | Resumen                                                                                                                                                                                   |
+| ---------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fase 0 — Auditoría y planificación             | `verificada`                       | Documentos base y plan ejecutable.                                                                                                                                                        |
+| Fase 1 — Base del proyecto                     | `verificada`                       | Monorepo, API base, PostgreSQL/Prisma, CI y health.                                                                                                                                       |
+| Fase 2 — Identidad y aislamiento               | `en curso`                         | 2a–2c verificadas; 2d (recuperación/verificación de email) pendiente.                                                                                                                     |
+| Fase 3 — Catálogo e inventario                 | `verificada`                       | 3a–3e verificadas.                                                                                                                                                                        |
+| Fase 4 — Web pública                           | `en curso`                         | 4a verificada; 4b (theming controlado) implementada localmente y probada; E2E de navegador pendiente.                                                                                     |
+| Fase 5 — Checkout, pedidos y recupero          | `en curso`                         | B5.0–B5.2c y B5.4a/B5.4b cerrados o verificados; B5.3 parcial y B5.4c con proveedor/scheduler/E2E pendientes.                                                                             |
+| Fase 6 — Pagos y ciclo de vida                 | `pendiente`                        | Sin código de cobro; Mercado Pago diseñado en D19.                                                                                                                                        |
 | Fase 7 — Envíos, promociones y panel comercial | `en curso`                         | Zonas/retiro, cobertura, B7 logística/tarifas/transportistas pendientes y B7.3a–f implementados; faltan cupones, integración real de transportistas, tarifas reales/E2E y panel completo. |
-| Fase 8 — Administración                        | `en curso`                         | Equipo, transferencia de propiedad, auditoría y al menos un OWNER (B8.1-R3) implementados y probados; faltan retención y E2E 9. |
-| Fase 9 — Endurecimiento y lanzamiento          | `pendiente`                        | Seguridad, rendimiento, backups externos, despliegue, monitoreo y checklist.                                                 |
-| Dropi (dropshipping)                           | `no planificada / no implementada` | Solo objetivo comercial en `AGENTS.md`; sin arquitectura, decisión, código ni integración.                                   |
+| Fase 8 — Administración                        | `en curso`                         | Equipo, transferencia de propiedad, auditoría y al menos un OWNER (B8.1-R3) implementados y probados; faltan retención y E2E 9.                                                           |
+| Fase 9 — Endurecimiento y lanzamiento          | `pendiente`                        | Seguridad, rendimiento, backups externos, despliegue, monitoreo y checklist.                                                                                                              |
+| Dropi (dropshipping)                           | `no planificada / no implementada` | Solo objetivo comercial en `AGENTS.md`; sin arquitectura, decisión, código ni integración.                                                                                                |
 
 ### Entornos y migraciones
 
@@ -54,15 +57,19 @@ ejecutadas y criterio de salida cumplido).
   `20261204120000_notification_dispatch_integrity`) fueron aplicadas en la
   ejecución R3 del 2026-12-16, después de backup y restauración aislada
   verificados.
-- **TEST aislado (5433, `docker-compose.test.yml`):** **23/23 migraciones
-  aplicadas y 28 tablas públicas** al 2026-12-19. La migración 20
+- **TEST aislado (5433, `docker-compose.test.yml`):** **24/24 migraciones
+  aplicadas y 32 tablas públicas** al 2026-12-22. La migración 20
   (`20261218120000_store_theme_preset`, D52) se aplicó el 2026-12-17, las
   migraciones 21–22 (`20261219120000_membership_requires_owner` y
   `20261219130000_fix_owner_trigger_function`, D54) y la migración 23
   (`20261219140000_store_payment_settings`, D55) el 2026-12-19, directamente
   con `prisma migrate deploy`, sin backup previo de esta base descartable y sin
-  tocar shared TEST/DEV/PROD. Base usada para B5.4b, la suite API 678/678 del
-  2026-12-13, la validación H1/H2/H3, B8.1-R3 y pagos manuales D55.
+  tocar shared TEST/DEV/PROD. La migración 24
+  (`20261221150000_b7_shipping_system`, D66) se aplicó el 2026-12-22 con backup
+  verificado en restauración descartable (`uploads-test/db-backups/verify_b7_20261222_232504.txt`).
+  Base usada para B5.4b, la suite API 678/678 del 2026-12-13, la validación
+  H1/H2/H3, B8.1-R3, pagos manuales D55 y las pruebas focalizadas B7 del
+  2026-12-25.
 - **DEV:** última evidencia documentada: 16/16 migraciones y 25 tablas (con
   `20261021130000_shipping_zones` aplicada mediante el commit `89aa6f5`). No se
   verificó DEV en esta actualización; las migraciones 17–19 no figuran como
@@ -361,11 +368,14 @@ inventario y alertas, reportes por períodos. Cálculos validados en servidor.
       con edición parcial atómica y auditoría, desempate por prioridad y
       antigüedad, credenciales de transportistas cifradas AES-256-GCM y
       seguimiento manual de envíos. Implementado localmente y verificado con
-      pruebas focalizadas: validation 74/74, admin 19/19 y API 110/110 en TEST
-      aislado (5433). Las integraciones reales de Andreani y Correo Argentino
-      siguen pendientes (adaptadores etiquetados sin red); la suite completa y
-      el E2E no se ejecutaron. No se aplicaron migraciones ni se verificó
-      paridad entre entornos.
+      pruebas focalizadas el 2026-12-25: validation 74/74, storefront 11/78,
+      admin 22/132 en serie y API focalizada en TEST aislado (5433; incluye
+      allowlist de credenciales y archivos de checkout/order/envíos); typecheck,
+      build y Prettier en verde. La migración B7 está aplicada solo en el TEST
+      aislado (24/24 migraciones, 32 tablas); DEV, TEST compartida y PROD no se
+      tocaron. Las integraciones reales de Andreani y Correo Argentino siguen
+      pendientes (adaptadores etiquetados sin red); la suite completa de API y
+      el E2E no se ejecutaron.
 - [ ] **B7.4 Datos comerciales reales y E2E**: cargar tarifas reales, definir
       zonas y ejecutar E2E de navegador con un pedido de prueba alcanzable.
       La migración `20261021130000_shipping_zones` ya está en DEV (16/16) y en
@@ -526,6 +536,12 @@ accidente en un commit de documentación:
 > gobernanza, estabilización y documentación), **sin push**. Las descripciones
 > históricas de abajo se conservan como registro de su fecha; hashes y
 > verificaciones reales están en `docs/PROGRESS.md`.
+>
+> **Actualización 2026-12-25 (B7/D66):** el bloque de envíos (logística,
+> tarifas por reglas, transportistas pendientes, seguimiento manual y allowlist
+> de credenciales) quedó en commits locales B7, **sin push**; la migración 24
+> sigue aplicada solo en el TEST aislado 5433 y las integraciones reales, las
+> tarifas comerciales, la suite completa de API y el E2E siguen pendientes.
 
 - Modificados locales preexistentes: `.env.example`, `.opencode/agents/auditor.md`,
   `.opencode/agents/explorador.md`, `.opencode/agents/rapido.md`,
@@ -636,7 +652,7 @@ accidente en un commit de documentación:
     7.1.2, `deepmerge-ts` 8.0.2, `fast-uri` 3.1.9, `mysql2` 3.24.4, `vite`
     7.3.8, `ws` 8.23.4 y `semver` 6.3.2, entre otros.
   - Riesgo residual documentado en `docs/DECISIONS.md` (D57): `npm audit
-    --omit=dev` 3 high / 0 critical (`prisma`/`effect`) y audit completo 6
+--omit=dev` 3 high / 0 critical (`prisma`/`effect`) y audit completo 6
     (2 critical dev `vitest`/`tinypool`, 3 high, 1 moderate); las correcciones
     automáticas restantes requieren `--force`/upgrades mayores no aplicados.
   - Evidencia: typecheck 5 workspaces; validación 68/68; storefront 11/78;
