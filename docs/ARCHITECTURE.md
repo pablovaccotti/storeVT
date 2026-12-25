@@ -149,12 +149,18 @@ Enums actuales: `Role`, `TenantStatus`, `StoreStatus`, `ProductStatus`,
 - **Reserva:** `StockReservation` es la fuente de verdad del hold; la
   expiración/cancelación libera stock y pasa el pedido a `CANCELLED`
   (D36).
-- **Envío:** `StoreShippingConfig` guarda retiro y conserva los campos
-  históricos de envío gratis, deshabilitado por política comercial (D39);
-  `ShippingZone`/`ShippingZoneMethod` definen cobertura y tarifas manuales por
-  tienda. La administración está en `/envios` y en la API de `shipping`;
+- **Envío:** `StoreShippingConfig` guarda retiro, toggles de pickup/entrega,
+  origen y TTL de cotización, y conserva los campos históricos de envío gratis
+  deshabilitados por D39. `ShippingZone`/`ShippingZoneMethod` definen cobertura
+  y tarifas fijas; `ShippingRateRule` agrega reglas por peso/volumen con
+  prioridad y recargos, recalculadas en servidor. `Product` guarda logística
+  (peso, medidas, manejo especial). `Shipment`/`ShipmentEvent` registran el
+  seguimiento manual; `StoreCarrierConfig` cifra credenciales con
+  `CARRIER_CREDENTIALS_KEY`. Los adaptadores de transportistas están pendientes
+  de documentación oficial: no hay cotización, etiquetas ni webhooks reales
+  (D66). La administración está en `/envios` y en la API de `shipping`;
   `FulfillmentType` distingue retiro de entrega (D38). Sin zonas activas no se
-  inventan tarifas de entrega; el retiro sigue disponible.
+  inventan tarifas de entrega; el retiro sigue disponible según su toggle.
 - **Abandono:** `AbandonToken` se guarda hasheado, vence a las 24 h y solo se
   consume una vez; hay endpoints de recupero y barrido operativo, pero no
   scheduler (B5.3).
@@ -299,8 +305,10 @@ Los controles y pendientes están en `docs/SECURITY.md`. Resumen:
   imágenes en desarrollo; producción requiere un proveedor de objetos.
 - **PostgreSQL:** Docker Compose local.
 - **CI:** GitHub Actions con Postgres de test.
-- **Envíos manuales:** configuración y cotización propias por zonas/retiro;
-  sin API de transportista ni seguimiento.
+- **Envíos:** configuración y cotización propias por zonas/retiro, reglas por
+  peso/volumen, logística de productos y seguimiento manual de envíos
+  (`Shipment`/`ShipmentEvent`); adaptadores de transportistas pendientes de
+  documentación oficial, sin API real, etiquetas ni webhooks.
 
 ### Diseñadas, no implementadas
 
@@ -314,8 +322,9 @@ Los controles y pendientes están en `docs/SECURITY.md`. Resumen:
   bytes crudos con política de timestamp/replay (D46/D49/D50). La UI distingue
   aceptación de entrega confirmada. No hay proveedor real, scheduler, reintentos
   ni envío efectivo; el estado `DELIVERED` requiere schema/migración.
-- **Logística:** no hay `ShippingProvider`, etiquetas, seguimiento ni
-  integración con transportistas.
+- **Logística:** no hay `ShippingProvider` real, etiquetas, webhooks ni
+  integración con transportistas; `Andreani`/`Correo Argentino` son adaptadores
+  pendientes etiquetados (`PENDING_OFFICIAL_DOCUMENTATION`).
 - **Promociones y cupones:** solo diseño de roadmap.
 
 ## 9. Infraestructura y operación
@@ -349,17 +358,17 @@ Los controles y pendientes están en `docs/SECURITY.md`. Resumen:
 
 ## 11. Desviaciones respecto del diseño original
 
-| Diseño original (D15–D21)                   | Implementación actual                                          |
-| ------------------------------------------- | -------------------------------------------------------------- |
-| `Customer` y `Address` normalizados         | `ownerKey` + `contactJson`/`addressJson`; sin modelos          |
-| `Cart.checkoutStep`                         | `CheckoutSession.currentStep`                                  |
-| `Order` creado al iniciar el pago           | `Order PENDING` creado desde REVIEW; no hay pago               |
-| `Payment`/`Refund`/`PaymentEvent`           | No existen; `paymentStatus` queda PENDING                      |
-| `Shipment`/`ShippingMethod`/zonas           | Zonas y métodos manuales + retiro; sin transportista           |
-| `CartRecoveryToken`                         | `AbandonToken` (hash, 24 h)                                    |
-| `RecoveryAttempt`/`NotificationLog`         | No existen; recupero incompleto                                |
-| `CONVERTED` como estado de carrito/checkout | `COMPLETED` en checkout; carrito `CONVERTED`                   |
-| Panel admin con pedidos/configuración       | Catálogo, inventario, importación, envíos y lectura de pedidos |
+| Diseño original (D15–D21)                   | Implementación actual                                                 |
+| ------------------------------------------- | --------------------------------------------------------------------- |
+| `Customer` y `Address` normalizados         | `ownerKey` + `contactJson`/`addressJson`; sin modelos                 |
+| `Cart.checkoutStep`                         | `CheckoutSession.currentStep`                                         |
+| `Order` creado al iniciar el pago           | `Order PENDING` creado desde REVIEW; no hay pago                      |
+| `Payment`/`Refund`/`PaymentEvent`           | No existen; `paymentStatus` queda PENDING                             |
+| `Shipment`/`ShippingMethod`/zonas           | Zonas, reglas, retiro y seguimiento manual; transportistas pendientes |
+| `CartRecoveryToken`                         | `AbandonToken` (hash, 24 h)                                           |
+| `RecoveryAttempt`/`NotificationLog`         | No existen; recupero incompleto                                       |
+| `CONVERTED` como estado de carrito/checkout | `COMPLETED` en checkout; carrito `CONVERTED`                          |
+| Panel admin con pedidos/configuración       | Catálogo, inventario, importación, envíos y lectura de pedidos        |
 
 Las decisiones históricas se conservan en `docs/DECISIONS.md`; este documento
 no las reescribe.

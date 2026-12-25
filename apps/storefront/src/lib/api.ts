@@ -309,6 +309,22 @@ export interface ShippingQuoteMethod {
   baseTotal: string;
   freeShippingApplied: boolean;
   zoneId: string | null;
+  ruleId?: string | null;
+  rateStrategy?: string | null;
+  carrier?: string | null;
+  surcharge?: string | null;
+  estimatedDaysMin?: number | null;
+  estimatedDaysMax?: number | null;
+}
+
+export interface QuoteLogistics {
+  totalUnits: number;
+  totalWeightGrams: number | null;
+  volumetricWeightGrams: number | null;
+  billableWeightGrams: number | null;
+  missingWeight: boolean;
+  missingDimensions: boolean;
+  hasSpecialHandling: boolean;
 }
 
 export interface ShippingManualQuote {
@@ -321,13 +337,28 @@ export interface ShippingManualQuote {
 export interface ShippingQuote {
   fulfillment: QuoteFulfillment;
   coverage:
-    'ADDRESS_REQUIRED' | 'COVERED' | 'NOT_COVERED' | 'RATES_UNAVAILABLE' | 'MANUAL_QUOTE_REQUIRED';
+    | 'ADDRESS_REQUIRED'
+    | 'INVALID_POSTAL_CODE'
+    | 'COVERED'
+    | 'NOT_COVERED'
+    | 'RATES_UNAVAILABLE'
+    | 'MANUAL_QUOTE_REQUIRED'
+    | 'PICKUP_DISABLED'
+    | 'SHIPPING_DISABLED';
   methods: ShippingQuoteMethod[];
-  pickup: { address: string; hours: string; coordinationNote: string };
+  pickup: {
+    address: string;
+    hours: string;
+    coordinationNote: string;
+    instructions?: string | null;
+    enabled?: boolean;
+  };
   freeShipping: { enabled: boolean; threshold: string | null; applied: boolean };
   distanceMeters?: number | null;
   manualQuote?: ShippingManualQuote | null;
   unavailableReason?: string | null;
+  quotedAt?: string;
+  logistics?: QuoteLogistics | null;
 }
 
 export interface CheckoutSessionInfo {
@@ -412,12 +443,38 @@ export interface OrderView {
     address: unknown;
     fulfillment: QuoteFulfillment;
     shippingMethod: string | null;
+    shippingQuote?: unknown;
+    shippingCarrier?: string | null;
+    shippingEstimatedDaysMin?: number | null;
+    shippingEstimatedDaysMax?: number | null;
+    shippingQuotedAt?: string | null;
     paymentMethod: string | null;
     createdAt: string;
   };
   items: OrderItemView[];
   reservation: ReservationView;
   payment: PaymentConfigView;
+  shipment?: ShipmentView | null;
+}
+
+export interface ShipmentEventView {
+  status: string;
+  statusLabel: string;
+  source: string;
+  sourceLabel: string;
+  description: string | null;
+  occurredAt: string;
+}
+
+export interface ShipmentView {
+  status: string;
+  statusLabel: string;
+  carrierProvider: string | null;
+  trackingCode: string | null;
+  trackingUrl: string | null;
+  estimatedDeliveryDate: string | null;
+  isManual: boolean;
+  events: ShipmentEventView[];
 }
 
 export const createOrder = (storeSlug: string): Promise<OrderView> =>

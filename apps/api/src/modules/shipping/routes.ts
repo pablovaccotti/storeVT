@@ -42,3 +42,31 @@ shippingRouter.put(
   requireCsrf,
   controller.updateZoneHandler,
 );
+
+shippingRouter.post(
+  '/tenants/:tenantId/stores/:storeId/shipping/rates',
+  ...admin,
+  requireCsrf,
+  controller.createRateRuleHandler,
+);
+
+shippingRouter.put(
+  '/tenants/:tenantId/stores/:storeId/shipping/rates/:rateId',
+  ...admin,
+  requireCsrf,
+  controller.updateRateRuleHandler,
+);
+
+shippingRouter.delete(
+  '/tenants/:tenantId/stores/:storeId/shipping/rates/:rateId',
+  ...admin,
+  requireCsrf,
+  controller.deactivateRateRuleHandler,
+);
+
+shippingRouter.put(
+  '/tenants/:tenantId/stores/:storeId/shipping/carriers/:provider',
+  ...admin,
+  requireCsrf,
+  controller.updateCarrierHandler,
+);

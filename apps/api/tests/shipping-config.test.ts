@@ -10,6 +10,7 @@ const quoteDb = db as never;
 import { AppError } from '../src/lib/errors.js';
 import {
   getShippingQuote,
+  isShippingQuoteExpired,
   requireShippingMethod,
   shippingTotalOf,
   type ShippingQuote,
@@ -242,5 +243,23 @@ describe('validación del método elegido', () => {
         'pickup',
       ),
     ).toBe('0.00');
+  });
+});
+
+describe('vigencia de la cotización de envío', () => {
+  it('considera expirada una cotización sin marca de tiempo (sesión previa a B7)', () => {
+    const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+    expect(isShippingQuoteExpired(null, 15, now)).toBe(true);
+    expect(isShippingQuoteExpired(undefined, 15, now)).toBe(true);
+    expect(isShippingQuoteExpired(new Date('fecha-invalida'), 15, now)).toBe(true);
+  });
+
+  it('vence en el borde exacto del TTL y acepta cotizaciones vigentes', () => {
+    const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+    expect(isShippingQuoteExpired(new Date(now - 15 * 60 * 1000), 15, now)).toBe(true);
+    expect(isShippingQuoteExpired(new Date(now - 15 * 60 * 1000 + 1), 15, now)).toBe(false);
+    // Un TTL inválido en la fila cae al default seguro de 15 minutos.
+    expect(isShippingQuoteExpired(new Date(now - 14 * 60 * 1000), 0, now)).toBe(false);
+    expect(isShippingQuoteExpired(new Date(now - 15 * 60 * 1000), 0, now)).toBe(true);
   });
 });

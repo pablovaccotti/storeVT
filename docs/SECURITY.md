@@ -49,20 +49,28 @@ como tal (sin afirmaciones de certificación legal).
   precios de variante y de la baseline persistida; el navegador solo envía
   selecciones. Cambios de precio/stock o de tarifa bloquean el avance
   (`SHIPPING_CHANGED`, `CART_CHANGED`).
-- **Envío:** pickup no exige dirección ni cobra; delivery usa una dirección
-  validada y una cotización server-side por zona. El cliente solo elige un
-  método; nunca envía precios. Sin zonas activas no hay entrega inventada:
-  `SHIPPING_UNAVAILABLE` (503), mientras retiro sigue disponible.
-- **Administración de envíos:** `GET/PUT .../shipping` y `POST/PUT
-.../shipping/zones` exigen OWNER/ADMIN, membresía vigente del tenant y CSRF
-  en mutaciones. El store se valida dentro del tenant (ajeno → 404), las
-  tarifas se validan con Zod y las mutaciones se auditan. La UI `/envios` solo
-  oculta acciones; el backend autoriza.
+- **Envío:** pickup exige `pickupEnabled` y no cobra; delivery exige
+  `shippingEnabled`, dirección validada y cotización server-side por zona/regla.
+  El cliente solo elige un método; nunca envía precios. Las reglas B7 se
+  evalúan en centavos, nunca llevan el total a `0.00` (D39) y los snapshots
+  vencen según `quoteTtlMinutes`; sin cobertura no se inventan tarifas.
+- **Administración de envíos:** `GET/PUT .../shipping`, zonas, tarjetas
+  tarifarias, transportistas y envíos de pedido exigen OWNER/ADMIN, membresía
+  vigente del tenant y CSRF en mutaciones. El store se valida dentro del tenant
+  (ajeno → 404), los cuerpos se validan con Zod y las mutaciones se auditan. La
+  UI `/envios` y el panel de pedido solo ocultan acciones; el backend autoriza.
+- **Transportistas y seguimiento:** las credenciales se cifran con AES-256-GCM
+  usando `CARRIER_CREDENTIALS_KEY` del entorno (nunca desde la base ni
+  versionada) y no se devuelven en respuestas. Los adaptadores están pendientes
+  de documentación oficial y responden 503 sin simular cotizaciones. El
+  seguimiento es manual, con transiciones validadas y `trackingUrl` restringida
+  a `http/https`; los mutadores bloquean el pedido con `FOR UPDATE`.
 - **Migración:** `store_shipping_configs`/`abandon_tokens` provienen de
-  `20261021120000_shipping_abandon_review`, aplicada en DEV y TEST (15/15).
-  `20261021130000_shipping_zones` está validada solo en una base aislada y
-  **no aplicada** a DEV/TEST. El código nuevo depende de ella y no debe
-  desplegarse antes de migrar. No se cargaron tarifas reales.
+  `20261021120000_shipping_abandon_review`. `20261021130000_shipping_zones` y
+  `20261221150000_b7_shipping_system` están aplicadas **solo en el TEST aislado
+  de 5433**; DEV/TEST compartida/PROD no tienen B7. El código nuevo no debe
+  desplegarse antes de aplicar la migración con el runbook. No se cargaron
+  tarifas reales ni credenciales de transportistas.
 
 ## 5. Pedidos, reservas y abandono (B5.2a/B5.2b/B5.3, parcial)
 
@@ -134,13 +142,13 @@ como tal (sin afirmaciones de certificación legal).
   `tenantId` coincide con el comercio autenticado. Los eventos globales de
   autenticación (sin tenant) no se exponen. La respuesta lleva `no-store`
   porque incluye IP y actividad administrativa. `GET
-  /tenants/:tenantId/audit/export` usa los mismos filtros y roles, tope de 5000
+/tenants/:tenantId/audit/export` usa los mismos filtros y roles, tope de 5000
   filas, `Content-Disposition: attachment`, `no-store`, escape de fórmulas y
   cabeceras de filas/truncamiento; audita `audit.exported` sin guardar el
   archivo. No hay retención ni alertas de auditoría definidas.
 - **Transferencia de propiedad (B8.1-R1):** el alta de equipo solo admite
   `ADMIN`/`STAFF`. La propiedad se cede con `POST
-  /tenants/:tenantId/memberships/:membershipId/ownership` (OWNER + CSRF), que
+/tenants/:tenantId/memberships/:membershipId/ownership` (OWNER + CSRF), que
   exige confirmar el email de un `ADMIN` del mismo comercio, prohíbe la
   autotransferencia y ejecuta el intercambio de roles en una transacción con
   guardas. Una carrera responde 409 y el evento queda en `AuditLog`. El dueño

@@ -14,8 +14,13 @@ import {
   type StorePaymentConfigView,
 } from './payment-config.js';
 import { storefrontDeps, type ResolvedStore, type StorefrontDeps } from './service.js';
+import type { ShipmentStatus } from '@tienda-saas/validation';
+import { SHIPMENT_SOURCE_LABELS, SHIPMENT_STATUS_LABELS } from '../shipping/shipment-status.js';
 import {
   getShippingQuote,
+  isShippingQuoteExpired,
+  quoteSnapshotOf,
+  readShippingQuoteSettings,
   requireShippingMethod,
   shippingTotalOf,
   type QuoteFulfillment,
@@ -76,12 +81,36 @@ export interface OrderView {
     address: unknown;
     fulfillment: QuoteFulfillment;
     shippingMethod: string | null;
+    shippingQuote: unknown;
+    shippingCarrier: string | null;
+    shippingEstimatedDaysMin: number | null;
+    shippingEstimatedDaysMax: number | null;
+    shippingQuotedAt: string | null;
     paymentMethod: string | null;
     createdAt: string;
   };
   items: OrderItemView[];
   reservation: ReservationView;
   payment: StorePaymentConfigView;
+  shipment?: PublicShipmentView | null;
+}
+
+export interface PublicShipmentView {
+  status: string;
+  statusLabel: string;
+  carrierProvider: string | null;
+  trackingCode: string | null;
+  trackingUrl: string | null;
+  estimatedDeliveryDate: string | null;
+  isManual: boolean;
+  events: Array<{
+    status: string;
+    statusLabel: string;
+    source: string;
+    sourceLabel: string;
+    description: string | null;
+    occurredAt: string;
+  }>;
 }
 
 export type ReservationState = 'NONE' | 'ACTIVE' | 'EXPIRED' | 'RELEASED' | 'CONSUMED';
@@ -141,11 +170,37 @@ export async function toOrderView(
   order: OrderRow,
   now: Date = new Date(),
 ): Promise<OrderView> {
-  const [items, reservations, paymentConfig] = await Promise.all([
+  const shipmentLoader =
+    typeof deps.orders.findShipmentSummary === 'function'
+      ? deps.orders.findShipmentSummary(order.id)
+      : Promise.resolve(null);
+  const [items, reservations, paymentConfig, shipment] = await Promise.all([
     deps.orders.listItems(order.id),
     deps.orders.listReservations(order.id),
     deps.storefront.findPaymentConfig(order.storeId),
+    shipmentLoader,
   ]);
+  const shipmentView: PublicShipmentView | null = shipment
+    ? {
+        status: shipment.status,
+        statusLabel: SHIPMENT_STATUS_LABELS[shipment.status as ShipmentStatus] ?? shipment.status,
+        carrierProvider: shipment.carrierProvider,
+        trackingCode: shipment.trackingCode,
+        trackingUrl: shipment.trackingUrl,
+        estimatedDeliveryDate: shipment.estimatedDeliveryDate
+          ? shipment.estimatedDeliveryDate.toISOString()
+          : null,
+        isManual: shipment.isManual,
+        events: shipment.events.map((event) => ({
+          status: event.status,
+          statusLabel: SHIPMENT_STATUS_LABELS[event.status as ShipmentStatus] ?? event.status,
+          source: event.source,
+          sourceLabel: SHIPMENT_SOURCE_LABELS[event.source] ?? event.source,
+          description: event.description,
+          occurredAt: event.occurredAt.toISOString(),
+        })),
+      }
+    : null;
   return {
     order: {
       id: order.id,
@@ -160,6 +215,11 @@ export async function toOrderView(
       address: order.addressJson,
       fulfillment: fulfillmentOf(order),
       shippingMethod: order.shippingMethod,
+      shippingQuote: order.shippingQuoteJson,
+      shippingCarrier: order.shippingCarrier,
+      shippingEstimatedDaysMin: order.shippingEstimatedDaysMin,
+      shippingEstimatedDaysMax: order.shippingEstimatedDaysMax,
+      shippingQuotedAt: order.shippingQuotedAt ? order.shippingQuotedAt.toISOString() : null,
       paymentMethod: order.paymentMethod,
       createdAt: order.createdAt.toISOString(),
     },
@@ -175,6 +235,7 @@ export async function toOrderView(
     })),
     reservation: summarizeReservations(reservations, now),
     payment: toStorePaymentConfigView(paymentConfig),
+    shipment: shipmentView,
   };
 }
 
@@ -370,7 +431,19 @@ export async function createOrder(
           stock: true,
           isActive: true,
           productId: true,
-          product: { select: { id: true, name: true, slug: true, status: true } },
+          product: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              status: true,
+              weightGrams: true,
+              heightMm: true,
+              widthMm: true,
+              depthMm: true,
+              specialHandling: true,
+            },
+          },
         },
       });
       const byId = new Map(found.map((variant) => [variant.id, variant]));
@@ -422,6 +495,14 @@ export async function createOrder(
           'El método de envío es obligatorio: confirmá la selección en REVIEW',
         );
       }
+      const { quoteTtlMinutes } = await readShippingQuoteSettings(tx, store.id);
+      if (isShippingQuoteExpired(session.shippingQuotedAt, quoteTtlMinutes)) {
+        throw new AppError(
+          422,
+          'SHIPPING_QUOTE_EXPIRED',
+          'La cotización de envío expiró: volvé a seleccionar el método de envío',
+        );
+      }
       const quote = await getShippingQuote(
         tx,
         {
@@ -437,14 +518,20 @@ export async function createOrder(
                   ? null
                   : 'delivery',
           address: session.addressJson,
+          cartId: cartRow.id,
         },
         // Sin I/O de red dentro de la transacción: la cotización por distancia
         // debe estar en caché desde REVIEW o se falla de forma segura.
-        { geoCacheOnly: true },
+        { geoCacheOnly: true, now: new Date() },
       );
-      requireShippingMethod(quote, shippingMethod);
+      const selectedMethod = requireShippingMethod(quote, shippingMethod);
       const currentShippingCents = Math.round(Number(shippingTotalOf(quote, shippingMethod)) * 100);
       assertShippingReviewMatches(session, shippingMethod, currentShippingCents / 100);
+      const quoteSnapshot = quoteSnapshotOf(quote, selectedMethod, {
+        destination: session.addressJson,
+        currency: cartRow.currency,
+        now: new Date(),
+      });
       const shippingCents = currentShippingCents;
       const totalCents = subtotalCents + shippingCents;
 
@@ -472,6 +559,11 @@ export async function createOrder(
           addressJson: (session.addressJson ?? undefined) as Prisma.InputJsonValue | undefined,
           fulfillmentType: session.fulfillmentType ?? undefined,
           shippingMethod: session.shippingMethod,
+          shippingQuoteJson: quoteSnapshot,
+          shippingCarrier: selectedMethod.carrier ?? null,
+          shippingEstimatedDaysMin: selectedMethod.estimatedDaysMin ?? null,
+          shippingEstimatedDaysMax: selectedMethod.estimatedDaysMax ?? null,
+          shippingQuotedAt: session.shippingQuotedAt ?? new Date(),
           paymentMethod: session.paymentMethod,
         },
         select: { id: true },

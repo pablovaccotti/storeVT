@@ -31,11 +31,17 @@ import {
 import { storefrontDeps, type ResolvedStore, type StorefrontDeps } from './service.js';
 import {
   getShippingQuote,
+  isShippingQuoteExpired,
+  quoteSnapshotOf,
+  readShippingQuoteSettings,
   requireShippingMethod,
   shippingTotalOf,
   type QuoteFulfillment,
   type ShippingQuote,
 } from './shipping-config.service.js';
+
+export const SHIPPING_QUOTE_EXPIRED_MESSAGE =
+  'La cotización de envío expiró: volvé a seleccionar el método de envío';
 
 export const CHECKOUT_STEPS: CheckoutStep[] = [
   'CONTACT',
@@ -316,6 +322,7 @@ export async function getCheckoutView(
     currency: cart.currency,
     fulfillment: fulfillmentOf(resolved.session.fulfillmentType, resolved.session.addressJson),
     address: resolved.session.addressJson,
+    cartId: resolved.session.cartId,
   });
   const payment = await loadStorePaymentConfig(requireDb(), store.id);
   return toCheckoutView(resolved.session, cart, quote, payment);
@@ -388,6 +395,8 @@ export async function advanceCheckout(
     }
 
     let reviewed: { subtotal: string; shippingTotal: string; shippingMethod: string } | undefined;
+    let shippingSnapshot:
+      { shippingQuotedAt: Date; shippingQuoteJson: Prisma.InputJsonValue } | undefined;
     if (input.step === 'PAYMENT') {
       const parsed = checkoutStepDataSchemas.PAYMENT.safeParse(input.data);
       if (!parsed.success) {
@@ -404,6 +413,7 @@ export async function advanceCheckout(
       }
     }
     if (input.step === 'SHIPPING' || input.step === 'REVIEW') {
+      const quoteOptions = { geoCacheOnly: true, now: new Date() };
       const quote = await getShippingQuote(
         tx,
         {
@@ -412,22 +422,44 @@ export async function advanceCheckout(
           currency: cart.currency,
           fulfillment: fulfillmentOf(session.fulfillmentType, session.addressJson),
           address: session.addressJson,
+          cartId: session.cartId,
         },
         // La fila del checkout está bloqueada: no se hace I/O de red. La
         // resolución geográfica ya quedó en caché al responder el paso previo.
-        { geoCacheOnly: true },
+        quoteOptions,
       );
       if (input.step === 'SHIPPING') {
         const parsed = checkoutStepDataSchemas.SHIPPING.safeParse(input.data);
         if (!parsed.success) {
           throw new AppError(400, 'VALIDATION_ERROR', 'Datos del paso inválidos');
         }
-        requireShippingMethod(quote, parsed.data.method);
+        const selected = requireShippingMethod(quote, parsed.data.method);
+        shippingSnapshot = {
+          shippingQuotedAt: new Date(),
+          shippingQuoteJson: quoteSnapshotOf(quote, selected, {
+            destination: session.addressJson,
+            currency: cart.currency,
+            now: new Date(),
+          }),
+        };
       } else {
         const shippingMethod = session.shippingMethod;
         if (!shippingMethod) {
           throw new AppError(422, 'INCOMPLETE_STEP', 'Falta el método de envío');
         }
+        const { quoteTtlMinutes } = await readShippingQuoteSettings(tx, store.id);
+        if (isShippingQuoteExpired(session.shippingQuotedAt, quoteTtlMinutes)) {
+          throw new AppError(422, 'SHIPPING_QUOTE_EXPIRED', SHIPPING_QUOTE_EXPIRED_MESSAGE);
+        }
+        const selected = requireShippingMethod(quote, shippingMethod);
+        shippingSnapshot = {
+          shippingQuotedAt: new Date(),
+          shippingQuoteJson: quoteSnapshotOf(quote, selected, {
+            destination: session.addressJson,
+            currency: cart.currency,
+            now: new Date(),
+          }),
+        };
         if (session.paymentMethod === 'mercadopago') {
           throw new AppError(
             422,
@@ -468,6 +500,7 @@ export async function advanceCheckout(
               reviewShippingMethod: reviewed.shippingMethod,
             }
           : {}),
+        ...(shippingSnapshot ?? {}),
       },
     });
   });
@@ -484,6 +517,7 @@ export async function advanceCheckout(
     currency: freshCart.currency,
     fulfillment: fulfillmentOf(updated.fulfillmentType, updated.addressJson),
     address: updated.addressJson,
+    cartId: updated.cartId,
   });
   const payment = await loadStorePaymentConfig(db, store.id);
   return toCheckoutView(updated, freshCart, quote, payment);
@@ -520,6 +554,8 @@ function stepComplete(
 // selecciones posteriores para no conservar un total revisado obsoleto.
 function resetDownstream(step: CheckoutStep): {
   shippingMethod?: null;
+  shippingQuotedAt?: null;
+  shippingQuoteJson?: typeof Prisma.DbNull;
   paymentMethod?: null;
   reviewSubtotal?: null;
   reviewShippingTotal?: null;
@@ -527,7 +563,9 @@ function resetDownstream(step: CheckoutStep): {
 } {
   const targetIndex = CHECKOUT_STEPS.indexOf(step);
   return {
-    ...(targetIndex < CHECKOUT_STEPS.indexOf('SHIPPING') ? { shippingMethod: null } : {}),
+    ...(targetIndex < CHECKOUT_STEPS.indexOf('SHIPPING')
+      ? { shippingMethod: null, shippingQuotedAt: null, shippingQuoteJson: Prisma.DbNull }
+      : {}),
     ...(targetIndex < CHECKOUT_STEPS.indexOf('PAYMENT') ? { paymentMethod: null } : {}),
     ...(targetIndex < CHECKOUT_STEPS.indexOf('REVIEW')
       ? {

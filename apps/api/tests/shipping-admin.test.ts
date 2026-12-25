@@ -872,6 +872,16 @@ describe('tarjetas tarifarias y transportistas B7', () => {
       .expect(422);
     expect(missingKey.body.error.code).toBe('CARRIER_CREDENTIALS_KEY_NOT_CONFIGURED');
 
+    const invalidCredentials = await request(app)
+      .put(`${shippingPath(shopA)}/carriers/andreani`)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({
+        enabled: true,
+        credentials: { username: 'demo', token: 'no-permitido' },
+      })
+      .expect(400);
+    expect(invalidCredentials.body.error.code).toBe('VALIDATION_ERROR');
+
     vi.stubEnv('CARRIER_CREDENTIALS_KEY', 'b'.repeat(64));
     const saved = await request(app)
       .put(`${shippingPath(shopA)}/carriers/andreani`)

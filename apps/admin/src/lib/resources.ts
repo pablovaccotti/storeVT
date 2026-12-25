@@ -57,6 +57,11 @@ export interface Product {
   status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
   currency: string;
   minPrice: string;
+  weightGrams?: number | null;
+  heightMm?: number | null;
+  widthMm?: number | null;
+  depthMm?: number | null;
+  specialHandling?: string | null;
   variants: Variant[];
   images: ProductImage[];
   categories: ProductCategoryLink[];
@@ -152,6 +157,69 @@ export interface ShippingSettings {
   pickupHours: string | null;
   freeShippingEnabled: boolean;
   freeShippingThreshold: string | null;
+  shippingEnabled?: boolean;
+  pickupEnabled?: boolean;
+  pickupInstructions?: string | null;
+  originAddress?: string | null;
+  originCity?: string | null;
+  originProvinceCode?: string | null;
+  originPostalCode?: string | null;
+  volumetricDivisor?: number;
+  quoteTtlMinutes?: number;
+  specialHandlingSurcharge?: string | null;
+}
+
+export type ShippingRateStrategy = 'FLAT' | 'PER_WEIGHT' | 'WEIGHT_RANGE' | 'VOLUMETRIC';
+export type CarrierProvider = 'andreani' | 'correo_argentino';
+
+export interface ShippingRateRule {
+  id: string;
+  zoneId: string;
+  method: 'local_delivery' | 'standard_shipping';
+  name: string;
+  strategy: ShippingRateStrategy;
+  carrierCode: CarrierProvider | null;
+  basePrice: string | null;
+  pricePerKg: string | null;
+  minPrice: string | null;
+  minWeightGrams: number | null;
+  maxWeightGrams: number | null;
+  surcharge: string | null;
+  estimatedDaysMin: number | null;
+  estimatedDaysMax: number | null;
+  priority: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShippingRateRuleBody {
+  zoneId: string;
+  method: 'local_delivery' | 'standard_shipping';
+  name: string;
+  strategy: ShippingRateStrategy;
+  carrierCode: CarrierProvider | null;
+  basePrice: string | null;
+  pricePerKg: string | null;
+  minPrice: string | null;
+  minWeightGrams: number | null;
+  maxWeightGrams: number | null;
+  surcharge: string | null;
+  estimatedDaysMin: number | null;
+  estimatedDaysMax: number | null;
+  priority: number;
+  isActive: boolean;
+}
+
+export interface ShippingCarrierStatus {
+  provider: CarrierProvider;
+  displayName: string;
+  enabled: boolean;
+  configured: boolean;
+  credentialsSaved: boolean;
+  integrationStatus: 'NOT_CONFIGURED' | 'CONFIGURED_PENDING_EXTERNAL_VALIDATION';
+  externalValidation: string;
+  message: string;
 }
 
 export interface PaymentSettings {
@@ -183,6 +251,9 @@ export interface ShippingAdmin {
   settings: ShippingSettings;
   defaults: { pickupAddress: string; pickupHours: string };
   zones: ShippingZone[];
+  rateRules?: ShippingRateRule[];
+  carriers?: ShippingCarrierStatus[];
+  carrierEncryptionConfigured?: boolean;
 }
 
 export interface ShippingZoneBody {
@@ -195,7 +266,14 @@ export interface ShippingZoneBody {
 }
 
 export type ShippingCoverageStatus =
-  'ADDRESS_REQUIRED' | 'COVERED' | 'NOT_COVERED' | 'RATES_UNAVAILABLE' | 'MANUAL_QUOTE_REQUIRED';
+  | 'ADDRESS_REQUIRED'
+  | 'INVALID_POSTAL_CODE'
+  | 'COVERED'
+  | 'NOT_COVERED'
+  | 'RATES_UNAVAILABLE'
+  | 'MANUAL_QUOTE_REQUIRED'
+  | 'PICKUP_DISABLED'
+  | 'SHIPPING_DISABLED';
 
 export type ShippingManualQuoteReason =
   | 'OUT_OF_RANGE'
@@ -313,12 +391,56 @@ export interface OrderActions {
   statusTransitions: OrderStatus[];
 }
 
+export type ShipmentStatus =
+  | 'PENDING_PREPARATION'
+  | 'PREPARING'
+  | 'READY_TO_DISPATCH'
+  | 'DISPATCHED'
+  | 'IN_TRANSIT'
+  | 'OUT_FOR_DELIVERY'
+  | 'DELIVERED'
+  | 'INCIDENT'
+  | 'CANCELLED'
+  | 'RETURNED';
+
+export interface ShipmentEventView {
+  id: string;
+  status: ShipmentStatus;
+  statusLabel: string;
+  source: string;
+  sourceLabel: string;
+  description: string | null;
+  externalEventId: string | null;
+  occurredAt: string;
+  createdAt: string;
+}
+
+export interface ShipmentView {
+  id: string;
+  orderId: string;
+  method: string | null;
+  carrierProvider: string | null;
+  trackingCode: string | null;
+  trackingUrl: string | null;
+  status: ShipmentStatus;
+  statusLabel: string;
+  isManual: boolean;
+  estimatedDeliveryDate: string | null;
+  shippedAt: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  allowedNextStatuses: ShipmentStatus[];
+  events: ShipmentEventView[];
+}
+
 export interface OrderDetail {
   order: OrderSummary;
   items: OrderItemView[];
   events: OrderEventView[];
   reservation: OrderReservation;
   actions: OrderActions;
+  shipment?: ShipmentView | null;
 }
 
 export interface OrderFilters {
@@ -408,6 +530,36 @@ export const updateShippingZone = (
   body: ShippingZoneBody,
 ): Promise<{ zone: ShippingZone }> =>
   apiPut(`/tenants/${tenantId}/stores/${storeId}/shipping/zones/${zoneId}`, body);
+
+export const createShippingRateRule = (
+  tenantId: string,
+  storeId: string,
+  body: ShippingRateRuleBody,
+): Promise<{ rule: ShippingRateRule }> =>
+  apiPost(`/tenants/${tenantId}/stores/${storeId}/shipping/rates`, body);
+
+export const updateShippingRateRule = (
+  tenantId: string,
+  storeId: string,
+  ruleId: string,
+  body: ShippingRateRuleBody,
+): Promise<{ rule: ShippingRateRule }> =>
+  apiPut(`/tenants/${tenantId}/stores/${storeId}/shipping/rates/${ruleId}`, body);
+
+export const deactivateShippingRateRule = (
+  tenantId: string,
+  storeId: string,
+  ruleId: string,
+): Promise<{ rule: ShippingRateRule }> =>
+  apiDelete(`/tenants/${tenantId}/stores/${storeId}/shipping/rates/${ruleId}`);
+
+export const updateShippingCarrier = (
+  tenantId: string,
+  storeId: string,
+  provider: CarrierProvider,
+  body: { enabled: boolean; credentials?: Record<string, string> },
+): Promise<{ carrier: ShippingCarrierStatus }> =>
+  apiPut(`/tenants/${tenantId}/stores/${storeId}/shipping/carriers/${provider}`, body);
 
 // Pagos manuales por tienda (D55)
 export const getPaymentSettings = (
@@ -671,6 +823,24 @@ export const rejectOrderTransfer = (
   reason: string,
 ): Promise<OrderDetail> =>
   apiPost(`/tenants/${tenantId}/orders/${orderId}/payment/transfer/reject`, { reason });
+
+export const updateOrderShipment = (
+  tenantId: string,
+  orderId: string,
+  body: {
+    trackingCode?: string | null;
+    carrierProvider?: string | null;
+    trackingUrl?: string | null;
+    estimatedDeliveryDate?: string | null;
+    description?: string | null;
+  },
+): Promise<OrderDetail> => apiPut(`/tenants/${tenantId}/orders/${orderId}/shipment`, body);
+
+export const addOrderShipmentEvent = (
+  tenantId: string,
+  orderId: string,
+  body: { status: ShipmentStatus; description?: string | null },
+): Promise<OrderDetail> => apiPost(`/tenants/${tenantId}/orders/${orderId}/shipment/events`, body);
 
 // Auditoría (B8.1). Solo OWNER/ADMIN; el servidor acota por tenant.
 export interface AuditLogEntry {

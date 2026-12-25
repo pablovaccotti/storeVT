@@ -22,6 +22,8 @@ export type CheckoutRow = {
   contactJson: unknown;
   addressJson: unknown;
   shippingMethod: string | null;
+  shippingQuotedAt?: Date | null;
+  shippingQuoteJson?: unknown;
   paymentMethod: string | null;
   reviewSubtotal: { toString(): string } | null;
   reviewShippingTotal: { toString(): string } | null;
@@ -59,6 +61,8 @@ const checkoutSelect = {
   contactJson: true,
   addressJson: true,
   shippingMethod: true,
+  shippingQuotedAt: true,
+  shippingQuoteJson: true,
   paymentMethod: true,
   reviewSubtotal: true,
   reviewShippingTotal: true,

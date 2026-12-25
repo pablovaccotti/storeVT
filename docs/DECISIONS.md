@@ -1459,9 +1459,9 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
      reemplazo transitorio del OWNER dentro de una transacción, metadatos de
      triggers diferidos y compatibilidad con transferencia/concurrencia
      existentes. La suite focalizada de membresías/tenants/recuperación/
-  notificaciones/guarda pasó 108/108 (9 archivos), el archivo de membresías
-  34/34 y la suite API completa 811/811 (55 archivos) en TEST aislado; el
-  detalle se registra en `docs/PROGRESS.md`.
+     notificaciones/guarda pasó 108/108 (9 archivos), el archivo de membresías
+     34/34 y la suite API completa 811/811 (55 archivos) en TEST aislado; el
+     detalle se registra en `docs/PROGRESS.md`.
 - Límites: es una garantía de base mientras los triggers estén habilitados; un
   superusuario o `session_replication_role = 'replica'` puede omitirlos, por eso
   ese recurso queda acotado al fixture de TEST aislado. La validación es de
@@ -1494,10 +1494,9 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   habilitados y sin datos bancarios, conservando el comportamiento previo. No se
   migraron shared TEST, DEV ni PROD.
 - **Validación y API admin**: `storePaymentSettingsInputSchema` normaliza
-  textos vacíos a `null`, limita longitudes (alias/titular 120, instrucciones
-  500) y rechaza con 400 ambos medios deshabilitados
+  textos vacíos a `null`, limita longitudes (alias/titular 120, instrucciones 500) y rechaza con 400 ambos medios deshabilitados
   (`Habilitá al menos un método de pago`). `GET` y `PUT
-  /api/v1/tenants/:tenantId/stores/:storeId/payment` requieren OWNER/ADMIN y
+/api/v1/tenants/:tenantId/stores/:storeId/payment` requieren OWNER/ADMIN y
   aislamiento por tenant; el `PUT` exige CSRF y audita
   `payment.settings_updated` sobre `StorePaymentConfig` (`entityId` = tienda),
   sin incluir los datos bancarios en metadatos de auditoría.
@@ -1567,7 +1566,7 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
     de claim fallido) toman `FOR SHARE` sobre la fila de la tienda antes de leer
     y validar `StorePaymentConfig`, serializándose contra el `PUT` concurrente.
   - `EVENT_LABELS` admin incorpora `payment.cash_collected: 'Cobro en efectivo
-    registrado'`.
+registrado'`.
 - **Evidencia verificada (2026-12-20)**:
   - Prettier exit 0 en los archivos tocados; `npm run typecheck` OK (5
     workspaces).
@@ -1716,3 +1715,102 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   independiente real ni segunda lectura; producción no está verificada ni lista.
   Los cambios de D58 quedaron consolidados en los commits locales de D63
   (D55+D56 `444676f`, R2/R5 `1ebad26` y documentación `abbd9e9`, sin push).
+
+## D66 — Sistema de envíos B7: logística, tarifas por reglas, transportistas pendientes y seguimiento manual
+
+- **Contexto**: implementación local del bloque B7 sobre el WIP del 2026-12-21.
+  Se conserva D39: el envío gratis sigue deshabilitado por política comercial.
+- **D39 (envío gratis)**: se eliminó `freeShippingMinAmount` del schema, la
+  migración, el motor, la validación, la API y la UI. Las reglas nunca llevan una
+  entrega a `0.00`; un total calculado no positivo se rechaza como configuración
+  incompleta (`RATE_CONFIG_INCOMPLETE`). Los campos históricos
+  `freeShippingEnabled`/`freeShippingThreshold` se siguen normalizando a
+  `false/null`.
+- **Logística de productos**: `Product` agrega peso (gramos), medidas (mm) y
+  manejo especial (`FRAGILE`, `BULKY`, `FRAGILE_BULKY`); validados en Zod y
+  persistidos por catálogo. El resumen logístico calcula peso total, peso
+  volumétrico (`ceil(mm3 / divisor)`, divisor por tienda `1000..20000`, default
+  5000), peso facturable y faltantes. Si faltan datos requeridos por una regla,
+  la cotización informa `MISSING_LOGISTICS_DATA`.
+- **Tarjetas tarifarias**: `ShippingRateRule` por tienda/zona/método, con
+  estrategias `FLAT`, `PER_WEIGHT`, `WEIGHT_RANGE` y `VOLUMETRIC`, precios
+  positivos, mínimos/recargos, recargo por manejo especial de tienda, prioridad
+  (mayor primero, desempate por antigüedad) y días estimados. Todo se recalcula
+  en servidor; el navegador solo elige método. `StoreShippingConfig` agrega
+  `shippingEnabled`, `pickupEnabled`, instrucciones de retiro, origen (guardado
+  para uso futuro, no consumido por transportistas) y `quoteTtlMinutes`
+  (default 15).
+- **Cotización y snapshots**: la cotización incluye logística, zona/regla,
+  transportista y vencimiento. En REVIEW y al crear el pedido se verifica el TTL
+  y se recalcula en servidor; vencido responde `422 SHIPPING_QUOTE_EXPIRED`. La
+  vigencia falla cerrada: una sesión sin `shippingQuotedAt` (anterior a B7)
+  equivale a vencida y el borde exacto del TTL (`>=`) también. Se persiste
+  `shippingQuoteJson`, transportista y días estimados en sesión/pedido.
+  Códigos de checkout: `SHIPPING_DISABLED`, `SHIPPING_PICKUP_DISABLED`,
+  `SHIPPING_INVALID_POSTAL_CODE`, `SHIPPING_CARRIER_NOT_CONFIGURED`,
+  `SHIPPING_MISSING_LOGISTICS_DATA`, además de los existentes.
+- **Transportistas (sin integración real)**: configuración cifrada por tienda y
+  proveedor (`andreani`, `correo_argentino`) con AES-256-GCM usando
+  `CARRIER_CREDENTIALS_KEY` (64 hex o base64 de 32 bytes; ausente/vacía permitida
+  mientras la integración esté pendiente). El secreto nunca se devuelve; una
+  actualización sin credenciales nuevas conserva las existentes. Los adaptadores
+  exponen una allowlist explícita de claves (`andreani`: `username`, `password`,
+  `contractNumber`; `correo_argentino`: `username`, `password`, `customerId`);
+  cualquier conjunto con claves desconocidas se rechaza con
+  `400 VALIDATION_ERROR` antes de cifrar o exigir `CARRIER_CREDENTIALS_KEY`. Los
+  adaptadores son explícitamente `Mock`/pendientes de documentación oficial: no
+  inventan endpoints ni capacidades, cotización/seguimiento responden 503
+  `CARRIER_INTEGRATION_PENDING` y el estado queda
+  `PENDING_OFFICIAL_DOCUMENTATION`/`CONFIGURED_PENDING_EXTERNAL_VALIDATION`.
+  No hay etiquetas, webhooks ni sincronización automática.
+- **Seguimiento manual de envíos**: `Shipment` (único por pedido) y
+  `ShipmentEvent`; estados `PENDING_PREPARATION`, `PREPARING`,
+  `READY_TO_DISPATCH`, `DISPATCHED`, `IN_TRANSIT`, `OUT_FOR_DELIVERY`,
+  `DELIVERED`, `INCIDENT`, `CANCELLED`, `RETURNED` con transiciones validadas;
+  `DELIVERED`/`CANCELLED`/`RETURNED` son terminales. El admin actualiza
+  tracking/transportista/fecha/descripción y avanza estados por endpoints
+  `PUT .../orders/:orderId/shipment` y `POST .../shipment/events`
+  (OWNER/ADMIN, CSRF, orden bloqueado `FOR UPDATE`, auditoría y eventos de
+  pedido). `trackingUrl` solo acepta `http/https`. El pedido público expone el
+  envío y su historial. `ingestShipmentEvent` queda como primitiva interna para
+  futuros proveedores, sin ruta pública.
+- **Atomicidad y límites de integridad**: la configuración de envíos se
+  actualiza con lectura, merge y escritura en una transacción con lock de la
+  tienda (`SELECT ... FOR UPDATE`) para que dos `PUT` parciales concurrentes no
+  se pisen; zonas, reglas tarifarias y transportistas escriben su cambio y la
+  auditoría (`insertAuditTx`) en la misma transacción. Las FK de la migración
+  son simples (tenant/store/zone/order): la coherencia cruzada de pertenencia se
+  valida en el servicio y no se garantiza a nivel de SQL directo. La migración
+  no crea constraints compuestas para no ampliar el alcance ya aplicado en TEST.
+- **Esquema y migración**: nuevas tablas con FK de tenant/store/order/zona,
+  checks de enums/rangos y relaciones de tenant; migración
+  `20261221150000_b7_shipping_system`. **Aplicada solo en el TEST aislado
+  `127.0.0.1:5433/ecommerce_saas_test`** el 2026-12-22, con backup verificado en
+  restauración descartable (`uploads-test/db-backups/ecommerce_saas_test_pre_b7_20261222_232504.dump`,
+  evidencia `verify_b7_20261222_232504.txt`): 24/24 migraciones, 32 tablas.
+  DEV, TEST compartida y PROD no se tocaron. No desplegar contra DEV/TEST
+  compartida sin aplicar la migración con el runbook.
+- **Seguridad/config**: `CARRIER_CREDENTIALS_KEY` documentada en `.env.example`;
+  en producción se valida formato si está definida. Endpoints admin de tarifas,
+  transportistas y envíos exigen OWNER/ADMIN, alcance tenant/store y CSRF.
+- **Verificación (2026-12-25)**: contra el TEST aislado 5433 y con los archivos
+  API ejecutados en serie: `shipping-rules-unit` 11/11, `shipping-config` 12/12,
+  `shipping-settings` 5/5, `shipping-admin` 20/20, `admin-orders` 21/21,
+  `checkout` 24/24, `checkout-transition`, `checkout-view`, `order` 17/17,
+  `shipping-changed` 5/5, `shipping-distance` 23/23, `shipping-coverage-unit`
+  6/6, `admin-orders-unit` 38/38 y `tenant-isolation` 6/6. También pasaron
+  `packages/validation` 74/74, `apps/storefront` 11 archivos/78 tests y
+  `apps/admin` 22 archivos/132 tests con `--no-file-parallelism`; la corrida
+  admin paralela por defecto bajo carga tuvo timeouts de 5 s en
+  `RateRulesSection`, `AbandonedPage` y `PaymentSettingsPage`, que pasaron
+  aislados/secuenciales. `npm run typecheck`, `npm run build` y Prettier sobre
+  código/documentación tocados: en verde.
+- **Límites y pendientes**: integración oficial de transportistas (requiere
+  documentación/acuerdo), etiquetas, webhooks y sincronización; uso real de
+  direcciones de origen; tarifas comerciales reales; suite completa y E2E de
+  navegador; aplicar la migración B7 en DEV/TEST compartida/PROD con runbook y
+  verificar paridad. El cierre documental de PROGRESS/ROADMAP/BACKLOG y los
+  commits locales B7 se prepararon el 2026-12-25 sin push. Auditoría técnica
+  posterior con subagente del mismo modelo y proveedor (no independiente): sin
+  hallazgos críticos ni altos; los dos medios y los bajos dentro de B7 se
+  corrigieron o documentaron. Sigue pendiente la segunda lectura de ChatGPT.

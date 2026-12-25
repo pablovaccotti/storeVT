@@ -5,6 +5,8 @@ import {
   adminOrderQuerySchema,
   adminOrderStatusChangeSchema,
   adminOrderTransferRejectSchema,
+  shipmentEventInputSchema,
+  shipmentUpdateSchema,
 } from '@tienda-saas/validation';
 import { AppError, asyncHandler } from '../../lib/errors.js';
 import { safeAudit } from '../../lib/audit.js';
@@ -13,6 +15,7 @@ import { parseBody, parseQuery, requestContext } from '../../lib/validation.js';
 import { createIdentityRepository } from '../identity/repository.js';
 import { createAdminOrderRepository } from './repository.js';
 import {
+  addAdminShipmentEvent,
   cancelAdminOrder,
   changeAdminOrderStatus,
   collectAdminCash,
@@ -23,6 +26,7 @@ import {
   getAdminOrderSummary,
   listAdminOrders,
   rejectAdminTransfer,
+  updateAdminShipment,
 } from './service.js';
 
 function requireTenantContext(req: Request) {
@@ -171,6 +175,36 @@ export const rejectTransferHandler = asyncHandler(async (req: Request, res: Resp
   const orderId = requireOrderId(req);
   const input = parseBody(adminOrderTransferRejectSchema, req.body);
   const result = await rejectAdminTransfer(
+    createAdminOrderRepository(requireDb()),
+    tenant.tenantId,
+    orderId,
+    actorUserId,
+    input,
+  );
+  res.status(200).json({ data: result });
+});
+
+export const updateShipmentHandler = asyncHandler(async (req: Request, res: Response) => {
+  const tenant = requireTenantContext(req);
+  const actorUserId = requireActor(req);
+  const orderId = requireOrderId(req);
+  const input = parseBody(shipmentUpdateSchema, req.body);
+  const result = await updateAdminShipment(
+    createAdminOrderRepository(requireDb()),
+    tenant.tenantId,
+    orderId,
+    actorUserId,
+    input,
+  );
+  res.status(200).json({ data: result });
+});
+
+export const addShipmentEventHandler = asyncHandler(async (req: Request, res: Response) => {
+  const tenant = requireTenantContext(req);
+  const actorUserId = requireActor(req);
+  const orderId = requireOrderId(req);
+  const input = parseBody(shipmentEventInputSchema, req.body);
+  const result = await addAdminShipmentEvent(
     createAdminOrderRepository(requireDb()),
     tenant.tenantId,
     orderId,

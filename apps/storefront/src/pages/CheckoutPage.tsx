@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { STORE_SLUG } from '../lib/config.js';
 import { advanceCheckout, ApiError, createOrder, getCheckout, startCheckout } from '../lib/api.js';
@@ -133,6 +133,38 @@ const SHIPPING_ISSUES: Record<string, ShippingIssue> = {
     actionLabel: 'Coordinar por WhatsApp',
     message: 'La dirección requiere coordinar el envío por WhatsApp antes de confirmar la compra.',
   },
+  SHIPPING_QUOTE_EXPIRED: {
+    action: 'shipping',
+    actionLabel: 'Recotizar envío',
+    message: 'La cotización de envío expiró: volvé a elegir el método de envío.',
+  },
+  SHIPPING_PICKUP_DISABLED: {
+    action: 'address',
+    actionLabel: 'Elegir entrega',
+    message: 'El retiro en el local no está habilitado: elegí otra forma de entrega.',
+  },
+  SHIPPING_DISABLED: {
+    action: 'address',
+    actionLabel: 'Elegir retiro',
+    message: 'El envío a domicilio no está habilitado: elegí retiro en local si está disponible.',
+  },
+  SHIPPING_INVALID_POSTAL_CODE: {
+    action: 'address',
+    actionLabel: 'Corregir código postal',
+    message: 'El código postal no es válido: revisá la dirección de entrega.',
+  },
+  SHIPPING_CARRIER_NOT_CONFIGURED: {
+    action: 'shipping',
+    actionLabel: 'Elegir otro método',
+    message:
+      'El transportista seleccionado no está configurado. Elegí otro método disponible o retiro en local.',
+  },
+  SHIPPING_MISSING_LOGISTICS_DATA: {
+    action: 'address',
+    actionLabel: 'Revisar productos',
+    message:
+      'Faltan peso o dimensiones de un producto para cotizar el envío. Escribinos para coordinar la entrega.',
+  },
 };
 
 function shippingIssueOf(err: unknown): ShippingIssue | null {
@@ -190,6 +222,7 @@ export function CheckoutPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const confirmingRef = useRef(false);
   const [shippingIssue, setShippingIssue] = useState<ShippingIssue | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
@@ -309,9 +342,10 @@ export function CheckoutPage() {
   // (reintento seguro ante timeout: devuelve el pedido existente). No se
   // crea otra sesión ni se limpia el carrito antes de la confirmación.
   const confirmOrder = async () => {
-    if (confirming || shippingIssue || view?.session.review.total == null) {
+    if (confirmingRef.current || shippingIssue || view?.session.review.total == null) {
       return;
     }
+    confirmingRef.current = true;
     setConfirming(true);
     setError(null);
     try {
@@ -329,6 +363,7 @@ export function CheckoutPage() {
         // Sin red se conserva la vista local hasta el reintento.
       }
     } finally {
+      confirmingRef.current = false;
       setConfirming(false);
     }
   };
@@ -605,6 +640,9 @@ export function CheckoutPage() {
               <p className="text-slate-300">
                 {shipping?.pickup.hours ?? 'Lunes a sábado, de 10:00 a 17:00'}
               </p>
+              {shipping?.pickup.instructions && (
+                <p className="text-xs text-slate-200">{shipping.pickup.instructions}</p>
+              )}
               <p className="text-xs text-[var(--sv-fog)]">
                 {shipping?.pickup.coordinationNote ??
                   'Coordinamos la entrega por teléfono antes de despachar.'}{' '}
@@ -683,6 +721,14 @@ export function CheckoutPage() {
                       {method.freeShippingApplied && (
                         <span className="ml-2 text-xs text-[var(--sv-cyan)]">Envío gratis</span>
                       )}
+                      {(method.estimatedDaysMin != null || method.estimatedDaysMax != null) && (
+                        <span className="block text-xs text-[var(--sv-fog)]">
+                          Tiempo estimado:{' '}
+                          {method.estimatedDaysMin != null && method.estimatedDaysMax != null
+                            ? `${method.estimatedDaysMin} a ${method.estimatedDaysMax} días hábiles`
+                            : `${method.estimatedDaysMin ?? method.estimatedDaysMax} días hábiles`}
+                        </span>
+                      )}
                     </span>
                   </span>
                   <span>{formatARS(method.total, cart.currency)}</span>
@@ -723,7 +769,17 @@ export function CheckoutPage() {
                 ? 'No hay entrega a domicilio para esa dirección. Podés volver y elegir retiro en local.'
                 : shipping?.coverage === 'ADDRESS_REQUIRED'
                   ? 'Falta la dirección de entrega: volvé al paso anterior.'
-                  : 'La tienda todavía no tiene una tarifa de entrega operativa para esta dirección. Podés elegir retiro en local.'}
+                  : shipping?.coverage === 'INVALID_POSTAL_CODE'
+                    ? 'El código postal no es válido o no corresponde a la provincia. Volvé a revisar la dirección.'
+                    : shipping?.coverage === 'SHIPPING_DISABLED'
+                      ? 'El envío a domicilio no está habilitado en esta tienda. Podés elegir retiro en local.'
+                      : shipping?.coverage === 'PICKUP_DISABLED'
+                        ? 'El retiro en local no está habilitado. Elegí envío a domicilio.'
+                        : shipping?.unavailableReason === 'MISSING_LOGISTICS_DATA'
+                          ? 'Faltan peso o dimensiones de un producto para cotizar el envío. Escribinos para coordinar la entrega.'
+                          : shipping?.unavailableReason === 'CARRIER_NOT_CONFIGURED'
+                            ? 'El transportista seleccionado no está configurado. Podés elegir retiro en local.'
+                            : 'La tienda todavía no tiene una tarifa de entrega operativa para esta dirección. Podés elegir retiro en local.'}
             </p>
           )}
           <div className="flex flex-wrap gap-2">

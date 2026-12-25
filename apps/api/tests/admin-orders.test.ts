@@ -807,3 +807,153 @@ describe('acciones administrativas de pedidos', () => {
       .expect(404);
   });
 });
+
+describe('gestión administrativa de envíos B7', () => {
+  async function createPickupOrder(): Promise<string> {
+    const { variantId } = await setupProduct(shopA);
+    const cookies = await startReviewSession(shopA.storeSlug, variantId);
+    const created = await createOrder(shopA.storeSlug, cookies).expect(201);
+    return created.body.data.order.id as string;
+  }
+
+  function shipmentPath(orderId: string): string {
+    return `${ordersPath(shopA)}/${orderId}/shipment`;
+  }
+
+  function putShipment(
+    orderId: string,
+    cookies: Record<string, string>,
+    body: Record<string, unknown>,
+    csrf = true,
+  ) {
+    return request(app).put(shipmentPath(orderId)).set(authedHeaders(cookies, csrf)).send(body);
+  }
+
+  function postShipmentEvent(
+    orderId: string,
+    cookies: Record<string, string>,
+    body: Record<string, unknown>,
+    csrf = true,
+  ) {
+    return request(app)
+      .post(`${shipmentPath(orderId)}/events`)
+      .set(authedHeaders(cookies, csrf))
+      .send(body);
+  }
+
+  it('actualiza seguimiento, avanza estados manualmente y audita eventos', async () => {
+    const orderId = await createPickupOrder();
+    const initial = await request(app)
+      .get(`${ordersPath(shopA)}/${orderId}`)
+      .set(authedHeaders(shopA.cookies))
+      .expect(200);
+    expect(initial.body.data.order.shipment ?? initial.body.data.shipment).toBeNull();
+
+    const updated = await putShipment(orderId, shopA.cookies, {
+      trackingCode: 'AND-123',
+      carrierProvider: 'andreani',
+      trackingUrl: 'https://seguimiento.ejemplo/AND-123',
+      estimatedDeliveryDate: '2026-12-30T12:00:00.000Z',
+      description: 'Etiqueta preparada',
+    }).expect(200);
+    const detail = updated.body.data;
+    const shipment = detail.shipment ?? detail.order.shipment;
+    expect(shipment).toMatchObject({
+      status: 'PENDING_PREPARATION',
+      isManual: true,
+      trackingCode: 'AND-123',
+      carrierProvider: 'andreani',
+      trackingUrl: 'https://seguimiento.ejemplo/AND-123',
+    });
+    expect(shipment.events.length).toBeGreaterThanOrEqual(2);
+    expect(shipment.allowedNextStatuses).toEqual(
+      expect.arrayContaining(['PREPARING', 'READY_TO_DISPATCH', 'CANCELLED']),
+    );
+
+    const insecure = await putShipment(orderId, shopA.cookies, {
+      trackingUrl: 'javascript:alert(1)',
+    }).expect(400);
+    expect(insecure.body.error.code).toBe('VALIDATION_ERROR');
+
+    const ready = await postShipmentEvent(orderId, shopA.cookies, {
+      status: 'READY_TO_DISPATCH',
+    }).expect(200);
+    expect(ready.body.data.shipment ?? ready.body.data.order.shipment).toMatchObject({
+      status: 'READY_TO_DISPATCH',
+    });
+
+    const dispatched = await postShipmentEvent(orderId, shopA.cookies, {
+      status: 'DISPATCHED',
+      description: 'Despachado en sucursal',
+      occurredAt: '2026-12-22T10:00:00.000Z',
+    }).expect(200);
+    const dispatchedShipment = dispatched.body.data.shipment ?? dispatched.body.data.order.shipment;
+    expect(dispatchedShipment).toMatchObject({
+      status: 'DISPATCHED',
+      shippedAt: '2026-12-22T10:00:00.000Z',
+    });
+    expect(dispatchedShipment.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          status: 'DISPATCHED',
+          source: 'MANUAL',
+          description: 'Despachado en sucursal',
+        }),
+      ]),
+    );
+
+    const invalidTransition = await postShipmentEvent(orderId, shopA.cookies, {
+      status: 'PENDING_PREPARATION',
+    }).expect(422);
+    expect(invalidTransition.body.error.code).toBe('SHIPMENT_TRANSITION_INVALID');
+
+    const forgedSource = await postShipmentEvent(orderId, shopA.cookies, {
+      status: 'IN_TRANSIT',
+      source: 'PROVIDER',
+    }).expect(422);
+    expect(forgedSource.body.error.code).toBe('SHIPMENT_SOURCE_INVALID');
+
+    const noCsrf = await postShipmentEvent(
+      orderId,
+      shopA.cookies,
+      { status: 'IN_TRANSIT' },
+      false,
+    ).expect(403);
+    expect(noCsrf.body.error.code).toBe('CSRF_INVALID');
+
+    const staffForbidden = await postShipmentEvent(orderId, staffCookies, {
+      status: 'IN_TRANSIT',
+    }).expect(403);
+    expect(staffForbidden.body.error.code).toBe('FORBIDDEN');
+
+    const otherTenant = await request(app)
+      .post(`${ordersPath(shopB)}/${orderId}/shipment/events`)
+      .set(authedHeaders(shopB.cookies, true))
+      .send({ status: 'DELIVERED' })
+      .expect(404);
+    expect(otherTenant.body.error.code).toBe('NOT_FOUND');
+
+    await postShipmentEvent(orderId, shopA.cookies, { status: 'IN_TRANSIT' }).expect(200);
+    const delivered = await postShipmentEvent(orderId, shopA.cookies, {
+      status: 'DELIVERED',
+    }).expect(200);
+    const deliveredShipment = delivered.body.data.shipment ?? delivered.body.data.order.shipment;
+    expect(deliveredShipment).toMatchObject({ status: 'DELIVERED' });
+    expect(deliveredShipment.deliveredAt).not.toBeNull();
+    expect(deliveredShipment.allowedNextStatuses).toEqual([]);
+
+    const terminal = await postShipmentEvent(orderId, shopA.cookies, {
+      status: 'CANCELLED',
+    }).expect(422);
+    expect(terminal.body.error.code).toBe('SHIPMENT_TRANSITION_INVALID');
+  });
+
+  it('bloquea gestión de envío en pedidos cancelados', async () => {
+    const orderId = await createPickupOrder();
+    await orderAction(shopA, orderId, 'cancel', { reason: 'Cancelación previa' }).expect(200);
+    const blocked = await putShipment(orderId, shopA.cookies, {
+      trackingCode: 'NO-DEBE-GUARDARSE',
+    }).expect(422);
+    expect(blocked.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+  });
+});

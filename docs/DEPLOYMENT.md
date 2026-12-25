@@ -53,17 +53,25 @@ La API valida la configuración al arrancar antes de escuchar (`src/index.ts`):
   notificación se cierra como `BLOCKED/NO_PROVIDER` y el intento queda
   `FAILED/FAILED`, sin reintentos indefinidos. No debe presentarse como email
   real.
+- `CARRIER_CREDENTIALS_KEY` es la clave simétrica AES-256-GCM para cifrar
+  credenciales de transportistas (`64` caracteres hex o base64 de 32 bytes). En
+  producción se valida su formato si está definida; puede quedar vacía porque
+  los adaptadores de transportistas están pendientes de documentación oficial,
+  pero guardar credenciales sin clave responde error y no se simula una
+  integración. Se inyecta desde el gestor de secretos, nunca desde `.env`
+  versionado ni desde la base.
 - La guarda falla el arranque con un mensaje que enumera las variables
   inválidas sin mostrar valores ni secretos.
 - El resto de variables y valores por defecto están en `.env.example` y
-  `docs/DECISIONS.md`. Los secretos (`DATABASE_URL`, claves de proveedores,
-  `SESSION_SECRET`/`CSRF_SECRET` si aplican) se inyectan desde el gestor de
-  secretos del entorno.
+  `docs/DECISIONS.md`. Los secretos (`DATABASE_URL`, `CARRIER_CREDENTIALS_KEY`,
+  claves de proveedores, `SESSION_SECRET`/`CSRF_SECRET` si aplican) se inyectan
+  desde el gestor de secretos del entorno.
 
 Pendiente: proveedor real de email (credenciales, dominio, SPF/DKIM/DMARC),
-pasarela de pagos, claves de Geoapify/coordenadas/tarifas reales y cualquier
-otro servicio externo. Sin esos datos las funciones asociadas permanecen
-deshabilitadas o en modo manual, sin simular operaciones.
+pasarela de pagos, integración oficial de Andreani/Correo Argentino, claves de
+Geoapify/coordenadas/tarifas reales y cualquier otro servicio externo. Sin esos
+datos las funciones asociadas permanecen deshabilitadas o en modo manual, sin
+simular operaciones.
 
 ## 4. Salud y disponibilidad
 

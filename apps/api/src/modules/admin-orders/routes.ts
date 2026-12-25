@@ -50,3 +50,14 @@ adminOrdersRouter.post(
   ...manage,
   controller.rejectTransferHandler,
 );
+
+adminOrdersRouter.put(
+  '/tenants/:tenantId/orders/:orderId/shipment',
+  ...manage,
+  controller.updateShipmentHandler,
+);
+adminOrdersRouter.post(
+  '/tenants/:tenantId/orders/:orderId/shipment/events',
+  ...manage,
+  controller.addShipmentEventHandler,
+);

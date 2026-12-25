@@ -17,18 +17,42 @@ import {
   DELIVERY_COORDINATION_NOTE,
   SHIPPING_METHOD_LABELS,
 } from '../shipping/defaults.js';
+import {
+  centsOfText,
+  moneyOfCents,
+  selectRateRule,
+  summarizeLogistics,
+  type LogisticsLine,
+  type LogisticsSummary,
+  type RateRuleShape,
+} from '../shipping/rate-engine.js';
 
 export type QuoteFulfillment = 'pickup' | 'delivery' | null;
 
 export type ShippingCoverage =
-  'ADDRESS_REQUIRED' | 'COVERED' | 'NOT_COVERED' | 'RATES_UNAVAILABLE' | 'MANUAL_QUOTE_REQUIRED';
+  | 'ADDRESS_REQUIRED'
+  | 'INVALID_POSTAL_CODE'
+  | 'COVERED'
+  | 'NOT_COVERED'
+  | 'RATES_UNAVAILABLE'
+  | 'MANUAL_QUOTE_REQUIRED'
+  | 'PICKUP_DISABLED'
+  | 'SHIPPING_DISABLED';
+
+export type ShippingUnavailableReason =
+  | ManualQuoteReason
+  | 'MISSING_LOGISTICS_DATA'
+  | 'CARRIER_NOT_CONFIGURED'
+  | 'RATE_CONFIG_INCOMPLETE'
+  | 'RATES_UNAVAILABLE'
+  | 'SHIPPING_DISABLED'
+  | 'PICKUP_DISABLED'
+  | 'INVALID_POSTAL_CODE';
 
 export interface ShippingManualQuote {
   reason: ManualQuoteReason;
   distanceMeters: number | null;
   whatsappUrl: string | null;
-  // Mensaje listo para mostrar, específico del motivo. No incluye datos
-  // personales y nunca muestra una distancia que no se pudo calcular.
   message: string;
 }
 
@@ -39,6 +63,12 @@ export interface ShippingQuoteMethod {
   baseTotal: string;
   freeShippingApplied: boolean;
   zoneId: string | null;
+  ruleId?: string | null;
+  rateStrategy?: string | null;
+  carrier?: string | null;
+  surcharge?: string | null;
+  estimatedDaysMin?: number | null;
+  estimatedDaysMax?: number | null;
 }
 
 export interface ShippingQuote {
@@ -49,20 +79,19 @@ export interface ShippingQuote {
     address: string;
     hours: string;
     coordinationNote: string;
+    instructions?: string | null;
+    enabled?: boolean;
   };
   freeShipping: {
     enabled: boolean;
     threshold: string | null;
     applied: boolean;
   };
-  // Distancia por ruta cuando la cobertura automática por distancia la calculó.
-  // Es null/ausente para zonas explícitas y para retiro.
   distanceMeters?: number | null;
   manualQuote?: ShippingManualQuote | null;
-  // Motivo cuando la cobertura por distancia quedó indisponible (por ejemplo,
-  // proveedor caído o configuración incompleta). Es informativo para el panel;
-  // no se expone como precio ni como cobertura.
-  unavailableReason?: ManualQuoteReason | null;
+  unavailableReason?: ShippingUnavailableReason | null;
+  quotedAt?: string;
+  logistics?: LogisticsSummary | null;
 }
 
 interface ShippingClient {
@@ -72,31 +101,21 @@ interface ShippingClient {
 
 type ShippingDb = PrismaClient | Prisma.TransactionClient | ShippingClient;
 
-interface QuoteInput {
+export interface QuoteInput {
   storeId: string;
-  /**
-   * Contrato B7: el subtotal lo calcula el servidor desde el carrito/pedido y
-   * hoy no participa de la cotización porque el envío gratis está deshabilitado
-   * por política. Un llamador no puede imponerlo para obtener un beneficio:
-   * cualquier valor se ignora y nunca altera la tarifa.
-   */
   subtotal: string;
-  /**
-   * Moneda del carrito/pedido calculada por el servidor. La cobertura por
-   * distancia solo está expresada en ARS; con otra moneda se conserva el
-   * comportamiento por zonas y no se convierte ningún importe.
-   */
   currency?: string;
   fulfillment: QuoteFulfillment;
   address: unknown;
+  // Carrito desde el que se calculan peso/dimensiones reales del pedido.
+  cartId?: string;
+  // Alternativa explícita para pruebas unitarias del motor logístico.
+  lines?: LogisticsLine[];
 }
 
 interface QuoteOptions {
-  /**
-   * Evita llamadas de red al proveedor geográfico dentro de una transacción.
-   * Si la resolución no está en caché, la cotización falla de forma segura.
-   */
   geoCacheOnly?: boolean;
+  now?: Date;
 }
 
 function centsOf(text: string): number {
@@ -111,9 +130,6 @@ function deliveryPriceCents(price: { toString(): string }): number {
   return centsOf(price.toString());
 }
 
-// Formato inequívoco: se muestran metros exactos y, recién desde 1.000 m, la
-// equivalencia en km con tres decimales. Así 50.001 m nunca se presenta como
-// "50,0 km" (B1/B5).
 function formatDistance(meters: number): string {
   const metersLabel = new Intl.NumberFormat('es-AR', {
     maximumFractionDigits: 0,
@@ -159,12 +175,9 @@ function manualQuoteOf(
   distanceMeters: number | null,
 ): ShippingManualQuote {
   const config = readGeoConfig();
-  // Solo OUT_OF_RANGE tiene una distancia calculada y verificable. Para el
-  // resto de los motivos no se muestra ni se envía una distancia inventada.
   const effectiveDistance = reason === 'OUT_OF_RANGE' ? distanceMeters : null;
   const message = manualQuoteMessage(reason, config.maxRouteMeters, effectiveDistance);
   if (!config.whatsappNumber) {
-    // No se inventa un número: sin configuración segura no hay enlace.
     return { reason, distanceMeters: effectiveDistance, whatsappUrl: null, message };
   }
   const parsed = checkoutAddressSchema.safeParse(address);
@@ -251,28 +264,139 @@ const METHOD_ORDER: Array<'local_delivery' | 'standard_shipping'> = [
   'standard_shipping',
 ];
 
+async function loadCartLogistics(
+  db: ShippingDb,
+  cartId: string | undefined,
+  storeId: string,
+): Promise<LogisticsLine[]> {
+  if (!cartId) {
+    return [];
+  }
+  const delegate = (db as unknown as { cartItem?: { findMany?: Function } }).cartItem;
+  if (!delegate || typeof delegate.findMany !== 'function') {
+    return [];
+  }
+  const rows = (await delegate.findMany({
+    where: { cartId, cart: { storeId } },
+    select: {
+      quantity: true,
+      variant: {
+        select: {
+          product: {
+            select: {
+              weightGrams: true,
+              heightMm: true,
+              widthMm: true,
+              depthMm: true,
+              specialHandling: true,
+            },
+          },
+        },
+      },
+    },
+  })) as Array<{
+    quantity: number;
+    variant: {
+      product: {
+        weightGrams: number | null;
+        heightMm: number | null;
+        widthMm: number | null;
+        depthMm: number | null;
+        specialHandling: string | null;
+      };
+    };
+  }>;
+  return rows.map((row) => ({
+    quantity: row.quantity,
+    weightGrams: row.variant.product.weightGrams,
+    heightMm: row.variant.product.heightMm,
+    widthMm: row.variant.product.widthMm,
+    depthMm: row.variant.product.depthMm,
+    specialHandling: row.variant.product.specialHandling,
+  }));
+}
+
+async function loadRules(
+  db: ShippingDb,
+  storeId: string,
+  zoneIds: string[],
+): Promise<Map<string, RateRuleShape[]>> {
+  const map = new Map<string, RateRuleShape[]>();
+  if (zoneIds.length === 0) {
+    return map;
+  }
+  const delegate = (
+    db as unknown as {
+      shippingRateRule?: {
+        findMany?: (args: unknown) => Promise<Array<RateRuleShape & { zoneId: string }>>;
+      };
+    }
+  ).shippingRateRule;
+  if (!delegate || typeof delegate.findMany !== 'function') {
+    return map;
+  }
+  const rules = await delegate.findMany({
+    where: { storeId, zoneId: { in: zoneIds }, isActive: true },
+    orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
+  });
+  for (const rule of rules) {
+    const list = map.get(rule.zoneId) ?? [];
+    list.push(rule);
+    map.set(rule.zoneId, list);
+  }
+  return map;
+}
+
 export async function getShippingQuote(
   db: ShippingDb,
   input: QuoteInput,
   options?: QuoteOptions,
 ): Promise<ShippingQuote> {
-  const config = await db.storeShippingConfig.findUnique({
+  const config = (await db.storeShippingConfig.findUnique({
     where: { storeId: input.storeId },
     select: {
       pickupAddress: true,
       pickupHours: true,
+      pickupEnabled: true,
+      pickupInstructions: true,
+      shippingEnabled: true,
+      volumetricDivisor: true,
+      specialHandlingSurcharge: true,
+      quoteTtlMinutes: true,
     },
-  });
+  })) as {
+    pickupAddress?: string | null;
+    pickupHours?: string | null;
+    pickupEnabled?: boolean | null;
+    pickupInstructions?: string | null;
+    shippingEnabled?: boolean | null;
+    volumetricDivisor?: number | null;
+    specialHandlingSurcharge?: { toString(): string } | null;
+    quoteTtlMinutes?: number | null;
+  } | null;
+  const pickupEnabled = config?.pickupEnabled !== false;
   const pickup = {
     address: config?.pickupAddress?.trim() || DEFAULT_PICKUP_ADDRESS,
     hours: config?.pickupHours?.trim() || DEFAULT_PICKUP_HOURS,
     coordinationNote: DELIVERY_COORDINATION_NOTE,
+    instructions: config?.pickupInstructions ?? null,
+    enabled: pickupEnabled,
   };
-  // Política comercial vigente: el envío gratis no se ofrece. La cotización
-  // ignora cualquier configuración antigua o inesperada que lo habilite.
   const freeShipping = { enabled: false, threshold: null, applied: false };
+  const quotedAt = (options?.now ?? new Date()).toISOString();
 
   if (input.fulfillment === 'pickup') {
+    if (!pickupEnabled) {
+      return {
+        fulfillment: 'pickup',
+        coverage: 'PICKUP_DISABLED',
+        methods: [],
+        pickup: { ...pickup, enabled: false },
+        freeShipping,
+        unavailableReason: 'PICKUP_DISABLED',
+        quotedAt,
+      };
+    }
     return {
       fulfillment: 'pickup',
       coverage: 'COVERED',
@@ -288,6 +412,19 @@ export async function getShippingQuote(
       ],
       pickup,
       freeShipping,
+      quotedAt,
+    };
+  }
+
+  if (config?.shippingEnabled === false) {
+    return {
+      fulfillment: input.fulfillment,
+      coverage: 'SHIPPING_DISABLED',
+      methods: [],
+      pickup,
+      freeShipping,
+      unavailableReason: 'SHIPPING_DISABLED',
+      quotedAt,
     };
   }
 
@@ -299,12 +436,32 @@ export async function getShippingQuote(
       methods: [],
       pickup,
       freeShipping,
+      quotedAt,
     };
   }
 
   const provinceCode = normalizeProvinceCode(parsedAddress.data.province);
   const cityKey = normalizeCityKey(parsedAddress.data.city);
   const postalDigits = normalizePostalCodeDigits(parsedAddress.data.postalCode);
+  if (!provinceCode || !cityKey || postalDigits.length < 3 || postalDigits.length > 8) {
+    return {
+      fulfillment: 'delivery',
+      coverage: 'INVALID_POSTAL_CODE',
+      methods: [],
+      pickup,
+      freeShipping,
+      unavailableReason: 'INVALID_POSTAL_CODE',
+      quotedAt,
+    };
+  }
+
+  const lines = input.lines ?? (await loadCartLogistics(db, input.cartId, input.storeId));
+  const logistics = summarizeLogistics(
+    lines,
+    config?.volumetricDivisor && config.volumetricDivisor > 0 ? config.volumetricDivisor : 5000,
+  );
+  const specialHandlingSurchargeCents = centsOfText(config?.specialHandlingSurcharge) ?? 0;
+
   const zones = await db.shippingZone.findMany({
     where: { storeId: input.storeId, isActive: true },
     select: {
@@ -314,8 +471,6 @@ export async function getShippingQuote(
       postalCodePrefix: true,
       createdAt: true,
       methods: {
-        // Una tarifa de entrega activa y almacenada siempre debe ser > 0.
-        // Los valores nulos o cero no se ofrecen ni se normalizan a cero.
         where: { isActive: true, price: { gt: 0 } },
         select: { method: true, price: true },
       },
@@ -325,29 +480,64 @@ export async function getShippingQuote(
 
   const zone = provinceCode ? matchZone(zones, provinceCode, cityKey, postalDigits) : null;
 
-  // Las zonas explícitas siempre tienen prioridad. Si una zona coincide pero
-  // no tiene tarifas válidas, no se cae a distancia: se informa indisponible.
   if (zone) {
-    const methods = METHOD_ORDER.flatMap((methodName) => {
-      const method = zone.methods.find((candidate) => candidate.method === methodName);
-      if (!method || method.price === null) {
-        return [];
+    const rulesByZone = await loadRules(db, input.storeId, [zone.id]);
+    const zoneRules = rulesByZone.get(zone.id) ?? [];
+    const methods: ShippingQuoteMethod[] = [];
+    let unavailableReason: ShippingUnavailableReason | null = null;
+
+    for (const methodName of METHOD_ORDER) {
+      const methodRules = zoneRules.filter((rule) => rule.method === methodName);
+      const legacy = zone.methods.find((candidate) => candidate.method === methodName);
+      if (methodRules.length > 0) {
+        const selection = selectRateRule(methodRules, {
+          logistics,
+          specialHandlingSurchargeCents,
+        });
+        if (selection.evaluation) {
+          const evaluation = selection.evaluation;
+          methods.push({
+            method: methodName,
+            label: SHIPPING_METHOD_LABELS[methodName],
+            total: moneyOfCents(evaluation.totalCents),
+            baseTotal: moneyOfCents(evaluation.baseTotalCents),
+            freeShippingApplied: false,
+            zoneId: zone.id,
+            ruleId: evaluation.ruleId,
+            rateStrategy: evaluation.strategy,
+            carrier: evaluation.carrierCode,
+            surcharge: moneyOfCents(evaluation.surchargeCents),
+            estimatedDaysMin: evaluation.estimatedDaysMin,
+            estimatedDaysMax: evaluation.estimatedDaysMax,
+          });
+        } else if (selection.reason) {
+          unavailableReason =
+            selection.reason === 'CARRIER_NOT_CONFIGURED'
+              ? 'CARRIER_NOT_CONFIGURED'
+              : selection.reason === 'MISSING_LOGISTICS_DATA'
+                ? 'MISSING_LOGISTICS_DATA'
+                : selection.reason === 'RATE_CONFIG_INCOMPLETE'
+                  ? 'RATE_CONFIG_INCOMPLETE'
+                  : unavailableReason;
+        }
+        continue;
       }
-      const baseCents = deliveryPriceCents(method.price);
+      if (!legacy || legacy.price === null) {
+        continue;
+      }
+      const baseCents = deliveryPriceCents(legacy.price);
       if (baseCents <= 0) {
-        return [];
+        continue;
       }
-      return [
-        {
-          method: methodName,
-          label: SHIPPING_METHOD_LABELS[methodName],
-          total: moneyOf(baseCents),
-          baseTotal: moneyOf(baseCents),
-          freeShippingApplied: false,
-          zoneId: zone.id,
-        },
-      ];
-    });
+      methods.push({
+        method: methodName,
+        label: SHIPPING_METHOD_LABELS[methodName],
+        total: moneyOf(baseCents),
+        baseTotal: moneyOf(baseCents),
+        freeShippingApplied: false,
+        zoneId: zone.id,
+      });
+    }
 
     if (methods.length === 0) {
       return {
@@ -356,6 +546,9 @@ export async function getShippingQuote(
         methods: [],
         pickup,
         freeShipping,
+        unavailableReason: unavailableReason ?? 'RATES_UNAVAILABLE',
+        quotedAt,
+        logistics,
       };
     }
 
@@ -364,12 +557,16 @@ export async function getShippingQuote(
       coverage: 'COVERED',
       methods,
       pickup,
-      freeShipping,
+      freeShipping: {
+        enabled: false,
+        threshold: null,
+        applied: false,
+      },
+      quotedAt,
+      logistics,
     };
   }
 
-  // Sin zona explícita se evalúa la cobertura por distancia. El resolutor
-  // devuelve `none` con el flag apagado, conservando el comportamiento previo.
   const distance = await resolveDistanceCoverage(
     { storeId: input.storeId, currency: input.currency, address: input.address },
     { cacheOnly: options?.geoCacheOnly },
@@ -392,6 +589,8 @@ export async function getShippingQuote(
       pickup,
       freeShipping,
       distanceMeters: distance.distanceMeters,
+      quotedAt,
+      logistics,
     };
   }
 
@@ -403,6 +602,8 @@ export async function getShippingQuote(
       pickup,
       freeShipping,
       manualQuote: manualQuoteOf(distance.reason, input.address, distance.distanceMeters),
+      quotedAt,
+      logistics,
     };
   }
 
@@ -414,6 +615,8 @@ export async function getShippingQuote(
       pickup,
       freeShipping,
       unavailableReason: distance.reason,
+      quotedAt,
+      logistics,
     };
   }
 
@@ -424,6 +627,8 @@ export async function getShippingQuote(
       methods: [],
       pickup,
       freeShipping,
+      quotedAt,
+      logistics,
     };
   }
 
@@ -433,15 +638,72 @@ export async function getShippingQuote(
     methods: [],
     pickup,
     freeShipping,
+    quotedAt,
+    logistics,
   };
 }
 
-// Valida la selección contra la cotización vigente. El cliente solo elige un
-// identificador; nunca envía ni fija el importe.
+export const DEFAULT_SHIPPING_QUOTE_TTL_MINUTES = 15;
+
+export async function readShippingQuoteSettings(
+  db: ShippingDb,
+  storeId: string,
+): Promise<{ quoteTtlMinutes: number }> {
+  const delegate = (
+    db as unknown as {
+      storeShippingConfig?: {
+        findUnique?: (args: unknown) => Promise<{ quoteTtlMinutes?: number | null } | null>;
+      };
+    }
+  ).storeShippingConfig;
+  if (!delegate || typeof delegate.findUnique !== 'function') {
+    return { quoteTtlMinutes: DEFAULT_SHIPPING_QUOTE_TTL_MINUTES };
+  }
+  const row = await delegate.findUnique({
+    where: { storeId },
+    select: { quoteTtlMinutes: true },
+  });
+  const ttl = row?.quoteTtlMinutes;
+  return {
+    quoteTtlMinutes:
+      typeof ttl === 'number' && Number.isFinite(ttl) && ttl > 0
+        ? ttl
+        : DEFAULT_SHIPPING_QUOTE_TTL_MINUTES,
+  };
+}
+
+// Vigencia de la cotización revisada: falla cerrada. Una sesión sin marca de
+// cotización (p. ej. sesiones previas a B7 en REVIEW con `shippingQuotedAt`
+// null) no puede acreditar que el importe revisado siga vigente, por lo que se
+// trata como expirada igual que una cotización fuera de TTL.
+export function isShippingQuoteExpired(
+  quotedAt: Date | null | undefined,
+  quoteTtlMinutes: number,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!(quotedAt instanceof Date) || Number.isNaN(quotedAt.getTime())) {
+    return true;
+  }
+  const ttl =
+    typeof quoteTtlMinutes === 'number' && Number.isFinite(quoteTtlMinutes) && quoteTtlMinutes > 0
+      ? quoteTtlMinutes
+      : DEFAULT_SHIPPING_QUOTE_TTL_MINUTES;
+  return nowMs - quotedAt.getTime() >= ttl * 60 * 1000;
+}
+
 export function requireShippingMethod(quote: ShippingQuote, method: string): ShippingQuoteMethod {
   const selected = quote.methods.find((candidate) => candidate.method === method);
   if (selected) {
     return selected;
+  }
+  if (quote.coverage === 'PICKUP_DISABLED') {
+    throw new AppError(422, 'SHIPPING_PICKUP_DISABLED', 'El retiro en el local no está habilitado');
+  }
+  if (quote.coverage === 'SHIPPING_DISABLED') {
+    throw new AppError(422, 'SHIPPING_DISABLED', 'El envío a domicilio no está habilitado');
+  }
+  if (quote.coverage === 'INVALID_POSTAL_CODE') {
+    throw new AppError(422, 'SHIPPING_INVALID_POSTAL_CODE', 'El código postal no es válido');
   }
   if (quote.coverage === 'ADDRESS_REQUIRED') {
     throw new AppError(
@@ -465,6 +727,20 @@ export function requireShippingMethod(quote: ShippingQuote, method: string): Shi
     );
   }
   if (quote.coverage === 'RATES_UNAVAILABLE') {
+    if (quote.unavailableReason === 'CARRIER_NOT_CONFIGURED') {
+      throw new AppError(
+        503,
+        'SHIPPING_CARRIER_NOT_CONFIGURED',
+        'El transportista seleccionado no está configurado',
+      );
+    }
+    if (quote.unavailableReason === 'MISSING_LOGISTICS_DATA') {
+      throw new AppError(
+        422,
+        'SHIPPING_MISSING_LOGISTICS_DATA',
+        'Faltan peso o dimensiones de un producto para cotizar el envío',
+      );
+    }
     throw new AppError(
       503,
       'SHIPPING_UNAVAILABLE',
@@ -476,4 +752,33 @@ export function requireShippingMethod(quote: ShippingQuote, method: string): Shi
 
 export function shippingTotalOf(quote: ShippingQuote, method: string): string {
   return requireShippingMethod(quote, method).total;
+}
+
+export function quoteSnapshotOf(
+  quote: ShippingQuote,
+  method: ShippingQuoteMethod,
+  input: { destination: unknown; currency: string; now?: Date },
+): Prisma.InputJsonValue {
+  return {
+    provider: method.carrier ?? 'storevt',
+    method: method.method,
+    label: method.label,
+    rate: method.total,
+    baseRate: method.baseTotal,
+    surcharge: method.surcharge ?? '0.00',
+    currency: input.currency,
+    destination: input.destination ?? null,
+    weightGrams: quote.logistics?.totalWeightGrams ?? null,
+    volumetricWeightGrams: quote.logistics?.volumetricWeightGrams ?? null,
+    dimensions: quote.logistics?.dimensions ?? null,
+    units: quote.logistics?.totalUnits ?? null,
+    quoteDate: quote.quotedAt ?? (input.now ?? new Date()).toISOString(),
+    zoneId: method.zoneId,
+    ruleId: method.ruleId ?? null,
+    strategy: method.rateStrategy ?? null,
+    carrier: method.carrier ?? null,
+    estimatedDaysMin: method.estimatedDaysMin ?? null,
+    estimatedDaysMax: method.estimatedDaysMax ?? null,
+    externalId: null,
+  } as Prisma.InputJsonValue;
 }

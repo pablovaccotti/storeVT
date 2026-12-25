@@ -22,6 +22,11 @@ export type OrderRow = {
   addressJson: unknown;
   fulfillmentType: FulfillmentType | null;
   shippingMethod: string | null;
+  shippingQuoteJson: unknown;
+  shippingCarrier: string | null;
+  shippingEstimatedDaysMin: number | null;
+  shippingEstimatedDaysMax: number | null;
+  shippingQuotedAt: Date | null;
   paymentMethod: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -46,6 +51,11 @@ const orderSelect = {
   addressJson: true,
   fulfillmentType: true,
   shippingMethod: true,
+  shippingQuoteJson: true,
+  shippingCarrier: true,
+  shippingEstimatedDaysMin: true,
+  shippingEstimatedDaysMax: true,
+  shippingQuotedAt: true,
   paymentMethod: true,
   createdAt: true,
   updatedAt: true,
@@ -76,6 +86,28 @@ export function createOrderRepository(db: PrismaClient) {
           unitPrice: true,
           quantity: true,
           lineTotal: true,
+        },
+      });
+    },
+    findShipmentSummary(orderId: string) {
+      return db.shipment.findUnique({
+        where: { orderId },
+        select: {
+          status: true,
+          carrierProvider: true,
+          trackingCode: true,
+          trackingUrl: true,
+          estimatedDeliveryDate: true,
+          isManual: true,
+          events: {
+            orderBy: [{ occurredAt: 'asc' }, { createdAt: 'asc' }],
+            select: {
+              status: true,
+              source: true,
+              description: true,
+              occurredAt: true,
+            },
+          },
         },
       });
     },

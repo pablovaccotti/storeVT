@@ -413,6 +413,7 @@ describe('credenciales de transportista', () => {
 
     const adapter = createPendingCarrierAdapter('andreani', 'Andreani', ['usuario', 'clave']);
     expect(adapter.integrationStatus).toBe('PENDING_OFFICIAL_DOCUMENTATION');
+    expect(adapter.credentialKeys).toEqual(['usuario', 'clave']);
     expect(adapter.capabilities).toEqual({ quoting: false, tracking: false, webhooks: false });
     expect(
       adapter.statusOf({

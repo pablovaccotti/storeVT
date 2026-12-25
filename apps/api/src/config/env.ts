@@ -56,6 +56,7 @@ export const envSchema = z.object({
   SHIPPING_DISTANCE_PRICE: z.string().default(''),
   SHIPPING_MAX_ROUTE_METERS: z.string().default('50000'),
   SHIPPING_WHATSAPP_NUMBER: z.string().default(''),
+  CARRIER_CREDENTIALS_KEY: z.string().default(''),
   GEOAPIFY_API_KEY: z.string().default(''),
   GEOAPIFY_TIMEOUT_MS: z.string().default('3000'),
   GEOAPIFY_MAX_RETRIES: z.string().default('1'),

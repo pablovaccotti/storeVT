@@ -112,6 +112,11 @@ export interface InsertProductGraphData {
   brand?: string | null;
   status: ProductStatus;
   categoryIds: string[];
+  weightGrams?: number | null;
+  heightMm?: number | null;
+  widthMm?: number | null;
+  depthMm?: number | null;
+  specialHandling?: string | null;
   variants: Omit<CreateVariantData, 'tenantId' | 'actorUserId'>[];
 }
 
@@ -130,6 +135,11 @@ export async function insertProductGraph(
       description: data.description ?? null,
       brand: data.brand ?? null,
       status: data.status,
+      weightGrams: data.weightGrams ?? null,
+      heightMm: data.heightMm ?? null,
+      widthMm: data.widthMm ?? null,
+      depthMm: data.depthMm ?? null,
+      specialHandling: data.specialHandling ?? null,
     },
   });
   for (const variant of data.variants) {
@@ -227,6 +237,11 @@ export function createProductRepository(db: PrismaClient) {
         description?: string | null;
         brand?: string | null;
         status?: ProductStatus;
+        weightGrams?: number | null;
+        heightMm?: number | null;
+        widthMm?: number | null;
+        depthMm?: number | null;
+        specialHandling?: string | null;
       },
     ) {
       return db.product.update({ where: { id: productId }, data });

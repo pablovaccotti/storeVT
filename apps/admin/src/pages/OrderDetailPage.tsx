@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.js';
 import { OrderActionsPanel } from '../components/OrderActionsPanel.js';
+import { ShipmentPanel } from '../components/ShipmentPanel.js';
 import { Badge, EmptyState, ErrorBox, Spinner } from '../components/ui.js';
 import { ApiError } from '../lib/api.js';
 import { formatARS, formatDateTime, orderStatusLabel, paymentStatusLabel } from '../lib/format.js';
@@ -179,6 +180,13 @@ export function OrderDetailPage() {
           </div>
         </dl>
       </div>
+
+      <ShipmentPanel
+        tenantId={activeTenant.id}
+        detail={detail}
+        canManage={canManage}
+        onUpdated={setDetail}
+      />
 
       <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded border bg-white p-4">

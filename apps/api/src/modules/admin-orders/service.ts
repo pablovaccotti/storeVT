@@ -1,4 +1,4 @@
-import type { OrderStatus, PaymentStatus, Prisma } from '@prisma/client';
+import { Prisma, type OrderStatus, type PaymentStatus } from '@prisma/client';
 import type {
   AdminOrderCancelInput,
   AdminOrderFilterQuery,
@@ -6,10 +6,19 @@ import type {
   AdminOrderStatusChangeInput,
   AdminOrderStatusTarget,
   AdminOrderTransferRejectInput,
+  ShipmentEventInput,
+  ShipmentStatus,
+  ShipmentUpdateInput,
 } from '@tienda-saas/validation';
 import { csvCell } from '../../lib/csv.js';
 import { AppError } from '../../lib/errors.js';
 import { expireOrderReservationsLocked, releaseReservation } from '../storefront/order-service.js';
+import {
+  allowedNextShipmentStatuses,
+  canTransitionShipment,
+  SHIPMENT_SOURCE_LABELS,
+  SHIPMENT_STATUS_LABELS,
+} from '../shipping/shipment-status.js';
 import type {
   AdminOrderDetailRow,
   AdminOrderListRow,
@@ -17,6 +26,7 @@ import type {
   AdminOrderPaymentCount,
   AdminOrderRepository,
   AdminOrderStatusCount,
+  AdminShipmentRow,
 } from './repository.js';
 
 export interface AdminOrderContact {
@@ -486,6 +496,60 @@ function paymentRequiredMessage(paymentMethod: string | null): string {
   return 'El pedido no tiene un pago confirmado que permita confirmarlo';
 }
 
+type ShipmentSerializable = Pick<
+  AdminShipmentRow,
+  | 'id'
+  | 'orderId'
+  | 'method'
+  | 'carrierProvider'
+  | 'trackingCode'
+  | 'trackingUrl'
+  | 'status'
+  | 'isManual'
+  | 'estimatedDeliveryDate'
+  | 'shippedAt'
+  | 'deliveredAt'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'events'
+>;
+
+function serializeShipment(shipment: ShipmentSerializable | null | undefined) {
+  if (!shipment) {
+    return null;
+  }
+  return {
+    id: shipment.id,
+    orderId: shipment.orderId,
+    method: shipment.method,
+    carrierProvider: shipment.carrierProvider,
+    trackingCode: shipment.trackingCode,
+    trackingUrl: shipment.trackingUrl,
+    status: shipment.status,
+    statusLabel: SHIPMENT_STATUS_LABELS[shipment.status as ShipmentStatus] ?? shipment.status,
+    isManual: shipment.isManual,
+    estimatedDeliveryDate: shipment.estimatedDeliveryDate
+      ? shipment.estimatedDeliveryDate.toISOString()
+      : null,
+    shippedAt: shipment.shippedAt ? shipment.shippedAt.toISOString() : null,
+    deliveredAt: shipment.deliveredAt ? shipment.deliveredAt.toISOString() : null,
+    createdAt: shipment.createdAt.toISOString(),
+    updatedAt: shipment.updatedAt.toISOString(),
+    allowedNextStatuses: allowedNextShipmentStatuses(shipment.status),
+    events: shipment.events.map((event) => ({
+      id: event.id,
+      status: event.status,
+      statusLabel: SHIPMENT_STATUS_LABELS[event.status as ShipmentStatus] ?? event.status,
+      source: event.source,
+      sourceLabel: SHIPMENT_SOURCE_LABELS[event.source] ?? event.source,
+      description: event.description,
+      externalEventId: event.externalEventId,
+      occurredAt: event.occurredAt.toISOString(),
+      createdAt: event.createdAt.toISOString(),
+    })),
+  };
+}
+
 function serializeDetail(row: AdminOrderDetailRow) {
   return {
     order: {
@@ -524,6 +588,7 @@ function serializeDetail(row: AdminOrderDetailRow) {
       createdAt: event.createdAt.toISOString(),
     })),
     reservation: summarizeAdminReservations(row.reservations),
+    shipment: serializeShipment(row.shipment),
     actions: adminOrderActionsFor(row),
   };
 }
@@ -787,4 +852,234 @@ export async function rejectAdminTransfer(
     });
   });
   return getAdminOrder(repo, tenantId, orderId);
+}
+
+function shipmentNotEditable(row: Pick<AdminOrderMutationRow, 'status'>): void {
+  if (row.status === 'CANCELLED' || row.status === 'REFUNDED') {
+    throw new AppError(
+      422,
+      'ORDER_NOT_SHIPPABLE',
+      'El pedido está cancelado o reembolsado; no admite gestión de envío',
+    );
+  }
+}
+
+async function ensureShipmentForMutation(
+  repo: AdminOrderRepository,
+  tx: Prisma.TransactionClient,
+  row: AdminOrderMutationRow,
+  actorUserId: string,
+) {
+  const existing = await repo.findShipment(tx, row.tenantId, row.id);
+  if (existing) {
+    return existing;
+  }
+  const created = await repo.createShipment(tx, {
+    tenantId: row.tenantId,
+    storeId: row.storeId,
+    orderId: row.id,
+    method: row.shippingMethod,
+    isManual: true,
+  });
+  await repo.createShipmentEvent(tx, created.id, {
+    status: 'PENDING_PREPARATION',
+    source: 'MANUAL',
+    description: 'Envío creado para gestión administrativa manual.',
+    externalEventId: null,
+    occurredAt: new Date(),
+  });
+  await repo.createEvent(tx, row.id, 'shipment.created', {
+    actorUserId,
+    source: 'admin',
+    method: row.shippingMethod,
+  });
+  return repo.findShipment(tx, row.tenantId, row.id).then((current) => current ?? created);
+}
+
+// Gestión administrativa manual del envío: datos de despacho y seguimiento.
+// El origen de las actualizaciones queda marcado como MANUAL; los eventos
+// externos del transportista se ingresan solo por el camino validado.
+export async function updateAdminShipment(
+  repo: AdminOrderRepository,
+  tenantId: string,
+  orderId: string,
+  actorUserId: string,
+  input: ShipmentUpdateInput,
+) {
+  await repo.transaction(async (tx) => {
+    const row = await repo.lockForMutation(tx, tenantId, orderId);
+    if (!row) {
+      notFound();
+    }
+    shipmentNotEditable(row);
+    const shipment = await ensureShipmentForMutation(repo, tx, row, actorUserId);
+    const data: Prisma.ShipmentUpdateInput = {};
+    if (input.trackingCode !== undefined) {
+      data.trackingCode = input.trackingCode;
+    }
+    if (input.carrierProvider !== undefined) {
+      data.carrierProvider = input.carrierProvider;
+    }
+    if (input.trackingUrl !== undefined) {
+      data.trackingUrl = input.trackingUrl;
+    }
+    if (input.estimatedDeliveryDate !== undefined) {
+      data.estimatedDeliveryDate = input.estimatedDeliveryDate;
+    }
+    const hasFieldUpdate = Object.keys(data).length > 0;
+    if (hasFieldUpdate) {
+      const updated = await repo.updateShipment(tx, tenantId, row.id, data);
+      if (!updated) {
+        staleOrder();
+      }
+    }
+    if (input.description !== undefined && input.description !== null) {
+      await repo.createShipmentEvent(tx, shipment.id, {
+        status: shipment.status,
+        source: 'MANUAL',
+        description: input.description,
+        externalEventId: null,
+        occurredAt: new Date(),
+      });
+    }
+    if (hasFieldUpdate || (input.description !== undefined && input.description !== null)) {
+      await repo.createEvent(tx, row.id, 'shipment.updated', {
+        actorUserId,
+        source: 'admin',
+        fields: Object.keys(data),
+      });
+    }
+  });
+  return getAdminOrder(repo, tenantId, orderId);
+}
+
+export async function addAdminShipmentEvent(
+  repo: AdminOrderRepository,
+  tenantId: string,
+  orderId: string,
+  actorUserId: string,
+  input: ShipmentEventInput,
+) {
+  if (input.source !== 'MANUAL') {
+    throw new AppError(
+      422,
+      'SHIPMENT_SOURCE_INVALID',
+      'Los eventos de transportista solo se registran mediante integración validada',
+    );
+  }
+  if (input.externalEventId !== undefined && input.externalEventId !== null) {
+    throw new AppError(
+      422,
+      'SHIPMENT_EXTERNAL_ID_INVALID',
+      'Los eventos manuales no admiten identificador externo de transportista',
+    );
+  }
+  await repo.transaction(async (tx) => {
+    const row = await repo.lockForMutation(tx, tenantId, orderId);
+    if (!row) {
+      notFound();
+    }
+    shipmentNotEditable(row);
+    const shipment = await ensureShipmentForMutation(repo, tx, row, actorUserId);
+    if (!canTransitionShipment(shipment.status, input.status)) {
+      throw new AppError(
+        422,
+        'SHIPMENT_TRANSITION_INVALID',
+        `El envío no puede pasar de ${shipment.status} a ${input.status}`,
+      );
+    }
+    const occurredAt = input.occurredAt;
+    const updated = await repo.updateShipment(tx, tenantId, row.id, {
+      status: input.status,
+      ...(input.status === 'DISPATCHED' ? { shippedAt: occurredAt } : {}),
+      ...(input.status === 'DELIVERED' ? { deliveredAt: occurredAt } : {}),
+    });
+    if (!updated) {
+      staleOrder();
+    }
+    await repo.createShipmentEvent(tx, shipment.id, {
+      status: input.status,
+      source: 'MANUAL',
+      description: input.description ?? null,
+      externalEventId: input.externalEventId ?? null,
+      occurredAt,
+    });
+    await repo.createEvent(tx, row.id, 'shipment.status_changed', {
+      actorUserId,
+      source: 'manual',
+      previousStatus: shipment.status,
+      status: input.status,
+    });
+  });
+  return getAdminOrder(repo, tenantId, orderId);
+}
+
+// Punto de ingesta para eventos de un transportista real. Solo debe invocarse
+// después de validar la autenticidad del webhook/consulta con el adaptador
+// correspondiente (hoy pendiente de documentación oficial). Deduplica por
+// externalEventId y no modifica el estado si la transición no es válida.
+export async function ingestShipmentEvent(
+  repo: AdminOrderRepository,
+  tenantId: string,
+  orderId: string,
+  input: ShipmentEventInput & { source: 'PROVIDER' | 'WEBHOOK' },
+): Promise<{ duplicate: boolean }> {
+  try {
+    return await repo.transaction(async (tx) => {
+      const row = await repo.lockForMutation(tx, tenantId, orderId);
+      if (!row) {
+        notFound();
+      }
+      const shipment = await repo.findShipment(tx, tenantId, row.id);
+      if (!shipment) {
+        throw new AppError(404, 'SHIPMENT_NOT_FOUND', 'El pedido todavía no tiene un envío');
+      }
+      if (input.externalEventId) {
+        const duplicate = await repo.findShipmentEventByExternalId(
+          tx,
+          shipment.id,
+          input.externalEventId,
+        );
+        if (duplicate) {
+          return { duplicate: true };
+        }
+      }
+      const sameStatus = shipment.status === input.status;
+      if (!sameStatus && !canTransitionShipment(shipment.status, input.status)) {
+        throw new AppError(
+          422,
+          'SHIPMENT_TRANSITION_INVALID',
+          `El envío no puede pasar de ${shipment.status} a ${input.status}`,
+        );
+      }
+      const occurredAt = input.occurredAt;
+      await repo.updateShipment(tx, tenantId, row.id, {
+        status: input.status,
+        isManual: false,
+        ...(input.status === 'DISPATCHED' && !shipment.shippedAt ? { shippedAt: occurredAt } : {}),
+        ...(input.status === 'DELIVERED' && !shipment.deliveredAt
+          ? { deliveredAt: occurredAt }
+          : {}),
+      });
+      await repo.createShipmentEvent(tx, shipment.id, {
+        status: input.status,
+        source: input.source,
+        description: input.description ?? null,
+        externalEventId: input.externalEventId ?? null,
+        occurredAt,
+      });
+      await repo.createEvent(tx, row.id, 'shipment.external_status', {
+        source: input.source,
+        previousStatus: shipment.status,
+        status: input.status,
+        externalEventId: input.externalEventId ?? null,
+      });
+      return { duplicate: false };
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      return { duplicate: true };
+    }
+    throw err;
+  }
 }

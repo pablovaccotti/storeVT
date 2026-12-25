@@ -34,6 +34,10 @@ const TABLE_BY_MODEL: Record<string, string> = {
   StorePaymentConfig: 'store_payment_configs',
   ShippingZone: 'shipping_zones',
   ShippingZoneMethod: 'shipping_zone_methods',
+  ShippingRateRule: 'shipping_rate_rules',
+  StoreCarrierConfig: 'store_carrier_configs',
+  Shipment: 'shipments',
+  ShipmentEvent: 'shipment_events',
   Category: 'categories',
   Product: 'products',
   ProductVariant: 'product_variants',
@@ -84,6 +88,8 @@ const UNIQUE_SELECTORS: Record<string, Record<string, string[]>> = {
   Store: { id: ['id'], tenantId_slug: ['tenantId', 'slug'] },
   StoreShippingConfig: { id: ['id'], storeId: ['storeId'] },
   StorePaymentConfig: { id: ['id'], storeId: ['storeId'] },
+  StoreCarrierConfig: { id: ['id'], storeId_provider: ['storeId', 'provider'] },
+  Shipment: { id: ['id'], orderId: ['orderId'] },
 };
 
 interface FixtureRecord {
@@ -302,6 +308,9 @@ export function assertSafeUpsert(
       isRegistered('Store', 'id', String(tuple['storeId']))) ||
     (model === 'StorePaymentConfig' &&
       selector === 'storeId' &&
+      isRegistered('Store', 'id', String(tuple['storeId']))) ||
+    (model === 'StoreCarrierConfig' &&
+      selector === 'storeId_provider' &&
       isRegistered('Store', 'id', String(tuple['storeId']))) ||
     (selector === 'id' && isRegistered(model, 'id', String(tuple['id'])));
   if (!safe) {

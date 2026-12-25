@@ -35,7 +35,21 @@ interface ProductForm {
   brand: string;
   status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
   categoryIds: string[];
+  weightGrams: string;
+  heightMm: string;
+  widthMm: string;
+  depthMm: string;
+  specialHandling: '' | 'FRAGILE' | 'BULKY' | 'FRAGILE_BULKY';
   variants: VariantForm[];
+}
+
+function optionalInt(value: string): number | null {
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 const PRICE_PATTERN = /^\d{1,10}(\.\d{1,2})?$/;
@@ -102,6 +116,11 @@ export function ProductFormPage() {
       brand: '',
       status: 'DRAFT',
       categoryIds: [],
+      weightGrams: '',
+      heightMm: '',
+      widthMm: '',
+      depthMm: '',
+      specialHandling: '',
       variants: [{ name: '', sku: '', price: '', compareAtPrice: '', stock: '0', threshold: '' }],
     },
   });
@@ -142,6 +161,16 @@ export function ProductFormPage() {
             brand: current.brand ?? '',
             status: current.status,
             categoryIds: current.categories.map((link) => link.category.id),
+            weightGrams: current.weightGrams != null ? String(current.weightGrams) : '',
+            heightMm: current.heightMm != null ? String(current.heightMm) : '',
+            widthMm: current.widthMm != null ? String(current.widthMm) : '',
+            depthMm: current.depthMm != null ? String(current.depthMm) : '',
+            specialHandling:
+              current.specialHandling === 'FRAGILE' ||
+              current.specialHandling === 'BULKY' ||
+              current.specialHandling === 'FRAGILE_BULKY'
+                ? current.specialHandling
+                : '',
             variants: current.variants.map((v) => ({
               id: v.id,
               name: v.name,
@@ -196,6 +225,11 @@ export function ProductFormPage() {
           brand: values.brand || null,
           status: values.status,
           categoryIds,
+          weightGrams: optionalInt(values.weightGrams),
+          heightMm: optionalInt(values.heightMm),
+          widthMm: optionalInt(values.widthMm),
+          depthMm: optionalInt(values.depthMm),
+          specialHandling: values.specialHandling === '' ? null : values.specialHandling,
         });
         // Variantes: actualizar existentes, crear nuevas, eliminar quitadas.
         for (const [index, variant] of values.variants.entries()) {
@@ -257,6 +291,11 @@ export function ProductFormPage() {
           brand: values.brand || null,
           status: values.status,
           categoryIds,
+          weightGrams: optionalInt(values.weightGrams),
+          heightMm: optionalInt(values.heightMm),
+          widthMm: optionalInt(values.widthMm),
+          depthMm: optionalInt(values.depthMm),
+          specialHandling: values.specialHandling === '' ? null : values.specialHandling,
           variants: values.variants.map((variant, index) => {
             const parsed = parseAttributes(
               attributesByVariant[`new-${index}`] ?? attributesByVariant[String(index)] ?? '',
@@ -378,6 +417,38 @@ export function ProductFormPage() {
                 <option value="ARCHIVED">Archivado</option>
               </select>
             </Field>
+          </div>
+          <div className="rounded border border-slate-200 p-3">
+            <h2 className="text-sm font-semibold text-slate-700">Logística del producto</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Peso en gramos y dimensiones del paquete en milímetros. Si faltan, las tarifas que
+              requieren peso o volumen no se cotizan y el checkout muestra un error controlado.
+            </p>
+            <div className="mt-3 grid gap-3 md:grid-cols-3">
+              <Field label="Peso (gramos)">
+                <TextInput inputMode="numeric" {...register('weightGrams')} />
+              </Field>
+              <Field label="Alto (mm)">
+                <TextInput inputMode="numeric" {...register('heightMm')} />
+              </Field>
+              <Field label="Ancho (mm)">
+                <TextInput inputMode="numeric" {...register('widthMm')} />
+              </Field>
+              <Field label="Profundidad (mm)">
+                <TextInput inputMode="numeric" {...register('depthMm')} />
+              </Field>
+              <Field label="Tratamiento especial">
+                <select
+                  className="w-full rounded border border-slate-300 px-3 py-2 text-sm"
+                  {...register('specialHandling')}
+                >
+                  <option value="">Ninguno</option>
+                  <option value="FRAGILE">Frágil</option>
+                  <option value="BULKY">Voluminoso</option>
+                  <option value="FRAGILE_BULKY">Frágil y voluminoso</option>
+                </select>
+              </Field>
+            </div>
           </div>
           <fieldset>
             <legend className="mb-1 text-sm font-medium text-slate-700">Categorías</legend>

@@ -56,6 +56,9 @@ model Tenant {
   imports          ProductImport[]
   movements        InventoryMovement[]
   shippingZones    ShippingZone[]
+  shippingRateRules ShippingRateRule[]
+  carrierConfigs   StoreCarrierConfig[]
+  shipments        Shipment[]
 
   @@map("tenants")
 }
@@ -117,6 +120,9 @@ model Store {
   shippingConfig StoreShippingConfig?
   paymentConfig  StorePaymentConfig?
   shippingZones  ShippingZone[]
+  shippingRateRules ShippingRateRule[]
+  carrierConfigs StoreCarrierConfig[]
+  shipments      Shipment[]
 
   @@unique([tenantId, slug])
   @@index([tenantId])
@@ -138,16 +144,121 @@ model StorePaymentConfig {
 }
 
 model StoreShippingConfig {
-  id                    String   @id @default(cuid())
-  storeId               String   @unique
-  pickupAddress         String?
-  pickupHours           String?
-  freeShippingEnabled   Boolean  @default(false)
-  freeShippingThreshold Decimal? @db.Decimal(12, 2)
-  updatedAt             DateTime @updatedAt
-  store                 Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  id                        String   @id @default(cuid())
+  storeId                   String   @unique
+  pickupAddress             String?
+  pickupHours               String?
+  // B7: configuración logística ampliada. El envío gratis está deshabilitado
+  // por política comercial (D39): ni la configuración legacy ni las reglas
+  // tarifarias pueden llevar una entrega a importe cero.
+  shippingEnabled           Boolean  @default(true)
+  pickupEnabled             Boolean  @default(true)
+  pickupInstructions        String?
+  originAddress             String?
+  originCity                String?
+  originProvinceCode        String?
+  originPostalCode          String?
+  volumetricDivisor         Int      @default(5000)
+  quoteTtlMinutes           Int      @default(15)
+  specialHandlingSurcharge  Decimal? @db.Decimal(12, 2)
+  freeShippingEnabled       Boolean  @default(false)
+  freeShippingThreshold     Decimal? @db.Decimal(12, 2)
+  updatedAt                 DateTime @updatedAt
+  store                     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   @@map("store_shipping_configs")
+}
+
+// Reglas tarifarias extensibles por tienda/zona/método. Estrategias:
+// FLAT, PER_WEIGHT, WEIGHT_RANGE y VOLUMETRIC. Un carrierCode no nulo
+// representa una tarifa de transportista sujeta a integración real.
+model ShippingRateRule {
+  id                     String       @id @default(cuid())
+  tenantId               String
+  storeId                String
+  zoneId                 String
+  method                 String
+  name                   String
+  strategy               String       @default("FLAT")
+  carrierCode            String?
+  basePrice              Decimal?     @db.Decimal(12, 2)
+  pricePerKg             Decimal?     @db.Decimal(12, 2)
+  minPrice               Decimal?     @db.Decimal(12, 2)
+  minWeightGrams         Int?
+  maxWeightGrams         Int?
+  surcharge              Decimal?     @db.Decimal(12, 2)
+  estimatedDaysMin       Int?
+  estimatedDaysMax       Int?
+  priority               Int          @default(0)
+  isActive               Boolean      @default(false)
+  createdAt              DateTime     @default(now())
+  updatedAt              DateTime     @updatedAt
+  tenant                 Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store                  Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  zone                   ShippingZone @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, zoneId, method, isActive])
+  @@map("shipping_rate_rules")
+}
+
+// Credenciales de transportista cifradas (AES-256-GCM) con clave fuera de la
+// base y fuera del repositorio (CARRIER_CREDENTIALS_KEY). Nunca se devuelven.
+model StoreCarrierConfig {
+  id                    String    @id @default(cuid())
+  tenantId              String
+  storeId               String
+  provider              String
+  enabled               Boolean   @default(false)
+  credentialsCiphertext String?
+  configuredAt          DateTime?
+  updatedAt             DateTime  @default(now()) @updatedAt
+  tenant                Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store                 Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, provider])
+  @@index([tenantId, storeId])
+  @@map("store_carrier_configs")
+}
+
+model Shipment {
+  id                    String          @id @default(cuid())
+  tenantId              String
+  storeId               String
+  orderId               String          @unique
+  method                String?
+  carrierProvider       String?
+  trackingCode          String?
+  trackingUrl           String?
+  status                String          @default("PENDING_PREPARATION")
+  isManual              Boolean         @default(true)
+  estimatedDeliveryDate DateTime?
+  shippedAt             DateTime?
+  deliveredAt           DateTime?
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+  tenant                Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store                 Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  order                 Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  events                ShipmentEvent[]
+
+  @@index([tenantId, storeId, status])
+  @@map("shipments")
+}
+
+model ShipmentEvent {
+  id              String   @id @default(cuid())
+  shipmentId      String
+  status          String
+  source          String   @default("MANUAL")
+  description     String?
+  externalEventId String?
+  occurredAt      DateTime @default(now())
+  createdAt       DateTime @default(now())
+  shipment        Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@unique([shipmentId, externalEventId])
+  @@index([shipmentId, occurredAt])
+  @@map("shipment_events")
 }
 
 // Zona explícita de cobertura. No hay una zona genérica de país: cada zona
@@ -167,6 +278,7 @@ model ShippingZone {
   tenant           Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   store            Store                @relation(fields: [storeId], references: [id], onDelete: Cascade)
   methods          ShippingZoneMethod[]
+  rateRules        ShippingRateRule[]
 
   @@unique([storeId, provinceCode, cityKey, postalCodePrefix], map: "shipping_zones_scope_key")
   @@index([tenantId, storeId], map: "shipping_zones_tenant_store_idx")
@@ -222,9 +334,16 @@ model Product {
   slug        String
   description String?
   brand       String?
-  status      ProductStatus     @default(DRAFT)
-  currency    String            @default("ARS")
-  minPrice    Decimal           @default(0) @db.Decimal(12, 2)
+  status          ProductStatus     @default(DRAFT)
+  currency        String            @default("ARS")
+  minPrice        Decimal           @default(0) @db.Decimal(12, 2)
+  // B7: logística del producto. Unidades explícitas (gramos y milímetros);
+  // null significa dato desconocido y bloquea las tarifas que lo requieran.
+  weightGrams     Int?
+  heightMm        Int?
+  widthMm         Int?
+  depthMm         Int?
+  specialHandling String?
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
   tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -654,6 +773,8 @@ model CheckoutSession {
   contactJson          Json?
   addressJson          Json?
   shippingMethod       String?
+  shippingQuotedAt     DateTime?
+  shippingQuoteJson    Json?
   paymentMethod        String?
   reviewSubtotal       Decimal?         @db.Decimal(12, 2)
   reviewShippingTotal  Decimal?         @db.Decimal(12, 2)
@@ -714,6 +835,11 @@ model Order {
   addressJson     Json?
   fulfillmentType FulfillmentType?
   shippingMethod  String?
+  shippingQuoteJson        Json?
+  shippingCarrier          String?
+  shippingEstimatedDaysMin Int?
+  shippingEstimatedDaysMax Int?
+  shippingQuotedAt         DateTime?
   paymentMethod   String?
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
@@ -724,6 +850,7 @@ model Order {
   items           OrderItem[]
   events          OrderEvent[]
   reservations    StockReservation[]
+  shipment        Shipment?
 
   @@unique([tenantId, number])
   @@index([storeId, status])

@@ -60,17 +60,81 @@ const detailSelect = {
     orderBy: { createdAt: 'asc' },
     select: { id: true, variantId: true, quantity: true, status: true, expiresAt: true },
   },
+  shipment: {
+    select: {
+      id: true,
+      orderId: true,
+      method: true,
+      carrierProvider: true,
+      trackingCode: true,
+      trackingUrl: true,
+      status: true,
+      isManual: true,
+      estimatedDeliveryDate: true,
+      shippedAt: true,
+      deliveredAt: true,
+      createdAt: true,
+      updatedAt: true,
+      events: {
+        orderBy: [{ occurredAt: 'desc' }, { createdAt: 'desc' }],
+        select: {
+          id: true,
+          status: true,
+          source: true,
+          description: true,
+          externalEventId: true,
+          occurredAt: true,
+          createdAt: true,
+        },
+      },
+    },
+  },
 } satisfies Prisma.OrderSelect;
+
+export const shipmentSelect = {
+  id: true,
+  tenantId: true,
+  storeId: true,
+  orderId: true,
+  method: true,
+  carrierProvider: true,
+  trackingCode: true,
+  trackingUrl: true,
+  status: true,
+  isManual: true,
+  estimatedDeliveryDate: true,
+  shippedAt: true,
+  deliveredAt: true,
+  createdAt: true,
+  updatedAt: true,
+  events: {
+    orderBy: [{ occurredAt: 'desc' as const }, { createdAt: 'desc' as const }],
+    select: {
+      id: true,
+      status: true,
+      source: true,
+      description: true,
+      externalEventId: true,
+      occurredAt: true,
+      createdAt: true,
+    },
+  },
+} satisfies Prisma.ShipmentSelect;
+
+export type AdminShipmentRow = Prisma.ShipmentGetPayload<{ select: typeof shipmentSelect }>;
 
 // Datos mínimos para decidir una mutación. La fila se bloquea con
 // `FOR UPDATE` dentro de la transacción antes de leerla.
 const mutationSelect = {
   id: true,
   tenantId: true,
+  storeId: true,
   number: true,
   status: true,
   paymentStatus: true,
   paymentMethod: true,
+  fulfillmentType: true,
+  shippingMethod: true,
 } satisfies Prisma.OrderSelect;
 
 export type AdminOrderListRow = Prisma.OrderGetPayload<{ select: typeof listSelect }>;
@@ -277,6 +341,94 @@ export function createAdminOrderRepository(db: PrismaClient) {
       metadata: Prisma.InputJsonValue,
     ) {
       return tx.orderEvent.create({ data: { orderId, action, metadata } });
+    },
+
+    findShipment(
+      client: PrismaClient | Prisma.TransactionClient,
+      tenantId: string,
+      orderId: string,
+    ): Promise<AdminShipmentRow | null> {
+      return client.shipment.findFirst({
+        where: { tenantId, orderId },
+        select: shipmentSelect,
+      });
+    },
+
+    createShipment(
+      tx: Prisma.TransactionClient,
+      data: {
+        tenantId: string;
+        storeId: string;
+        orderId: string;
+        method: string | null;
+        isManual: boolean;
+      },
+    ): Promise<AdminShipmentRow> {
+      return tx.shipment.create({
+        data: {
+          tenantId: data.tenantId,
+          storeId: data.storeId,
+          orderId: data.orderId,
+          method: data.method,
+          isManual: data.isManual,
+          status: 'PENDING_PREPARATION',
+        },
+        select: shipmentSelect,
+      });
+    },
+
+    async updateShipment(
+      tx: Prisma.TransactionClient,
+      tenantId: string,
+      orderId: string,
+      data: Prisma.ShipmentUpdateInput,
+    ): Promise<AdminShipmentRow | null> {
+      const existing = await tx.shipment.findFirst({
+        where: { tenantId, orderId },
+        select: { id: true },
+      });
+      if (!existing) {
+        return null;
+      }
+      return tx.shipment.update({
+        where: { id: existing.id },
+        data,
+        select: shipmentSelect,
+      });
+    },
+
+    createShipmentEvent(
+      tx: Prisma.TransactionClient,
+      shipmentId: string,
+      data: {
+        status: string;
+        source: string;
+        description: string | null;
+        externalEventId: string | null;
+        occurredAt: Date;
+      },
+    ) {
+      return tx.shipmentEvent.create({
+        data: {
+          shipmentId,
+          status: data.status,
+          source: data.source,
+          description: data.description,
+          externalEventId: data.externalEventId,
+          occurredAt: data.occurredAt,
+        },
+      });
+    },
+
+    findShipmentEventByExternalId(
+      tx: Prisma.TransactionClient,
+      shipmentId: string,
+      externalEventId: string,
+    ) {
+      return tx.shipmentEvent.findFirst({
+        where: { shipmentId, externalEventId },
+        select: { id: true },
+      });
     },
   };
 }

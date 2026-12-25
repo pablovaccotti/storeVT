@@ -667,6 +667,14 @@ export async function updateShippingCarrier(
     let configuredAt: Date | null | undefined;
     const credentials = input.credentials;
     if (credentials && Object.keys(credentials).length > 0) {
+      const allowedKeys = new Set(adapter.credentialKeys);
+      if (Object.keys(credentials).some((key) => !allowedKeys.has(key))) {
+        throw new AppError(
+          400,
+          'VALIDATION_ERROR',
+          'El transportista no admite una o más credenciales enviadas',
+        );
+      }
       if (!isCarrierEncryptionConfigured()) {
         throw new AppError(
           422,

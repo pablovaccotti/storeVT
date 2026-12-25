@@ -165,6 +165,15 @@ export function productionConfigIssues(env: Env): string[] {
     issues.push('EMAIL_PROVIDER no puede ser mock en producción');
   }
 
+  const carrierKey = env.CARRIER_CREDENTIALS_KEY.trim();
+  if (carrierKey) {
+    const isHex = /^[0-9a-fA-F]{64}$/.test(carrierKey);
+    const isBase64 = Buffer.from(carrierKey, 'base64').length === 32;
+    if (!isHex && !isBase64) {
+      issues.push('CARRIER_CREDENTIALS_KEY debe representar exactamente 32 bytes en hex o base64');
+    }
+  }
+
   return issues;
 }
 

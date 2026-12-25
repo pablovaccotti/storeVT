@@ -139,6 +139,11 @@ export async function updateProduct(
       ...(input.description !== undefined ? { description: input.description } : {}),
       ...(input.brand !== undefined ? { brand: input.brand } : {}),
       ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(input.weightGrams !== undefined ? { weightGrams: input.weightGrams } : {}),
+      ...(input.heightMm !== undefined ? { heightMm: input.heightMm } : {}),
+      ...(input.widthMm !== undefined ? { widthMm: input.widthMm } : {}),
+      ...(input.depthMm !== undefined ? { depthMm: input.depthMm } : {}),
+      ...(input.specialHandling !== undefined ? { specialHandling: input.specialHandling } : {}),
     });
     await safeAudit(identity, {
       action: 'product.updated',

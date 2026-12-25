@@ -24,7 +24,14 @@ const RESERVATION_LABELS: Record<string, string> = {
   CONSUMED: 'Reserva aplicada al pago',
 };
 
-function formatExpiry(iso: string | null): string | null {
+function safeTrackingUrl(url: string | null | undefined): string | null {
+  if (!url) {
+    return null;
+  }
+  return /^https?:\/\/[^\s]+$/i.test(url) ? url : null;
+}
+
+function formatDate(iso: string | null): string | null {
   if (!iso) {
     return null;
   }
@@ -120,7 +127,8 @@ export function OrderPage() {
     );
   }
 
-  const { order, items, reservation, payment } = view;
+  const { order, items, reservation, payment, shipment } = view;
+  const trackingHref = safeTrackingUrl(shipment?.trackingUrl);
   const isPending = order.status === 'PENDING';
   const canCancel = isPending && reservation.isActive;
   const expiredHold = isPending && !reservation.isActive && reservation.status !== 'NONE';
@@ -162,13 +170,13 @@ export function OrderPage() {
             <dd className="font-semibold">
               {RESERVATION_LABELS[reservation.status] ?? reservation.status}
               {reservation.expiresAt && reservation.isActive
-                ? ` · vence ${formatExpiry(reservation.expiresAt) ?? ''}`
+                ? ` · vence ${formatDate(reservation.expiresAt) ?? ''}`
                 : null}
             </dd>
           </div>
           <div>
             <dt className="text-[var(--sv-fog)]">Creado</dt>
-            <dd className="font-semibold">{formatExpiry(order.createdAt) ?? order.createdAt}</dd>
+            <dd className="font-semibold">{formatDate(order.createdAt) ?? order.createdAt}</dd>
           </div>
         </dl>
         {expiredHold && (
@@ -273,6 +281,67 @@ export function OrderPage() {
           Total calculado en el servidor al crear el pedido.
         </p>
       </section>
+
+      {shipment && (
+        <section
+          aria-label="Seguimiento del envío"
+          className="space-y-3 rounded-[var(--sv-radius-xl)] bg-[var(--sv-space)] p-4 text-white sm:p-6"
+          style={{ border: 'var(--sv-border-ghost)' }}
+        >
+          <h2 className="text-lg font-bold">Seguimiento del envío</h2>
+          <p className="text-sm text-slate-300">
+            Estado:{' '}
+            <span className="font-semibold text-[var(--sv-cyan)]">{shipment.statusLabel}</span>
+          </p>
+          {shipment.carrierProvider && (
+            <p className="text-sm text-slate-300">Transportista: {shipment.carrierProvider}</p>
+          )}
+          {shipment.trackingCode && (
+            <p className="text-sm text-slate-300">
+              Código de seguimiento:{' '}
+              {trackingHref ? (
+                <a
+                  className="underline"
+                  href={trackingHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {shipment.trackingCode}
+                </a>
+              ) : (
+                <span className="font-mono">{shipment.trackingCode}</span>
+              )}
+            </p>
+          )}
+          {shipment.estimatedDeliveryDate && (
+            <p className="text-sm text-slate-300">
+              Entrega estimada:{' '}
+              {formatDate(shipment.estimatedDeliveryDate) ?? shipment.estimatedDeliveryDate}
+            </p>
+          )}
+          {shipment.events.length > 0 && (
+            <ul className="space-y-1 text-sm">
+              {shipment.events.map((event, index) => (
+                <li
+                  key={`${event.occurredAt}-${index}`}
+                  className="rounded border border-white/10 p-2"
+                >
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <span className="font-medium">{event.statusLabel}</span>
+                    <span className="text-xs text-[var(--sv-fog)]">
+                      {formatDate(event.occurredAt) ?? event.occurredAt}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--sv-fog)]">{event.sourceLabel}</p>
+                  {event.description && (
+                    <p className="text-xs text-slate-300">{event.description}</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {canCancel && (
         <div className="space-y-3 rounded-[var(--sv-radius-lg)] border border-white/10 p-4">
