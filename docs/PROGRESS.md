@@ -1,5 +1,168 @@
 # Bitácora de progreso
 
+## 2026-12-25 - B7.4: mapeo geográfico oficial Georef/INDEC incorporado (documental)
+
+- **Alcance**: actualización exclusiva de documentación y plantillas B7.4;
+  **sin código, Prisma, migraciones, bases de datos, `.env` ni archivo raíz
+  `{`**. B7.4 sigue abierto; nada fue cargado en `/envios` ni en base de datos.
+- **Fuentes (consulta 2026-12-25)**: Georef API v2.0 (889 localidades de Buenos
+  Aires, 49 de CABA, 135 municipios y 135 gobiernos locales bonaerenses) y
+  delimitación GBA de INDEC EPH (`aglomerados_eph_json.zip` →
+  `aglomerados_eph/aglomerados_eph.json`, feature `id = 66`, 31 departamentos
+  de Buenos Aires); CABA es la feature separada `id = 63`. URLs, método y
+  limitaciones en `docs/B7_4_COMMERCIAL_SHIPPING.md`.
+- **Entregable nuevo**: `docs/templates/B7_4_MAPEO_GEOGRAFICO.csv` (939 líneas
+  incluyendo encabezado, 18 columnas, 938 registros: 889 de Buenos Aires y 49
+  de CABA) con fuente, URL y fecha de consulta, IDs oficiales de
+  provincia/municipio/gobierno local/departamento/localidad, nombres,
+  `city_key_normalizado`, categoría, zona comercial, estado de mapeo y
+  observaciones. Todos los registros quedaron clasificados; no se agregaron CPA,
+  prefijos postales, alias, localidades ni límites inventados.
+- **Conteos**: Zona 1 = 4 partidos, 35 localidades, 31 `city_key` únicos (Lanús
+  7/7, Avellaneda 10/9, Lomas de Zamora 8/7, Quilmes 10/9); Zona 2 = 27
+  partidos INDEC EPH, 234 localidades, 211 claves; Zona 3 = CABA, 49 registros
+  de referencia (sin municipios); Zona 4 = 104 partidos, 620 localidades, 596
+  claves. En Buenos Aires se cubren los 135 municipios (4 + 27 + 104).
+- **Ambigüedades detectadas**: colisiones entre zonas de Buenos Aires
+  `SAN FRANCISCO SOLANO` (Quilmes/Zona 1 y Almirante Brown/Zona 2) y
+  `LOMA VERDE` (Escobar/Zona 2 y General Paz/Zona 4); `SAAVEDRA` se repite en
+  CABA y Zona 4 pero lo separa el código de provincia (`C` vs `B`). Duplicados
+  dentro de una misma zona marcados en el CSV: Zona 1, 4 claves; Zona 2, 21
+  claves (5 entre municipios); Zona 4, 24 claves (5 entre municipios); CABA, 0.
+  Los 31 nombres de partidos GBA existen como localidad en su propio partido.
+- **Compatibilidad con el modelo**: el checkout pide “Ciudad”, “Provincia” y
+  “Código postal” como texto libre y `normalizeCityKey` compara igualdad
+  exacta; `matchZone` elige una única zona por provincia/ciudad/prefijo, sin
+  exclusiones ni campo partido, y la unicidad impide dos zonas sólo-ciudad con
+  la misma clave. CABA es representable con una zona sólo-provincia `C`.
+  Zona 1/Zona 2 no son cargables todavía: falta cobertura total del partido,
+  resolver colisiones y no hay fuente postal relevada (un prefijo de 4 dígitos
+  no puede ser cobertura única). Zona 4 sigue a cotizar, sin regla `FLAT` ni
+  flujo manual implementado.
+- **Plantillas y referencias actualizadas**: `B7_4_ZONAS.csv`,
+  `B7_4_TARIFAS.csv` y `B7_4_CONFIGURACION.csv` remiten al mapeo oficial sin
+  cambiar importes ni marcar cargas; se actualizaron
+  `docs/B7_4_COMMERCIAL_SHIPPING.md`, `docs/SHIPPING.md`, `docs/ROADMAP.md` y
+  `docs/BACKLOG.md`.
+- **Validación**: parseo CSV con Node del mapeo (939 líneas, 18 columnas por
+  fila, 938 IDs de localidad únicos, 0 filas sin zona), verificación de conteos
+  y consistencia de IDs; plantillas con 8/15/26 columnas por fila;
+  `git diff --check` sobre rutas explícitas. No se ejecutaron tests, build,
+  typecheck ni pruebas/migraciones de base de datos (sin cambios de código).
+- **Próximo paso**: no cargar Zona 1/Zona 2/Zona 4; Zona 3 (CABA) es la única
+  con delimitación directa y sigue pendiente de autorización/carga. Definir y
+  autorizar un selector controlado con IDs oficiales Georef o una fuente
+  verificada de desambiguación/cobertura y el flujo de cotización manual del
+  interior; luego cargar y probar en un entorno autorizado.
+
+## 2026-12-25 - B7.4: confirmación geográfica de zonas incorporada (documental)
+
+- **Alcance**: actualización exclusiva de documentación y plantillas B7.4;
+  **sin código, Prisma, migraciones, bases de datos, `.env` ni archivo raíz
+  `{`**. B7.4 sigue abierto y nada fue cargado en `/envios` ni en base de
+  datos.
+- **Zonas confirmadas incorporadas**:
+  - Zona 1 ARS 10.000: partidos completos de Lanús, Avellaneda, Lomas de Zamora
+    y Quilmes.
+  - Zona 2 ARS 15.000: resto del Gran Buenos Aires excluyendo los partidos de
+    Zona 1.
+  - Zona 3 CABA ARS 10.000: Ciudad Autónoma de Buenos Aires, jurisdicción `C`
+    separada de Buenos Aires.
+  - Zona 4 interior de Buenos Aires: a cotizar, sin tarifa fija, gratuita ni
+    automática y sin regla `FLAT`.
+  - Retiro gratuito en Lanús; envío gratis promocional deshabilitado (D39).
+  - Se mantiene origen en ubicación actual del comercio con actualización
+    manual y sin geolocalización.
+- **Inspección del modelo geográfico**: `ShippingZone` sólo admite provincia
+  obligatoria, `city`/`cityKey` exacta opcional y `postalCodePrefix` de hasta 4
+  dígitos; no hay campo partido ni listas de localidades/CP; `matchZone` elige
+  una única zona por puntaje (provincia 0, ciudad 4, prefijo 4+largo, ciudad +
+  prefijo 10+largo; desempate por prefijo más largo y antigüedad) y no hay
+  prioridad explícita ni exclusiones negativas. Los partidos completos de Zona
+  1 y Zona 2 requieren mapeo autorizado a ciudad/prefijo y zonas técnicas
+  disjuntas; no debe usarse una zona sólo-provincia `B` para Zona 2 porque
+  cubriría también el interior. No se inventaron localidades ni códigos
+  postales. CABA puede representarse como zona sólo-provincia `C`.
+- **Plantillas actualizadas**: `B7_4_CONFIGURACION.csv` (18 líneas),
+  `B7_4_ZONAS.csv` (8 líneas, 15 columnas, con `grupo_comercial` y
+  `partido_objetivo`) y `B7_4_TARIFAS.csv` (8 líneas, 26 columnas, con fila de
+  interior `NO_CARGAR` sin importe); documentación
+  `docs/B7_4_COMMERCIAL_SHIPPING.md` y referencias en `docs/SHIPPING.md`,
+  `ROADMAP.md` y `BACKLOG.md`.
+- **Pendientes**: mapeo geográfico autorizado de partidos completos y resto del
+  GBA a ciudad/prefijo; destinos y flujo de cotización manual del interior (no
+  implementado); dirección exacta de retiro/origen en base de datos;
+  verificación operativa y carga en entorno autorizado.
+- **Validación**: estructura de columnas CSV verificada con Node (todas las
+  líneas de cada archivo con igual cantidad de columnas), revisión de
+  consistencia y `git diff --check` sobre rutas explícitas. No se ejecutaron
+  tests/build/typecheck de código ni pruebas de base de datos.
+
+## 2026-12-25 - B7.4: decisiones comerciales confirmadas incorporadas a documentación y plantillas
+
+- **Alcance**: actualización exclusiva de documentación y plantillas B7.4;
+  **sin cambios de código, Prisma, migraciones, bases de datos, `.env` ni
+  archivo raíz `{`**. B7.4 sigue abierto y nada fue cargado en `/envios` ni en
+  base de datos.
+- **Decisiones incorporadas**: origen en la ubicación actual del comercio con
+  actualización manual (sin geolocalización); cobertura inicial de toda la
+  provincia de Buenos Aires con CABA como zona diferenciada y otras provincias
+  fuera; envío a domicilio y retiro gratuito en local de Lanús; Lanús y
+  alrededores ARS 10.000; CABA ARS 10.000; resto del GBA ARS 15.000; interior de
+  Buenos Aires a cotizar (no gratis ni tarifa fija); envío gratis promocional
+  deshabilitado (D39).
+- **Ambigüedades mantenidas como pendientes**: localidades de “Lanús y
+  alrededores”, partidos de “resto del GBA”, destinos del interior aceptados
+  para cotización manual, dirección exacta de retiro y origen (mantenida por el
+  usuario en base de datos) y gestión operativa/técnica de la cotización manual.
+  Se advierte que el modelo B7 no tiene aún estrategia/flujo de cotización
+  manual y que no debe crearse una zona sólo-provincia `B` que asigne tarifa
+  automática al interior.
+- **Archivos actualizados**: `docs/B7_4_COMMERCIAL_SHIPPING.md`,
+  `docs/templates/B7_4_CONFIGURACION.csv`, `B7_4_ZONAS.csv`,
+  `B7_4_TARIFAS.csv`, más referencias en `docs/SHIPPING.md`, `ROADMAP.md` y
+  `BACKLOG.md`.
+- **Validación**: conteo estructural de columnas CSV con Node (18 líneas de 8
+  columnas; 5 líneas de 13; 5 líneas de 24, incluyendo encabezados), revisión de
+  consistencia y `git diff --check` sobre rutas explícitas modificadas. No se
+  ejecutaron tests/build/typecheck de código ni pruebas de base de datos.
+- **Próximo paso**: definir delimitaciones geográficas y flujo de cotización
+  manual del interior; verificar dirección de retiro/origen; luego, en entorno
+  autorizado con migraciones aplicadas, cargar por `/envios`, probar cobertura y
+  pedido de prueba, y recién después evaluar cierre de B7.4.
+
+## 2026-12-25 - B7.4: preparación documental de zonas y tarifas comerciales
+
+- **Alcance**: revisión focalizada de guías, validación, cotización, reglas,
+  transportistas, schema y formularios del panel. Documentación y plantillas
+  únicas; **sin cambios de código, sin datos reales, sin pruebas de base de
+  datos, sin migraciones, sin tocar `.env` ni archivo raíz `{`**. B7.4 sigue
+  abierto.
+- **Entregables**:
+  - `docs/B7_4_COMMERCIAL_SHIPPING.md`: hechos técnicos confirmados (config
+    global, D39 sin envío gratis, zonas por provincia/ciudad/prefijo sin
+    exclusiones ni zona país, prioridad por puntaje, fallback legado por método,
+    estrategias `FLAT`/`PER_WEIGHT`/`WEIGHT_RANGE`/`VOLUMETRIC`, transportistas
+    pendientes y atributo de regla), propuesta comercial a completar, parámetros
+    pendientes, limitaciones detectadas, carga desde `/envios`, pendientes de
+    integración real y criterio de cierre.
+  - `docs/templates/B7_4_CONFIGURACION.csv`, `B7_4_ZONAS.csv` y
+    `B7_4_TARIFAS.csv`: plantillas vacías con estado
+    `PENDIENTE`/`CONFIRMADO` y fuente de confirmación; no son datos reales ni
+    importador CSV. Se documentó que `defaults.ts` sigue provisional/no
+    confirmado para uso comercial.
+- **Referencias actualizadas**: `docs/SHIPPING.md` (sección 12),
+  `docs/ROADMAP.md` y `docs/BACKLOG.md` mantienen B7.4 `[ ]` con enlace a la
+  preparación y sin afirmar tarifas reales.
+- **Validación**: conteo estructural de columnas de los CSV con Node (filas
+  consistentes), `git diff --check` sobre documentación rastreada modificada y
+  revisión de estado de las rutas explícitas. No se ejecutaron tests/build de
+  código porque no hubo cambios de código.
+- **Próximo paso**: obtener del comercio política de cobertura, zona(s),
+  tarifas, retiro y origen confirmados; volcarlos en las plantillas y, sólo con
+  entorno autorizado/migrado, cargar por `/envios` y validar cobertura/pedido de
+  prueba. Integraciones reales Andreani/Correo y E2E siguen pendientes.
+
 ## 2026-12-25 - B7: validación PostgreSQL aislada, alineación Prisma/SQL y cierre local
 
 - **Alcance**: cierre local de B7 con la migración de pertenencia alineada entre

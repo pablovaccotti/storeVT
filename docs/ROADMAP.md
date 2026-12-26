@@ -394,11 +394,31 @@ inventario y alertas, reportes por períodos. Cálculos validados en servidor.
       el E2E no se ejecutaron en esta validación.
 - [ ] **B7.4 Datos comerciales reales y E2E**: cargar tarifas reales, definir
       zonas y ejecutar E2E de navegador con un pedido de prueba alcanzable.
+      2026-12-25: decisiones comerciales y geográficas confirmadas e
+      incorporadas a `docs/B7_4_COMMERCIAL_SHIPPING.md` y plantillas en
+      `docs/templates/`: origen actual con actualización manual; retiro gratuito
+      en Lanús; Zona 1 ARS 10.000 (partidos completos de Lanús, Avellaneda,
+      Lomas de Zamora y Quilmes); Zona 2 ARS 15.000 (resto del GBA excluyendo
+      Zona 1); Zona 3 CABA ARS 10.000 (jurisdicción C separada); Zona 4 interior
+      de Buenos Aires a cotizar sin tarifa fija/gratuita/automática ni regla
+      FLAT; envío gratis deshabilitado (D39). No están cargadas en base/panel.
+      El modelo no tiene campo partido: el checkout usa texto libre con
+      igualdad exacta de ciudad y no hay selector/IDs oficiales. El mapeo
+      geográfico oficial Georef API v2.0 (consulta 2026-12-25) + INDEC EPH
+      aglomerado GBA id 66 (31 partidos) quedó documentado en
+      `docs/templates/B7_4_MAPEO_GEOGRAFICO.csv` (938 registros: Zona 1 4
+      partidos/35 localidades; Zona 2 27 partidos/234; Zona 3 CABA 49 de
+      referencia; Zona 4 104 partidos/620), todo clasificado y sin cargar en
+      base/panel. Las claves San Francisco Solano (Z1/Z2) y Loma Verde (Z2/Z4)
+      colisionan y no se relevaron prefijos postales (un prefijo de 4 dígitos
+      no puede ser cobertura única); no usar zona sólo-provincia B para Zona
+      1/Zona 2. B7.4 sigue abierto: faltan representación operativa de Z1/Z2 y
+      desambiguación, cotización manual del interior, verificación de
+      retiro/origen, carga en `/envios` y E2E.
       La migración `20261021130000_shipping_zones` ya está en DEV (16/16) y en
-      TEST compartido (19/19); no hay tarifas reales cargadas. Próximo paso
-      concreto de Fase 7: cerrar B7.4 y, tras documentación oficial y
-      credenciales verificadas, definir si se habilitan los transportistas
-      reales.
+      TEST compartido (19/19). Próximo paso concreto de Fase 7: cerrar B7.4 y,
+      tras documentación oficial y credenciales verificadas, definir si se
+      habilitan los transportistas reales.
 - [ ] **B7.5 (propuesto) — Integración Dropi**: ubicación propuesta en esta fase
       por ser integración de suministro/logística de proveedor, con dependencia
       de Fase 3 (catálogo/inventario), Fase 5 (pedidos y reservas) y del panel

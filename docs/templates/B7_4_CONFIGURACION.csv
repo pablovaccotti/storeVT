@@ -1,0 +1,18 @@
+grupo,clave,valor_decision_confirmada,estado_decision,fuente,estado_carga_panel,estado_verificacion_operativa,notas
+comercial,cobertura_inicial,Toda la provincia de Buenos Aires con CABA diferenciada; Zona 1 partidos completos de Lanus Avellaneda Lomas de Zamora y Quilmes; Zona 2 resto del GBA excluyendo Zona 1; otras provincias fuera de esta etapa,CONFIRMADO,Decision comercial,NO_APLICA_DIRECTO,VERIFICACION_PENDIENTE,Zona 4 interior de Buenos Aires a cotizar sin tarifa automatica; mapeo oficial Georef 2026-12-25 e INDEC EPH GBA id 66 en B7_4_MAPEO_GEOGRAFICO.csv; no implica zonas cargadas.
+comercial,origen_logistico,Ubicacion actual del comercio; actualizacion manual en base de datos si cambia,CONFIRMADO,Decision comercial,PENDIENTE_VERIFICAR_DB,PENDIENTE,No implementar geolocalizacion ni actualizacion automatica del origen.
+global,shippingEnabled,true,CONFIRMADO,Decision comercial: envio a domicilio,PENDIENTE_CARGA,PENDIENTE,
+global,pickupEnabled,true,CONFIRMADO,Decision comercial: retiro gratuito en local de Lanus,PENDIENTE_CARGA,PENDIENTE,Retiro no es zona ni regla de delivery.
+global,pickupAddress,,PENDIENTE_VERIFICACION,Usuario mantiene el dato en base de datos,PENDIENTE_VERIFICACION,PENDIENTE,No inventar direccion; defaults.ts es provisional no confirmado; local en Lanus confirmado.
+global,pickupHours,,PENDIENTE,Dato operativo a confirmar,PENDIENTE_CARGA,PENDIENTE,
+global,pickupInstructions,,PENDIENTE,Dato operativo a confirmar,PENDIENTE_CARGA,PENDIENTE,
+global,originAddress,,PENDIENTE_VERIFICACION,Usuario mantiene el dato en base de datos,PENDIENTE_VERIFICACION,PENDIENTE,No inventar direccion ni geolocalizar.
+global,originCity,,PENDIENTE_VERIFICACION,Usuario mantiene el dato en base de datos,PENDIENTE_VERIFICACION,PENDIENTE,
+global,originProvinceCode,,PENDIENTE_VERIFICACION,Usuario mantiene el dato en base de datos,PENDIENTE_VERIFICACION,PENDIENTE,No asumir valor hasta verificar.
+global,originPostalCode,,PENDIENTE_VERIFICACION,Usuario mantiene el dato en base de datos,PENDIENTE_VERIFICACION,PENDIENTE,
+global,freeShippingEnabled,false,CONFIRMADO,D39,PENDIENTE_CARGA,PENDIENTE,Envio gratis promocional deshabilitado; ninguna regla de delivery puede resultar 0.00.
+global,freeShippingThreshold,,CONFIRMADO,D39,PENDIENTE_CARGA,PENDIENTE,Sin umbral promocional.
+global,volumetricDivisor,,PENDIENTE_OPERATIVO,No usado por tarifas FLAT de esta etapa,PENDIENTE_CARGA,PENDIENTE,Rango 1000..20000; valor de codigo por defecto 5000 no es decision comercial.
+global,quoteTtlMinutes,,PENDIENTE_OPERATIVO,Dato operativo a confirmar,PENDIENTE_CARGA,PENDIENTE,Rango 1..240; valor de codigo por defecto 15 no es decision comercial.
+global,specialHandlingSurcharge,,PENDIENTE,No acordado; no inventar,PENDIENTE_CARGA,PENDIENTE,Dejar sin recargo salvo definicion expresa.
+global,fallbackDistanciaHabilitado,,PENDIENTE_VERIFICACION,Depende de variables de entorno,PENDIENTE_VERIFICACION,PENDIENTE,No revisar .env sin autorizacion; verificar que no amplie cobertura fuera de lo acordado.

@@ -254,6 +254,27 @@ audit fix` sin `--force` (D57; sin cambios en `package.json`, schema ni
       de navegador con un pedido de prueba de alcance verificable. La migración
       `20261021130000_shipping_zones` ya está aplicada en DEV (16/16) y en el
       TEST aislado; la TEST compartida sigue en 19/19.
+      2026-12-25: decisiones comerciales y geográficas confirmadas incorporadas
+      a `docs/B7_4_COMMERCIAL_SHIPPING.md` y plantillas CSV en
+      `docs/templates/`: origen actual con actualización manual; retiro gratuito
+      en Lanús; Zona 1 ARS 10.000 (partidos completos de Lanús, Avellaneda,
+      Lomas de Zamora y Quilmes); Zona 2 ARS 15.000 (resto del GBA excluyendo
+      Zona 1); Zona 3 CABA ARS 10.000 (C separada de B); Zona 4 interior de
+      Buenos Aires a cotizar sin tarifa fija/gratuita/automática ni regla FLAT;
+      envío gratis deshabilitado (D39). Nada está cargado aún en base/panel.
+      El modelo no tiene campo partido ni exclusiones; el checkout usa texto
+      libre con igualdad exacta de ciudad y no hay selector/IDs oficiales.
+      2026-12-25: mapeo geográfico oficial Georef API v2.0 + INDEC EPH
+      aglomerado GBA id 66 (31 partidos) en
+      `docs/templates/B7_4_MAPEO_GEOGRAFICO.csv` (938 registros: Z1 4
+      partidos/35 localidades; Z2 27 partidos/234; Z3 CABA 49 de referencia; Z4
+      104 partidos/620), todo clasificado y sin cargar en base/panel. Las claves
+      San Francisco Solano (Z1/Z2) y Loma Verde (Z2/Z4) requieren
+      desambiguación; no se relevaron prefijos postales y un prefijo de 4
+      dígitos no puede ser cobertura única; no usar zona sólo-provincia B para
+      Z1/Z2. Falta representación operativa de Z1/Z2, cotización manual del
+      interior (no implementada), verificación de retiro/origen, carga en
+      `/envios` y E2E. B7.4 sigue abierto y sin código modificado.
       (2026-11-25: DEV migrada con commit `89aa6f5`, backup restaurado y smoke
       tests 30/30; sin tarifas reales ni pedido creado.)
 - [ ] B7.3 Panel comercial: dashboard (ventas, pedidos, conversión,

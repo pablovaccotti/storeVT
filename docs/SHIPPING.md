@@ -277,3 +277,71 @@ acciones; el backend autoriza y un store ajeno al tenant responde 404.
 - No se ejecutó E2E de navegador, suite completa ni verificación independiente
   de otro modelo (la auditoría técnica fue un subagente del mismo modelo y
   proveedor).
+
+## 12. Preparación B7.4 (documental, abierta)
+
+El 2026-12-25 se preparó `docs/B7_4_COMMERCIAL_SHIPPING.md` con la estructura
+comercial, las limitaciones del modelo actual y los pasos de carga desde
+`/envios`, junto con las plantillas de captura/control manual en
+`docs/templates/B7_4_CONFIGURACION.csv`, `B7_4_ZONAS.csv`,
+`B7_4_TARIFAS.csv` y el mapeo oficial de referencia
+`docs/templates/B7_4_MAPEO_GEOGRAFICO.csv` (no son un importador CSV y la
+aplicación no los consume).
+
+Decisiones comerciales confirmadas e incorporadas a la documentación y
+plantillas, **sin cargar en la base de datos ni en el panel**:
+
+- Origen en la ubicación actual del comercio con actualización manual (sin
+  geolocalización); otras provincias fuera de esta etapa.
+- Retiro gratuito en el local de Lanús (no es zona ni regla de delivery).
+- Envío a domicilio con **Zona 1 ARS 10.000**: partidos completos de Lanús,
+  Avellaneda, Lomas de Zamora y Quilmes.
+- **Zona 2 ARS 15.000**: resto del Gran Buenos Aires, excluyendo los partidos
+  de Zona 1.
+- **Zona 3 CABA ARS 10.000**: Ciudad Autónoma de Buenos Aires, jurisdicción `C`
+  separada de Buenos Aires; **Zona 4 interior de Buenos Aires a cotizar**, sin
+  tarifa fija, gratuita ni automática y sin regla `FLAT`.
+- Envío gratis promocional deshabilitado (D39).
+
+Mapeo geográfico oficial incorporado (consulta 2026-12-25):
+
+- **Fuentes:** Georef API v2.0 (`localidades`, `municipios` y `gobiernos-locales`
+  para provincia `06`; `localidades` para provincia `02`) y delimitación GBA del
+  INDEC EPH `aglomerados_eph.json`, feature `id = 66` (31 partidos de Buenos
+  Aires; CABA es feature separada `id = 63`). URLs y método en
+  `docs/B7_4_COMMERCIAL_SHIPPING.md`.
+- **`B7_4_MAPEO_GEOGRAFICO.csv`:** 938 registros oficiales (889 Buenos Aires +
+  49 CABA), 18 columnas, con IDs de provincia/municipio/gobierno
+  local/departamento/localidad, nombres, `city_key_normalizado`, zona comercial,
+  estado y observaciones. Todos los registros quedaron clasificados.
+- **Conteos:** Zona 1 = 4 partidos, 35 localidades, 31 `city_key` únicos;
+  Zona 2 = 27 partidos INDEC EPH, 234 localidades, 211 claves; Zona 3 = CABA,
+  49 registros de referencia (sin municipios); Zona 4 = 104 partidos fuera del
+  GBA, 620 localidades, 596 claves.
+- **Ambigüedades entre zonas de Buenos Aires:** `SAN FRANCISCO SOLANO`
+  (Quilmes/Zona 1 y Almirante Brown/Zona 2) y `LOMA VERDE` (Escobar/Zona 2 y
+  General Paz/Zona 4) comparten `city_key`; `SAAVEDRA` se repite en CABA y
+  Zona 4 pero lo separa el código de provincia (`C` vs `B`). Los duplicados
+  dentro de una misma zona están marcados en el CSV.
+
+El modelo actual no tiene campo `partido`: las zonas se definen por provincia,
+ciudad exacta y/o prefijo postal de hasta 4 dígitos. El checkout pide
+“Ciudad”, “Provincia” y “Código postal” como texto libre y `normalizeCityKey`
+compara igualdad exacta; no hay selector de localidad/partido ni IDs oficiales.
+Por eso el mapeo oficial no basta todavía para cargar Zona 1/Zona 2: las
+colisiones de nombre no pueden resolverse con dos zonas sólo-ciudad y no se
+relevaron prefijos postales; además un prefijo de 4 dígitos no puede ser la
+única cobertura. CABA sí es directamente representable con una zona
+sólo-provincia `C`. No debe crearse una zona sólo-provincia `B` para Zona 1 ni
+Zona 2 porque cubriría también el interior. La prioridad de `matchZone` por
+especificidad no reemplaza la necesidad de zonas técnicas disjuntas.
+
+**B7.4 sigue abierto:** el mapeo geográfico oficial está documentado, pero
+faltan la representación operativa que cubra todos los destinos de Zona 1/Zona 2
+y desambigüe las colisiones, la gestión de la cotización manual del interior (no
+implementada), la verificación de la dirección exacta de retiro/origen, la carga
+en `/envios` en un entorno autorizado y las pruebas correspondientes. Próximo
+paso: decidir y autorizar un selector controlado con IDs oficiales o una fuente
+verificada de desambiguación/cobertura antes de cargar Zona 1/Zona 2; Zona 3
+(CABA) es la única de delimitación directa y sigue sin cargar. No se modificó
+código ni se ejecutaron pruebas de base de datos en esta actualización.
