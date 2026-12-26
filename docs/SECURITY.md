@@ -66,11 +66,24 @@ como tal (sin afirmaciones de certificación legal).
   seguimiento es manual, con transiciones validadas y `trackingUrl` restringida
   a `http/https`; los mutadores bloquean el pedido con `FOR UPDATE`.
 - **Migración:** `store_shipping_configs`/`abandon_tokens` provienen de
-  `20261021120000_shipping_abandon_review`. `20261021130000_shipping_zones` y
-  `20261221150000_b7_shipping_system` están aplicadas **solo en el TEST aislado
-  de 5433**; DEV/TEST compartida/PROD no tienen B7. El código nuevo no debe
-  desplegarse antes de aplicar la migración con el runbook. No se cargaron
-  tarifas reales ni credenciales de transportistas.
+  `20261021120000_shipping_abandon_review`. `20261021130000_shipping_zones` está
+  aplicada en DEV (16/16 migraciones) y en el TEST aislado; la TEST compartida
+  sigue en 19/19, sin migraciones 20–24. `20261221150000_b7_shipping_system` está
+  aplicada y verificada **solo en el TEST aislado de 5433** (24/24 migraciones,
+  32 tablas); DEV (16/16, 25 tablas), TEST compartida y PROD no tienen B7. La
+  migración `20261225120000_b7_shipping_ownership_constraints` fue alineada con
+  `prisma/schema.prisma` y validada desde cero únicamente en un PostgreSQL 16.15
+  aislado y descartable (`127.0.0.1:5434/storevt_b7_validation`): 25/25
+  migraciones, 32 tablas, 7 FKs compuestas con `CASCADE`, 4 índices únicos,
+  7/7 casos SQL negativos rechazados, 88/88 tests de integración y guard 9/9
+  (10/10 tras agregar cobertura de perfiles). El entorno efímero fue eliminado y
+  la migración **no fue aplicada ni verificada en DEV, TEST compartida, PROD ni
+  TEST aislado 5433**. Antes de aplicarla en un entorno persistente deben
+  validarse los datos históricos y definirse backup, migración y rollback según
+  el runbook. El código B7 es local, no está desplegado ni listo para producción
+  y no debe desplegarse contra DEV/TEST compartida/PROD antes de esas
+  verificaciones. No se cargaron tarifas comerciales reales ni credenciales de
+  transportistas.
 
 ## 5. Pedidos, reservas y abandono (B5.2a/B5.2b/B5.3, parcial)
 
@@ -197,15 +210,25 @@ como tal (sin afirmaciones de certificación legal).
 - Recuperación de contraseña y verificación de email (requiere proveedor).
 - Pagos reales: Mercado Pago, verificación de firma de webhooks, idempotencia,
   conciliación y reembolsos. No debe almacenarse ningún dato de tarjeta.
-- Suite API/E2E: la última evidencia verificada es la suite completa de API del
+- Suite API/E2E: la última evidencia histórica de suite completa de API es del
   2026-12-21 (**57 archivos / 844 tests** en TEST aislado, tras D58; ver
-  `docs/PROGRESS.md`). El E2E de
-  navegador sigue pendiente porque no hay framework instalado ni decisión para
-  agregar Playwright; no asumir resultados de ejecuciones previas.
-- Checkout de producción: faltan tarifas reales cargadas y probadas, datos
-  comerciales/Geoapify/WhatsApp y zonas reales; las migraciones 20–23 se
+  `docs/PROGRESS.md`). El 2026-12-25 se ejecutaron pruebas focalizadas de B7 y
+  una validación aislada de la migración de pertenencia (**88/88 tests de
+  integración y guard 9/9→10/10**), no una suite completa nueva. B7 es local:
+  la migración B7 (24) solo está aplicada en el TEST aislado 5433 y la migración
+  de pertenencia (25) solo fue validada en el PostgreSQL efímero aislado, sin
+  aplicarse a DEV, TEST compartida ni PROD. B7.4 (tarifas/zonas comerciales
+  reales), las integraciones reales de Andreani y Correo Argentino, las
+  etiquetas/webhooks/sincronización automática pendientes y el E2E de navegador
+  siguen pendientes porque no hay framework instalado ni decisión para agregar
+  Playwright; no asumir resultados de ejecuciones previas. B7 no está desplegado
+  ni listo para producción.
+- Checkout de producción: faltan tarifas comerciales reales cargadas y probadas,
+  datos comerciales/Geoapify/WhatsApp y zonas reales; las migraciones 20–24 se
   aplicaron solo en TEST aislado, no en shared TEST/DEV/PROD (requieren
-  autorización y backup). `/ready` y la guardia de arranque de producción
+  autorización y backup). La migración 25 fue validada solo en PostgreSQL
+  aislado descartable y también requiere validación de datos históricos, backup,
+  aplicación y rollback autorizados. `/ready` y la guardia de arranque de producción
   están implementados localmente, pero no hay infraestructura ni build
   productivo verificado.
 - Reservas con vencimiento parcial: si solo vencen algunas, la confirmación se

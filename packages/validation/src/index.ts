@@ -943,6 +943,22 @@ function validateShippingRateRule(
         path: ['pricePerKg'],
       });
     }
+    if (value.strategy === 'WEIGHT_RANGE') {
+      if (value.minWeightGrams === null || value.minWeightGrams === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'El tramo de peso necesita un peso mínimo',
+          path: ['minWeightGrams'],
+        });
+      }
+      if (value.maxWeightGrams === null || value.maxWeightGrams === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'El tramo de peso necesita un peso máximo',
+          path: ['maxWeightGrams'],
+        });
+      }
+    }
   }
   if (
     value.minWeightGrams !== undefined &&

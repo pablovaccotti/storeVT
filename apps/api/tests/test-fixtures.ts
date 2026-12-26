@@ -89,7 +89,10 @@ const UNIQUE_SELECTORS: Record<string, Record<string, string[]>> = {
   StoreShippingConfig: { id: ['id'], storeId: ['storeId'] },
   StorePaymentConfig: { id: ['id'], storeId: ['storeId'] },
   StoreCarrierConfig: { id: ['id'], storeId_provider: ['storeId', 'provider'] },
-  Shipment: { id: ['id'], orderId: ['orderId'] },
+  Shipment: {
+    id: ['id'],
+    tenantId_storeId_orderId: ['tenantId', 'storeId', 'orderId'],
+  },
 };
 
 interface FixtureRecord {

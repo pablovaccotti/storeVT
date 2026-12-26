@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { AppError } from '../../lib/errors.js';
 import { getShippingQuote } from '../storefront/shipping-config.service.js';
 
 const zoneInclude = {
@@ -158,9 +159,9 @@ export function createShippingRepository(db: PrismaClient) {
         select: configSelect,
       });
     },
-    listRateRules(storeId: string) {
+    listRateRules(storeId: string, tenantId: string) {
       return db.shippingRateRule.findMany({
-        where: { storeId },
+        where: { storeId, tenantId },
         select: rateRuleSelect,
         orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
       });
@@ -192,19 +193,19 @@ export function createShippingRepository(db: PrismaClient) {
         select: rateRuleSelect,
       });
     },
-    listCarrierConfigs(storeId: string) {
+    listCarrierConfigs(storeId: string, tenantId: string) {
       return db.storeCarrierConfig.findMany({
-        where: { storeId },
+        where: { storeId, tenantId },
         select: carrierSelect,
       });
     },
-    findCarrierConfig(storeId: string, provider: string) {
-      return db.storeCarrierConfig.findUnique({
-        where: { storeId_provider: { storeId, provider } },
+    findCarrierConfig(tenantId: string, storeId: string, provider: string) {
+      return db.storeCarrierConfig.findFirst({
+        where: { storeId, tenantId, provider },
         select: carrierSelect,
       });
     },
-    upsertCarrierConfigInTx(
+    async upsertCarrierConfigInTx(
       tx: Prisma.TransactionClient,
       tenantId: string,
       storeId: string,
@@ -215,6 +216,17 @@ export function createShippingRepository(db: PrismaClient) {
         configuredAt?: Date | null;
       },
     ) {
+      const existing = await tx.storeCarrierConfig.findUnique({
+        where: { storeId_provider: { storeId, provider } },
+        select: { id: true, tenantId: true },
+      });
+      if (existing && existing.tenantId !== tenantId) {
+        throw new AppError(
+          409,
+          'CARRIER_CONFIG_CONFLICT',
+          'La configuración del transportista no pertenece a este comercio',
+        );
+      }
       return tx.storeCarrierConfig.upsert({
         where: { storeId_provider: { storeId, provider } },
         create: {
@@ -235,9 +247,9 @@ export function createShippingRepository(db: PrismaClient) {
         select: carrierSelect,
       });
     },
-    listZones(storeId: string) {
+    listZones(storeId: string, tenantId: string) {
       return db.shippingZone.findMany({
-        where: { storeId },
+        where: { storeId, tenantId },
         include: zoneInclude,
         orderBy: [{ createdAt: 'asc' }, { name: 'asc' }],
       });

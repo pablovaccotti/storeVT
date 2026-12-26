@@ -449,6 +449,23 @@ describe('shippingRateRuleInputSchema y shippingRateRuleUpdateSchema', () => {
   };
 
   it('crea con valores por defecto y convierte omitidos en null', () => {
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...ruleBase,
+        strategy: 'WEIGHT_RANGE',
+        basePrice: '10.00',
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...ruleBase,
+        strategy: 'WEIGHT_RANGE',
+        basePrice: '10.00',
+        minWeightGrams: 1000,
+        maxWeightGrams: 2000,
+      }).success,
+    ).toBe(true);
+
     const own = shippingRateRuleInputSchema.parse({ ...ruleBase, basePrice: '10.00' });
     expect(own).toMatchObject({
       carrierCode: null,

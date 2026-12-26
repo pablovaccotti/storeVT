@@ -189,20 +189,35 @@ acciones; el backend autoriza y un store ajeno al tenant responde 404.
   restaurado en base descartable, 24/24 migraciones y 32 tablas. Evidencia en
   `uploads-test/db-backups/verify_b7_20261222_232504.txt`. En DEV, TEST
   compartida y PROD **no está aplicada**.
-- El código B7 depende de esta migración: no desplegar contra DEV/TEST
+- `20261225120000_b7_shipping_ownership_constraints` es la migración aditiva
+  local de constraints/FKs compuestas, alineada con `prisma/schema.prisma`. Fue
+  **validada desde cero únicamente en un PostgreSQL 16.15 aislado y descartable**
+  (`127.0.0.1:5434/storevt_b7_validation`, contenedor y volumen eliminados al
+  terminar): **25/25 migraciones**, 32 tablas, **7 FKs compuestas** con
+  `ON DELETE CASCADE`/`ON UPDATE CASCADE`, **4 índices únicos**, 7/7 pruebas SQL
+  negativas rechazadas por el constraint esperado (0 filas parciales) y el caso
+  positivo aceptado. **No está aplicada ni verificada en DEV, TEST compartida,
+  PROD ni TEST aislado 5433**; antes de aplicarla deben validarse datos
+  históricos inconsistentes, backup, migración y rollback según el runbook. El
+  código de servicio ya refuerza la pertenencia por tenant/tienda.
+- El código B7 depende de estas migraciones: no desplegar contra DEV/TEST
   compartida antes de autorizar y aplicar el runbook.
 - No se cargaron tarifas reales, credenciales de transportistas ni seeds.
 
 ## 10. Decisiones pendientes
 
-1. Aplicar `20261221150000_b7_shipping_system` en DEV/TEST compartida/PROD con
-   ventana y backup autorizados.
-2. Documentación oficial y acuerdo comercial de Andreani/Correo Argentino para
+1. Validar datos históricos en el entorno destino y aplicar
+   `20261221150000_b7_shipping_system` en DEV/TEST compartida/PROD con ventana y
+   backup autorizados; luego evaluar y aplicar
+   `20261225120000_b7_shipping_ownership_constraints` con runbook.
+2. Definir y ensayar backup, migración y rollback para el despliegue futuro;
+   B7 no está desplegado ni listo para producción.
+3. Documentación oficial y acuerdo comercial de Andreani/Correo Argentino para
    reemplazar los adaptadores pendientes.
-3. Tarifas comerciales reales, dirección de origen efectiva y política de
+4. Tarifas comerciales reales, dirección de origen efectiva y política de
    recargos.
-4. Etiquetas, webhooks y sincronización automática de seguimiento.
-5. E2E de navegador y suite completa posterior al bloque B7.
+5. Etiquetas, webhooks y sincronización automática de seguimiento.
+6. E2E de navegador y suite completa posterior al bloque B7.
 
 ## 11. Verificación
 
@@ -244,6 +259,21 @@ acciones; el backend autoriza y un store ajeno al tenant responde 404.
   TEST aislado 5433 (47 filas eliminadas, 0 ausentes); no se tocaron DEV, TEST
   compartida ni PROD. Suite completa de API y E2E de navegador siguen sin
   ejecutarse.
+- 2026-12-25 (validación PostgreSQL 16.15 aislada y descartable,
+  `127.0.0.1:5434/storevt_b7_validation`): alineación Prisma/SQL completada para
+  la migración de pertenencia; **25/25 migraciones desde cero**, 32 tablas,
+  **7 FKs compuestas** verificadas en catálogo (todas `CASCADE` en delete/update
+  y validadas), **4 índices únicos**, ausencia de las 7 FKs simples reemplazadas
+  y del índice `shipments_orderId_key`; **7/7 pruebas SQL negativas** rechazadas
+  con SQLSTATE 23503/23505 (0 filas parciales) y caso positivo aceptado.
+  Integración: **88/88 tests** (`order`, `admin-orders`, `shipping-admin`: 3
+  archivos/58; `checkout`, `tenant-isolation`: 2 archivos/30). Guard: **9/9**
+  durante la validación y **10/10** tras agregar cobertura de expectativas de
+  esquema por perfil (`local-isolated` 24, `ci-ephemeral` e
+  `isolated-validation` 25). `prisma validate`, typecheck de 5 workspaces y
+  `git diff --check` en verde. El contenedor/volumen temporal fue eliminado; no
+  se tocaron DEV, TEST compartida, PROD ni TEST aislado 5433, y no hubo
+  despliegue.
 - No se ejecutó E2E de navegador, suite completa ni verificación independiente
   de otro modelo (la auditoría técnica fue un subagente del mismo modelo y
   proveedor).

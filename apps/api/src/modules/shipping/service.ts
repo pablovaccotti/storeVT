@@ -199,10 +199,12 @@ export async function getShippingAdmin(
   await requireStore(repo, tenantId, storeId);
   const [config, zones, rules, carriers] = await Promise.all([
     repo.findConfig(storeId),
-    repo.listZones(storeId),
-    typeof repo.listRateRules === 'function' ? repo.listRateRules(storeId) : Promise.resolve([]),
+    repo.listZones(storeId, tenantId),
+    typeof repo.listRateRules === 'function'
+      ? repo.listRateRules(storeId, tenantId)
+      : Promise.resolve([]),
     typeof repo.listCarrierConfigs === 'function'
-      ? repo.listCarrierConfigs(storeId)
+      ? repo.listCarrierConfigs(storeId, tenantId)
       : Promise.resolve([]),
   ]);
   return {
@@ -499,10 +501,10 @@ function mergeRateRuleData(
   input: ShippingRateRuleUpdateInput,
 ): ShippingRateRuleData {
   return {
-    zoneId: input.zoneId,
-    method: input.method,
-    name: input.name,
-    strategy: input.strategy,
+    zoneId: input.zoneId === undefined ? existing.zoneId : input.zoneId,
+    method: input.method === undefined ? existing.method : input.method,
+    name: input.name === undefined ? existing.name : input.name,
+    strategy: input.strategy === undefined ? existing.strategy : input.strategy,
     carrierCode: input.carrierCode === undefined ? existing.carrierCode : input.carrierCode,
     basePrice: input.basePrice === undefined ? existing.basePrice : input.basePrice,
     pricePerKg: input.pricePerKg === undefined ? existing.pricePerKg : input.pricePerKg,
@@ -575,11 +577,11 @@ export async function updateShippingRateRule(
     if (!existing) {
       throw new AppError(404, 'NOT_FOUND', 'Recurso no encontrado');
     }
-    const zone = await repo.findZoneInTx(tx, tenantId, storeId, input.zoneId);
+    const merged = mergeRateRuleData(rateRuleDataFromShape(existing), input);
+    const zone = await repo.findZoneInTx(tx, tenantId, storeId, merged.zoneId);
     if (!zone) {
       throw new AppError(404, 'NOT_FOUND', 'Recurso no encontrado');
     }
-    const merged = mergeRateRuleData(rateRuleDataFromShape(existing), input);
     const validation = shippingRateRuleInputSchema.safeParse(merged);
     if (!validation.success) {
       throw new AppError(

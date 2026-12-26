@@ -43,13 +43,27 @@ interface ProductForm {
   variants: VariantForm[];
 }
 
-function optionalInt(value: string): number | null {
+export function optionalInt(value: string, max: number): number | null {
   const trimmed = value.trim();
   if (trimmed === '') {
     return null;
   }
   const parsed = Number(trimmed);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed) || parsed < 1 || parsed > max) {
+    throw new Error(`Ingresá un entero entre 1 y ${max}`);
+  }
+  return parsed;
+}
+
+export function validateOptionalInt(value: string, max: number): true | string {
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    return true;
+  }
+  const parsed = Number(trimmed);
+  return /^\d+$/.test(trimmed) && Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= max
+    ? true
+    : `Ingresá un entero entre 1 y ${max}`;
 }
 
 const PRICE_PATTERN = /^\d{1,10}(\.\d{1,2})?$/;
@@ -225,10 +239,10 @@ export function ProductFormPage() {
           brand: values.brand || null,
           status: values.status,
           categoryIds,
-          weightGrams: optionalInt(values.weightGrams),
-          heightMm: optionalInt(values.heightMm),
-          widthMm: optionalInt(values.widthMm),
-          depthMm: optionalInt(values.depthMm),
+          weightGrams: optionalInt(values.weightGrams, 1_000_000),
+          heightMm: optionalInt(values.heightMm, 3000),
+          widthMm: optionalInt(values.widthMm, 3000),
+          depthMm: optionalInt(values.depthMm, 3000),
           specialHandling: values.specialHandling === '' ? null : values.specialHandling,
         });
         // Variantes: actualizar existentes, crear nuevas, eliminar quitadas.
@@ -291,10 +305,10 @@ export function ProductFormPage() {
           brand: values.brand || null,
           status: values.status,
           categoryIds,
-          weightGrams: optionalInt(values.weightGrams),
-          heightMm: optionalInt(values.heightMm),
-          widthMm: optionalInt(values.widthMm),
-          depthMm: optionalInt(values.depthMm),
+          weightGrams: optionalInt(values.weightGrams, 1_000_000),
+          heightMm: optionalInt(values.heightMm, 3000),
+          widthMm: optionalInt(values.widthMm, 3000),
+          depthMm: optionalInt(values.depthMm, 3000),
           specialHandling: values.specialHandling === '' ? null : values.specialHandling,
           variants: values.variants.map((variant, index) => {
             const parsed = parseAttributes(
@@ -425,17 +439,37 @@ export function ProductFormPage() {
               requieren peso o volumen no se cotizan y el checkout muestra un error controlado.
             </p>
             <div className="mt-3 grid gap-3 md:grid-cols-3">
-              <Field label="Peso (gramos)">
-                <TextInput inputMode="numeric" {...register('weightGrams')} />
+              <Field label="Peso (gramos)" error={errors.weightGrams?.message}>
+                <TextInput
+                  inputMode="numeric"
+                  {...register('weightGrams', {
+                    validate: (value) => validateOptionalInt(value, 1_000_000),
+                  })}
+                />
               </Field>
-              <Field label="Alto (mm)">
-                <TextInput inputMode="numeric" {...register('heightMm')} />
+              <Field label="Alto (mm)" error={errors.heightMm?.message}>
+                <TextInput
+                  inputMode="numeric"
+                  {...register('heightMm', {
+                    validate: (value) => validateOptionalInt(value, 3000),
+                  })}
+                />
               </Field>
-              <Field label="Ancho (mm)">
-                <TextInput inputMode="numeric" {...register('widthMm')} />
+              <Field label="Ancho (mm)" error={errors.widthMm?.message}>
+                <TextInput
+                  inputMode="numeric"
+                  {...register('widthMm', {
+                    validate: (value) => validateOptionalInt(value, 3000),
+                  })}
+                />
               </Field>
-              <Field label="Profundidad (mm)">
-                <TextInput inputMode="numeric" {...register('depthMm')} />
+              <Field label="Profundidad (mm)" error={errors.depthMm?.message}>
+                <TextInput
+                  inputMode="numeric"
+                  {...register('depthMm', {
+                    validate: (value) => validateOptionalInt(value, 3000),
+                  })}
+                />
               </Field>
               <Field label="Tratamiento especial">
                 <select

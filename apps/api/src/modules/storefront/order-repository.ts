@@ -90,7 +90,7 @@ export function createOrderRepository(db: PrismaClient) {
       });
     },
     findShipmentSummary(orderId: string) {
-      return db.shipment.findUnique({
+      return db.shipment.findFirst({
         where: { orderId },
         select: {
           status: true,

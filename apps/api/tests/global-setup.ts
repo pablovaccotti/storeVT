@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from 'pg';
 import type { TestDatabaseIdentity } from '../src/lib/test-db-harness.js';
-import { resolveTestDatabaseTarget, testDbLockMarker, testGuardMarker } from './test-db.js';
+import {
+  expectedSchemaForProfile,
+  resolveTestDatabaseTarget,
+  type TestDatabaseProfile,
+  testDbLockMarker,
+  testGuardMarker,
+} from './test-db.js';
 import { reportInterruptedFixtureManifests } from './test-fixtures.js';
 import {
   TEST_DB_ACTIVE_LOCK_OBJECT_ID,
@@ -12,10 +18,7 @@ import {
   TEST_DB_LOCK_CLASS_ID,
 } from './test-db-pool.js';
 
-const EXPECTED_PUBLIC_TABLES = 32;
-const EXPECTED_MIGRATIONS = 24;
-
-function clusterIdentifier(profile: 'local-isolated' | 'ci-ephemeral', containerId: string | null) {
+function clusterIdentifier(profile: TestDatabaseProfile, containerId: string | null) {
   const command =
     profile === 'local-isolated'
       ? [
@@ -129,6 +132,7 @@ export default async function globalSetup({
   }
 
   const target = resolveTestDatabaseTarget();
+  const expectedSchema = expectedSchemaForProfile(target.profile);
   reportInterruptedFixtureManifests();
   const serviceIdentifier = clusterIdentifier(target.profile, target.ciServiceContainerId);
   if (
@@ -217,12 +221,12 @@ export default async function globalSetup({
     const counts = schema.rows[0];
     if (
       !counts ||
-      Number(counts.migrations) !== EXPECTED_MIGRATIONS ||
+      Number(counts.migrations) !== expectedSchema.migrations ||
       Number(counts.incomplete) !== 0 ||
-      Number(counts.tables) !== EXPECTED_PUBLIC_TABLES
+      Number(counts.tables) !== expectedSchema.publicTables
     ) {
       throw new Error(
-        `El esquema TEST no coincide con las ${EXPECTED_MIGRATIONS} migraciones y ${EXPECTED_PUBLIC_TABLES} tablas esperadas`,
+        `El esquema TEST no coincide con las ${expectedSchema.migrations} migraciones y ${expectedSchema.publicTables} tablas esperadas`,
       );
     }
     const leftovers = await client.query<{ tenants: string; users: string }>(

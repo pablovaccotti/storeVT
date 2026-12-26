@@ -1,3 +1,4 @@
+import { createCipheriv, randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   carrierConfigInputSchema,
@@ -323,6 +324,30 @@ describe('validación B7', () => {
     expect(
       shippingRateRuleInputSchema.safeParse({
         ...rateBase,
+        strategy: 'WEIGHT_RANGE',
+        basePrice: '10.00',
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...rateBase,
+        strategy: 'WEIGHT_RANGE',
+        basePrice: '10.00',
+        minWeightGrams: 1000,
+      }).success,
+    ).toBe(false);
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...rateBase,
+        strategy: 'WEIGHT_RANGE',
+        basePrice: '10.00',
+        minWeightGrams: 1000,
+        maxWeightGrams: 2000,
+      }).success,
+    ).toBe(true);
+    expect(
+      shippingRateRuleInputSchema.safeParse({
+        ...rateBase,
         carrierCode: 'andreani',
         basePrice: '0.00',
       }).success,
@@ -424,5 +449,66 @@ describe('credenciales de transportista', () => {
       }),
     ).toMatchObject({ configured: true, credentialsSaved: true });
     expect(adapter.verifyWebhook({}, '')).toBe(false);
+  });
+
+  it('solo acepta claves de 32 bytes en hexadecimal o Base64 canónico', () => {
+    vi.stubEnv(CARRIER_CREDENTIALS_ENV, 'a'.repeat(63));
+    expect(readCarrierKey()).toBeNull();
+    vi.stubEnv(CARRIER_CREDENTIALS_ENV, Buffer.alloc(31, 1).toString('base64'));
+    expect(readCarrierKey()).toBeNull();
+    vi.stubEnv(CARRIER_CREDENTIALS_ENV, Buffer.alloc(32, 1).toString('base64'));
+    expect(readCarrierKey()).toEqual(Buffer.alloc(32, 1));
+    // Base64 sin padding: Buffer.from la decodificaba a 32 bytes, pero no es canónica.
+    vi.stubEnv(CARRIER_CREDENTIALS_ENV, Buffer.alloc(32, 1).toString('base64').replace(/=+$/, ''));
+    expect(readCarrierKey()).toBeNull();
+    vi.stubEnv(CARRIER_CREDENTIALS_ENV, `${Buffer.alloc(32, 1).toString('base64')}*`);
+    expect(readCarrierKey()).toBeNull();
+  });
+
+  it('rechaza cifrado alterado, formato inválido y valores no textuales sin filtrar secretos', () => {
+    vi.stubEnv(CARRIER_CREDENTIALS_ENV, 'b'.repeat(64));
+    const ciphertext = encryptCarrierCredentials({ usuario: 'demo', clave: 'secreto' });
+    const [version, iv, tag, data] = ciphertext.split(':');
+
+    const tamperedData = `${data.slice(0, -2)}${data.endsWith('AA') ? 'BB' : 'AA'}`;
+    const tamperedTag = `${tag.slice(0, -2)}${tag.endsWith('AA') ? 'BB' : 'AA'}`;
+    for (const broken of [
+      `v2:${iv}:${tag}:${data}`,
+      `v1::${tag}:${data}`,
+      `v1:${Buffer.alloc(11).toString('base64')}:${tag}:${data}`,
+      `v1:${iv}:${Buffer.alloc(15).toString('base64')}:${data}`,
+      `v1:${iv}:${tag}:`,
+      `v1:${iv}:${tag}:${tamperedData}`,
+      `v1:${iv}:${tamperedTag}:${data}`,
+      `v1:${iv.slice(0, -1)}:${tag}:${data}`,
+    ]) {
+      let message = '';
+      try {
+        decryptCarrierCredentials(broken);
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).not.toBe('');
+      expect(message).not.toContain('secreto');
+      expect(message).not.toContain(data);
+    }
+
+    const tamperedBytes = Buffer.from(data, 'base64');
+    tamperedBytes[0] = tamperedBytes[0]! ^ 1;
+    const tampered = `${version}:${iv}:${tag}:${tamperedBytes.toString('base64')}`;
+    expect(() => decryptCarrierCredentials(tampered)).toThrow('No se pudieron descifrar');
+
+    const rawKey = Buffer.from('b'.repeat(64), 'hex');
+    const rawIv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', rawKey, rawIv);
+    const payload = Buffer.concat([cipher.update(JSON.stringify({ token: 123 }), 'utf8'), cipher.final()]);
+    const nonText = [
+      'v1',
+      rawIv.toString('base64'),
+      cipher.getAuthTag().toString('base64'),
+      payload.toString('base64'),
+    ].join(':');
+    expect(() => decryptCarrierCredentials(nonText)).toThrow('Credenciales descifradas inválidas');
+    expect(() => encryptCarrierCredentials({ token: 123 as unknown as string })).toThrow();
   });
 });

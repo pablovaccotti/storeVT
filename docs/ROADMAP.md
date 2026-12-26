@@ -18,8 +18,12 @@
 > validado el 2026-12-19, reutilizado para la suite completa del 2026-12-21
 > tras el cierre D58 y recibió la migración B7 el 2026-12-22 (24/24 migraciones,
 > 32 tablas); las pruebas focalizadas B7 se reejecutaron el 2026-12-25
-> (evidencia en `docs/PROGRESS.md`). No se tocaron DEV, TEST compartida ni PROD
-> en esa verificación.
+> (evidencia en `docs/PROGRESS.md`). La migración de pertenencia
+> `20261225120000_b7_shipping_ownership_constraints` fue alineada con Prisma y
+> validada desde cero ese mismo día solo en un PostgreSQL 16.15 aislado y
+> descartable (25/25 migraciones, 7 FKs compuestas, 4 índices únicos, 88/88
+> tests de integración y 9/9 tests del guard; luego 10/10). No se aplicó a DEV,
+> TEST compartida, PROD ni TEST aislado 5433, y no hubo despliegue.
 
 Leyenda de estado: `pendiente` · `en curso` · `verificada` (solo con pruebas
 ejecutadas y criterio de salida cumplido).
@@ -41,7 +45,7 @@ ejecutadas y criterio de salida cumplido).
 | Fase 4 — Web pública                           | `en curso`                         | 4a verificada; 4b (theming controlado) implementada localmente y probada; E2E de navegador pendiente.                                                                                     |
 | Fase 5 — Checkout, pedidos y recupero          | `en curso`                         | B5.0–B5.2c y B5.4a/B5.4b cerrados o verificados; B5.3 parcial y B5.4c con proveedor/scheduler/E2E pendientes.                                                                             |
 | Fase 6 — Pagos y ciclo de vida                 | `pendiente`                        | Sin código de cobro; Mercado Pago diseñado en D19.                                                                                                                                        |
-| Fase 7 — Envíos, promociones y panel comercial | `en curso`                         | Zonas/retiro, cobertura, B7 logística/tarifas/transportistas pendientes y B7.3a–f implementados; faltan cupones, integración real de transportistas, tarifas reales/E2E y panel completo. |
+| Fase 7 — Envíos, promociones y panel comercial | `en curso`                         | Zonas/retiro, cobertura, B7 logística/tarifas/transportistas implementados localmente y alineación Prisma/SQL completada; migración de pertenencia validada solo en PostgreSQL 16.15 aislado (no desplegada) y B7.3a–f implementados; faltan validación de datos históricos y despliegue, cupones, B7.4 tarifas/zonas comerciales reales, integraciones reales de transportistas, suite completa y E2E. |
 | Fase 8 — Administración                        | `en curso`                         | Equipo, transferencia de propiedad, auditoría y al menos un OWNER (B8.1-R3) implementados y probados; faltan retención y E2E 9.                                                           |
 | Fase 9 — Endurecimiento y lanzamiento          | `pendiente`                        | Seguridad, rendimiento, backups externos, despliegue, monitoreo y checklist.                                                                                                              |
 | Dropi (dropshipping)                           | `no planificada / no implementada` | Solo objetivo comercial en `AGENTS.md`; sin arquitectura, decisión, código ni integración.                                                                                                |
@@ -70,6 +74,12 @@ ejecutadas y criterio de salida cumplido).
   Base usada para B5.4b, la suite API 678/678 del 2026-12-13, la validación
   H1/H2/H3, B8.1-R3, pagos manuales D55 y las pruebas focalizadas B7 del
   2026-12-25.
+- **Validación PostgreSQL aislada y descartable (2026-12-25):** instancia
+  PostgreSQL 16.15 exclusiva en `127.0.0.1:5434/storevt_b7_validation`, aplicada
+  desde cero: **25/25 migraciones**, 32 tablas, 7 FKs compuestas, 4 índices
+  únicos, 7/7 casos SQL negativos rechazados y **88/88 tests de integración**.
+  El contenedor y volumen fueron eliminados; no es un entorno persistente ni se
+  tocaron DEV, TEST compartida, PROD o el TEST aislado 5433.
 - **DEV:** última evidencia documentada: 16/16 migraciones y 25 tablas (con
   `20261021130000_shipping_zones` aplicada mediante el commit `89aa6f5`). No se
   verificó DEV en esta actualización; las migraciones 17–19 no figuran como
@@ -372,10 +382,16 @@ inventario y alertas, reportes por períodos. Cálculos validados en servidor.
       admin 22/132 en serie y API focalizada en TEST aislado (5433; incluye
       allowlist de credenciales y archivos de checkout/order/envíos); typecheck,
       build y Prettier en verde. La migración B7 está aplicada solo en el TEST
-      aislado (24/24 migraciones, 32 tablas); DEV, TEST compartida y PROD no se
-      tocaron. Las integraciones reales de Andreani y Correo Argentino siguen
+      aislado 5433 (24/24 migraciones, 32 tablas); DEV, TEST compartida y PROD
+      no se tocaron. El 2026-12-25 se completó la alineación Prisma/SQL de la
+      migración de pertenencia `20261225120000_b7_shipping_ownership_constraints`
+      y se validó desde cero en PostgreSQL 16.15 aislado y descartable (25/25
+      migraciones, 7 FKs compuestas, 4 índices únicos, 7/7 pruebas SQL negativas
+      rechazadas, 88/88 tests de integración y guard 9/9, luego 10/10). Esa
+      migración no fue aplicada a ningún entorno persistente y no hubo
+      despliegue. Las integraciones reales de Andreani y Correo Argentino siguen
       pendientes (adaptadores etiquetados sin red); la suite completa de API y
-      el E2E no se ejecutaron.
+      el E2E no se ejecutaron en esta validación.
 - [ ] **B7.4 Datos comerciales reales y E2E**: cargar tarifas reales, definir
       zonas y ejecutar E2E de navegador con un pedido de prueba alcanzable.
       La migración `20261021130000_shipping_zones` ya está en DEV (16/16) y en
@@ -539,9 +555,14 @@ accidente en un commit de documentación:
 >
 > **Actualización 2026-12-25 (B7/D66):** el bloque de envíos (logística,
 > tarifas por reglas, transportistas pendientes, seguimiento manual y allowlist
-> de credenciales) quedó en commits locales B7, **sin push**; la migración 24
-> sigue aplicada solo en el TEST aislado 5433 y las integraciones reales, las
-> tarifas comerciales, la suite completa de API y el E2E siguen pendientes.
+> de credenciales) quedó en commits locales B7, **sin push**; B7 es local, la
+> migración 24 sigue aplicada solo en el TEST aislado 5433 y la migración de
+> constraints de propiedad B7 fue alineada con Prisma y validada únicamente en
+> un PostgreSQL 16.15 aislado y descartable (25/25, 7 FKs compuestas, 4 índices
+> únicos, 88/88 integración), sin aplicarse a DEV, TEST compartida, PROD ni 5433
+> y sin despliegue. B7.4 (tarifas/zonas comerciales reales), las integraciones
+> reales de Andreani y Correo Argentino, etiquetas/webhooks/sincronización
+> automática, la suite completa de API y el E2E siguen pendientes.
 
 - Modificados locales preexistentes: `.env.example`, `.opencode/agents/auditor.md`,
   `.opencode/agents/explorador.md`, `.opencode/agents/rapido.md`,

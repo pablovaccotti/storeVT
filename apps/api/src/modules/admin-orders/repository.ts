@@ -346,10 +346,11 @@ export function createAdminOrderRepository(db: PrismaClient) {
     findShipment(
       client: PrismaClient | Prisma.TransactionClient,
       tenantId: string,
+      storeId: string,
       orderId: string,
     ): Promise<AdminShipmentRow | null> {
       return client.shipment.findFirst({
-        where: { tenantId, orderId },
+        where: { tenantId, storeId, orderId },
         select: shipmentSelect,
       });
     },
@@ -380,11 +381,12 @@ export function createAdminOrderRepository(db: PrismaClient) {
     async updateShipment(
       tx: Prisma.TransactionClient,
       tenantId: string,
+      storeId: string,
       orderId: string,
       data: Prisma.ShipmentUpdateInput,
     ): Promise<AdminShipmentRow | null> {
       const existing = await tx.shipment.findFirst({
-        where: { tenantId, orderId },
+        where: { tenantId, storeId, orderId },
         select: { id: true },
       });
       if (!existing) {

@@ -8,7 +8,15 @@
 > de función del trigger, D54), 23 (configuración de pagos, D55) y 24 (envíos
 > B7, D66, aplicada el 2026-12-22 con backup/restore de verificación) solo se
 > aplicaron al TEST aislado; no hubo migraciones nuevas en D56, D57 ni D58.
-> El 2026-12-20, tras readiness/guardia de producción y correcciones de
+> El 2026-12-25 se completó localmente la implementación B7 y la alineación
+> Prisma/SQL de `20261225120000_b7_shipping_ownership_constraints`, validada
+> desde cero solo en un PostgreSQL 16.15 aislado y descartable: **25/25
+> migraciones**, 32 tablas, **7 FKs compuestas**, **4 índices únicos**, 7/7
+> pruebas SQL negativas rechazadas, **88/88 tests de integración** y guard de
+> base **9/9** (10/10 tras agregar cobertura de perfiles). No se modificaron
+> DEV, TEST compartida, PROD ni TEST aislado 5433, y no hubo despliegue. La
+> migración 25 sigue pendiente de validación de datos históricos, backup,
+> aplicación y rollback en cualquier entorno destino. El 2026-12-20, tras readiness/guardia de producción y correcciones de
 > auditoría D55 (D56), la suite completa de API pasó **57 archivos / 841
 > tests** en TEST aislado; admin **20/122** en serie, storefront **11/78** y
 > validación **68/68**. Luego de la actualización de dependencias con `npm
@@ -231,14 +239,21 @@ audit fix` sin `--force` (D57; sin cambios en `package.json`, schema ni
       5/5, shipping-distance 23/23, shipping-coverage-unit 6/6,
       admin-orders-unit 38/38, tenant-isolation 6/6), validation 74/74,
       storefront 11/78, admin 22/132 en serie, typecheck/build/Prettier.
-      Pendientes: integraciones reales de Andreani y Correo Argentino, suite
-      completa de API, E2E, tarifas/zonas comerciales reales (B7.4), aplicar la
-      migración 24 en DEV/TEST compartida/PROD y validar paridad entre
-      entornos.)
+      2026-12-25: implementación B7 completada localmente y alineación
+      Prisma/SQL cerrada; migración de pertenencia validada desde cero en
+      PostgreSQL 16.15 aislado y descartable (25/25 migraciones, 7 FKs
+      compuestas, 4 índices únicos, 7/7 pruebas SQL negativas, 88/88 tests de
+      integración y guard 9/9→10/10). Sin despliegue ni cambios en DEV/TEST
+      compartida/PROD/5433. Pendientes: validar datos históricos en el entorno
+      destino antes de aplicar la migración, definir backup/migración/rollback,
+      integraciones reales de Andreani y Correo Argentino, etiquetas, webhooks y
+      sincronización automática, suite completa de API, E2E de navegador,
+      tarifas/zonas comerciales reales (B7.4), aplicar las migraciones 24 y 25
+      con runbook y validar paridad entre entornos.)
 - [ ] B7.4 Cargar tarifas reales, definir zonas comerciales y ejecutar el E2E
       de navegador con un pedido de prueba de alcance verificable. La migración
       `20261021130000_shipping_zones` ya está aplicada en DEV (16/16) y en el
-      TEST aislado; la TEST compartida sigue en 15/15.
+      TEST aislado; la TEST compartida sigue en 19/19.
       (2026-11-25: DEV migrada con commit `89aa6f5`, backup restaurado y smoke
       tests 30/30; sin tarifas reales ni pedido creado.)
 - [ ] B7.3 Panel comercial: dashboard (ventas, pedidos, conversión,

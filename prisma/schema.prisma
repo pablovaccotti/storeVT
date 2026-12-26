@@ -125,6 +125,8 @@ model Store {
   shipments      Shipment[]
 
   @@unique([tenantId, slug])
+  // B7: destino de las FK compuestas de pertenencia tenant/tienda.
+  @@unique([tenantId, id])
   @@index([tenantId])
   @@map("stores")
 }
@@ -194,8 +196,8 @@ model ShippingRateRule {
   createdAt              DateTime     @default(now())
   updatedAt              DateTime     @updatedAt
   tenant                 Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  store                  Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  zone                   ShippingZone @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+  store                  Store        @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  zone                   ShippingZone @relation(fields: [tenantId, storeId, zoneId], references: [tenantId, storeId, id], onDelete: Cascade)
 
   @@index([storeId, zoneId, method, isActive])
   @@map("shipping_rate_rules")
@@ -213,7 +215,7 @@ model StoreCarrierConfig {
   configuredAt          DateTime?
   updatedAt             DateTime  @default(now()) @updatedAt
   tenant                Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  store                 Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  store                 Store     @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
 
   @@unique([storeId, provider])
   @@index([tenantId, storeId])
@@ -224,7 +226,7 @@ model Shipment {
   id                    String          @id @default(cuid())
   tenantId              String
   storeId               String
-  orderId               String          @unique
+  orderId               String
   method                String?
   carrierProvider       String?
   trackingCode          String?
@@ -237,10 +239,13 @@ model Shipment {
   createdAt             DateTime        @default(now())
   updatedAt             DateTime        @updatedAt
   tenant                Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  store                 Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  order                 Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  store                 Store           @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  order                 Order           @relation(fields: [tenantId, storeId, orderId], references: [tenantId, storeId, id], onDelete: Cascade)
   events                ShipmentEvent[]
 
+  // Un solo envío por pedido: el pedido es único y la FK compuesta obliga a
+  // compartir tenant y tienda con él.
+  @@unique([tenantId, storeId, orderId])
   @@index([tenantId, storeId, status])
   @@map("shipments")
 }
@@ -276,10 +281,12 @@ model ShippingZone {
   createdAt        DateTime             @default(now())
   updatedAt        DateTime             @updatedAt
   tenant           Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  store            Store                @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  store            Store                @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
   methods          ShippingZoneMethod[]
   rateRules        ShippingRateRule[]
 
+  // B7: destino de las FK compuestas de reglas tarifarias y pedidos.
+  @@unique([tenantId, storeId, id])
   @@unique([storeId, provinceCode, cityKey, postalCodePrefix], map: "shipping_zones_scope_key")
   @@index([tenantId, storeId], map: "shipping_zones_tenant_store_idx")
   @@index([storeId, isActive], map: "shipping_zones_store_active_idx")
@@ -844,7 +851,7 @@ model Order {
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
   tenant          Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  store           Store              @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  store           Store              @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
   cart            Cart               @relation(fields: [cartId], references: [id], onDelete: Restrict)
   checkout        CheckoutSession    @relation(fields: [checkoutId], references: [id], onDelete: Restrict)
   items           OrderItem[]
@@ -852,6 +859,8 @@ model Order {
   reservations    StockReservation[]
   shipment        Shipment?
 
+  // B7: destino de la FK compuesta de pertenencia de envíos.
+  @@unique([tenantId, storeId, id])
   @@unique([tenantId, number])
   @@index([storeId, status])
   @@index([ownerKey])

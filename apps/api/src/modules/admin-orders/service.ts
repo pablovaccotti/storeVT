@@ -870,7 +870,7 @@ async function ensureShipmentForMutation(
   row: AdminOrderMutationRow,
   actorUserId: string,
 ) {
-  const existing = await repo.findShipment(tx, row.tenantId, row.id);
+  const existing = await repo.findShipment(tx, row.tenantId, row.storeId, row.id);
   if (existing) {
     return existing;
   }
@@ -893,7 +893,9 @@ async function ensureShipmentForMutation(
     source: 'admin',
     method: row.shippingMethod,
   });
-  return repo.findShipment(tx, row.tenantId, row.id).then((current) => current ?? created);
+  return repo
+    .findShipment(tx, row.tenantId, row.storeId, row.id)
+    .then((current) => current ?? created);
 }
 
 // Gestión administrativa manual del envío: datos de despacho y seguimiento.
@@ -928,7 +930,13 @@ export async function updateAdminShipment(
     }
     const hasFieldUpdate = Object.keys(data).length > 0;
     if (hasFieldUpdate) {
-      const updated = await repo.updateShipment(tx, tenantId, row.id, data);
+      const updated = await repo.updateShipment(
+        tx,
+        tenantId,
+        row.storeId,
+        row.id,
+        data,
+      );
       if (!updated) {
         staleOrder();
       }
@@ -989,7 +997,7 @@ export async function addAdminShipmentEvent(
       );
     }
     const occurredAt = input.occurredAt;
-    const updated = await repo.updateShipment(tx, tenantId, row.id, {
+    const updated = await repo.updateShipment(tx, tenantId, row.storeId, row.id, {
       status: input.status,
       ...(input.status === 'DISPATCHED' ? { shippedAt: occurredAt } : {}),
       ...(input.status === 'DELIVERED' ? { deliveredAt: occurredAt } : {}),
@@ -1024,13 +1032,16 @@ export async function ingestShipmentEvent(
   orderId: string,
   input: ShipmentEventInput & { source: 'PROVIDER' | 'WEBHOOK' },
 ): Promise<{ duplicate: boolean }> {
+  if (input.source !== 'PROVIDER' && input.source !== 'WEBHOOK') {
+    throw new AppError(422, 'SHIPMENT_SOURCE_INVALID', 'El origen del evento no es válido');
+  }
   try {
     return await repo.transaction(async (tx) => {
       const row = await repo.lockForMutation(tx, tenantId, orderId);
       if (!row) {
         notFound();
       }
-      const shipment = await repo.findShipment(tx, tenantId, row.id);
+      const shipment = await repo.findShipment(tx, tenantId, row.storeId, row.id);
       if (!shipment) {
         throw new AppError(404, 'SHIPMENT_NOT_FOUND', 'El pedido todavía no tiene un envío');
       }
@@ -1053,7 +1064,7 @@ export async function ingestShipmentEvent(
         );
       }
       const occurredAt = input.occurredAt;
-      await repo.updateShipment(tx, tenantId, row.id, {
+      await repo.updateShipment(tx, tenantId, row.storeId, row.id, {
         status: input.status,
         isManual: false,
         ...(input.status === 'DISPATCHED' && !shipment.shippedAt ? { shippedAt: occurredAt } : {}),

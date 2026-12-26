@@ -7,7 +7,7 @@ import {
   installFixtureHarness,
 } from './test-fixtures.js';
 import {
-  resolveTestDatabaseUrl,
+  resolveTestDatabaseTarget,
   TEST_DB_GUARD_ENV,
   TEST_DB_LOCK_ENV,
   TEST_DB_RUN_ID_ENV,
@@ -24,17 +24,23 @@ declare module 'vitest' {
 }
 
 if (process.env['TEST_DB_PROFILE'] || process.env['TEST_DATABASE_URL']) {
-  const testUrl = resolveTestDatabaseUrl();
+  const target = resolveTestDatabaseTarget();
+  const testUrl = target.url;
   const profile = process.env['TEST_DB_PROFILE'];
   const runId = inject('testDbRunId');
   const identity = inject('testDbIdentity');
   const controlBackendPid = inject('testDbControlPid');
-  if ((profile !== 'local-isolated' && profile !== 'ci-ephemeral') || !runId) {
+  if (
+    (profile !== 'local-isolated' &&
+      profile !== 'ci-ephemeral' &&
+      profile !== 'isolated-validation') ||
+    !runId
+  ) {
     throw new Error('El setup global de Vitest no confirmó la ejecución aislada de PostgreSQL');
   }
   if (
     !identity ||
-    identity.database !== 'ecommerce_saas_test' ||
+    identity.database !== target.database ||
     !Number.isInteger(controlBackendPid) ||
     controlBackendPid <= 0
   ) {

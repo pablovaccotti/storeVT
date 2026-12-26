@@ -272,12 +272,29 @@ async function loadCartLogistics(
   if (!cartId) {
     return [];
   }
+  const cartDelegate = (db as unknown as { cart?: { findFirst?: Function } }).cart;
   const delegate = (db as unknown as { cartItem?: { findMany?: Function } }).cartItem;
-  if (!delegate || typeof delegate.findMany !== 'function') {
-    return [];
+  if (
+    !cartDelegate ||
+    typeof cartDelegate.findFirst !== 'function' ||
+    !delegate ||
+    typeof delegate.findMany !== 'function'
+  ) {
+    throw new AppError(
+      503,
+      'SHIPPING_UNAVAILABLE',
+      'No se pudo cargar el carrito para cotizar el envío',
+    );
+  }
+  const cart = (await cartDelegate.findFirst({
+    where: { id: cartId, storeId },
+    select: { id: true },
+  })) as { id: string } | null;
+  if (!cart) {
+    throw new AppError(422, 'CART_INVALID', 'El carrito cambió: revisá la compra');
   }
   const rows = (await delegate.findMany({
-    where: { cartId, cart: { storeId } },
+    where: { cartId },
     select: {
       quantity: true,
       variant: {
@@ -333,7 +350,11 @@ async function loadRules(
     }
   ).shippingRateRule;
   if (!delegate || typeof delegate.findMany !== 'function') {
-    return map;
+    throw new AppError(
+      503,
+      'SHIPPING_UNAVAILABLE',
+      'No se pudieron cargar las tarifas de envío',
+    );
   }
   const rules = await delegate.findMany({
     where: { storeId, zoneId: { in: zoneIds }, isActive: true },
@@ -657,7 +678,11 @@ export async function readShippingQuoteSettings(
     }
   ).storeShippingConfig;
   if (!delegate || typeof delegate.findUnique !== 'function') {
-    return { quoteTtlMinutes: DEFAULT_SHIPPING_QUOTE_TTL_MINUTES };
+    throw new AppError(
+      503,
+      'SHIPPING_UNAVAILABLE',
+      'No se pudo leer la configuración de envío',
+    );
   }
   const row = await delegate.findUnique({
     where: { storeId },

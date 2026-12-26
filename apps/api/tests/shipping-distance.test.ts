@@ -87,6 +87,7 @@ function dbWith(zones: unknown[] = []) {
   return {
     storeShippingConfig: { findUnique: async () => null },
     shippingZone: { findMany: async () => zones },
+    shippingRateRule: { findMany: async () => [] },
   } as never;
 }
 

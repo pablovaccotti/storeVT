@@ -220,6 +220,15 @@ function validateRuleDraft(draft: RuleDraft): {
       return { error: maxWeightGrams.error };
     }
 
+    if (draft.strategy === 'WEIGHT_RANGE') {
+      if (minWeightGrams.value === null) {
+        return { error: 'El tramo de peso necesita un peso mínimo.' };
+      }
+      if (maxWeightGrams.value === null) {
+        return { error: 'El tramo de peso necesita un peso máximo.' };
+      }
+    }
+
     if (
       minWeightGrams.value !== null &&
       maxWeightGrams.value !== null &&

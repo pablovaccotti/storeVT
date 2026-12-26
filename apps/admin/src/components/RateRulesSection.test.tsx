@@ -210,6 +210,39 @@ describe('RateRulesSection', () => {
     expect(api.createShippingRateRule).not.toHaveBeenCalled();
   });
 
+  it('rechaza un tramo de peso sin ambos límites y lo acepta completo', async () => {
+    const user = userEvent.setup();
+    renderSection();
+
+    await user.type(screen.getByLabelText('Nombre de la tarifa'), 'Tramo');
+    await user.selectOptions(screen.getByLabelText('Estrategia'), 'WEIGHT_RANGE');
+    await user.type(screen.getByLabelText('Importe base (ARS)'), '50.00');
+    await user.click(screen.getByRole('button', { name: 'Crear tarifa' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'El tramo de peso necesita un peso mínimo.',
+    );
+
+    await user.type(screen.getByLabelText('Peso mínimo (gramos, opcional)'), '1000');
+    await user.click(screen.getByRole('button', { name: 'Crear tarifa' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'El tramo de peso necesita un peso máximo.',
+    );
+
+    await user.type(screen.getByLabelText('Peso máximo (gramos, opcional)'), '5000');
+    await user.click(screen.getByRole('button', { name: 'Crear tarifa' }));
+    await waitFor(() => expect(api.createShippingRateRule).toHaveBeenCalledTimes(1));
+    expect(api.createShippingRateRule).toHaveBeenCalledWith(
+      't1',
+      's1',
+      expect.objectContaining({
+        strategy: 'WEIGHT_RANGE',
+        basePrice: '50.00',
+        minWeightGrams: 1000,
+        maxWeightGrams: 5000,
+      }),
+    );
+  });
+
   it('no valida ni envía campos propios deshabilitados en una tarifa de transportista', async () => {
     const user = userEvent.setup();
     const { onChanged } = renderSection();

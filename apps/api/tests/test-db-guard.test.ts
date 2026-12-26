@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   assertTestDatabaseActive,
+  expectedSchemaForProfile,
   isAllowedTestDatabaseName,
   resolveTestDatabaseTarget,
   resolveTestDatabaseUrl,
   TEST_DATABASE_CONCURRENCY_NAME,
   TEST_DATABASE_RESERVED_NAME,
+  VALIDATION_DATABASE_NAME,
   TEST_DB_GUARD_ENV,
   TEST_DB_LOCK_ENV,
   TEST_DB_RUN_ID_ENV,
@@ -21,16 +23,24 @@ const runId = '93ee3b6b-1d92-4a1f-9f22-3a469e62e4e6';
 function databaseUrl(
   name = TEST_DATABASE_RESERVED_NAME,
   profile: TestDatabaseProfile = 'local-isolated',
-  host = profile === 'local-isolated' ? '127.0.0.1' : 'localhost',
-  port = profile === 'local-isolated' ? 5433 : 5432,
-  username = profile === 'local-isolated' ? 'tienda_test' : 'postgres',
+  host = profile === 'ci-ephemeral' ? 'localhost' : '127.0.0.1',
+  port = profile === 'local-isolated' ? 5433 : profile === 'isolated-validation' ? 5434 : 5432,
+  username =
+    profile === 'local-isolated'
+      ? 'tienda_test'
+      : profile === 'isolated-validation'
+        ? 'storevt_b7_user'
+        : 'postgres',
 ): string {
   return `postgresql://${username}:test-password@${host}:${port}/${name}?schema=public`;
 }
 
 function configuredEnv(
   profile: TestDatabaseProfile = 'local-isolated',
-  url = databaseUrl(TEST_DATABASE_RESERVED_NAME, profile),
+  url = databaseUrl(
+    profile === 'isolated-validation' ? VALIDATION_DATABASE_NAME : TEST_DATABASE_RESERVED_NAME,
+    profile,
+  ),
 ): NodeJS.ProcessEnv {
   return {
     TEST_DB_PROFILE: profile,
@@ -39,14 +49,16 @@ function configuredEnv(
     CI: profile === 'ci-ephemeral' ? 'true' : undefined,
     GITHUB_ACTIONS: profile === 'ci-ephemeral' ? 'true' : undefined,
     [TEST_DB_CI_SERVICE_CONTAINER_ID_ENV]:
-      profile === 'ci-ephemeral' ? '0123456789abcdef0123456789abcdef' : undefined,
-    [TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV]: profile === 'ci-ephemeral' ? '123456789' : undefined,
+      profile !== 'local-isolated' ? '0123456789abcdef0123456789abcdef' : undefined,
+    [TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV]:
+      profile !== 'local-isolated' ? '123456789' : undefined,
   };
 }
 
 describe('guardia de perfiles de base de pruebas', () => {
   it('reconoce solo los nombres de base permitidos', () => {
     expect(isAllowedTestDatabaseName(TEST_DATABASE_RESERVED_NAME)).toBe(true);
+    expect(isAllowedTestDatabaseName(VALIDATION_DATABASE_NAME)).toBe(true);
     expect(isAllowedTestDatabaseName(TEST_DATABASE_CONCURRENCY_NAME)).toBe(false);
     expect(isAllowedTestDatabaseName('ecommerce_saas_dev')).toBe(false);
     expect(isAllowedTestDatabaseName('ecommerce_saas_test_extra')).toBe(false);
@@ -59,15 +71,38 @@ describe('guardia de perfiles de base de pruebas', () => {
     ).toThrow(/TEST_DATABASE_URL no está definida/);
   });
 
-  it('acepta los perfiles locales y efímeros solo en su contexto', () => {
+  it('acepta los perfiles locales, efímeros y de validación solo en su contexto', () => {
     expect(resolveTestDatabaseTarget(configuredEnv()).profile).toBe('local-isolated');
     expect(resolveTestDatabaseTarget(configuredEnv('ci-ephemeral')).profile).toBe('ci-ephemeral');
+    const isolatedTarget = resolveTestDatabaseTarget(configuredEnv('isolated-validation'));
+    expect(isolatedTarget).toMatchObject({
+      profile: 'isolated-validation',
+      host: '127.0.0.1',
+      port: 5434,
+      username: 'storevt_b7_user',
+      database: VALIDATION_DATABASE_NAME,
+    });
     expect(() =>
       resolveTestDatabaseTarget({
         ...configuredEnv('ci-ephemeral'),
         GITHUB_ACTIONS: undefined,
       }),
     ).toThrow(/GitHub Actions/);
+  });
+
+  it('mantiene expectativas de esquema separadas por perfil', () => {
+    expect(expectedSchemaForProfile('local-isolated')).toEqual({
+      migrations: 24,
+      publicTables: 32,
+    });
+    expect(expectedSchemaForProfile('ci-ephemeral')).toEqual({
+      migrations: 25,
+      publicTables: 32,
+    });
+    expect(expectedSchemaForProfile('isolated-validation')).toEqual({
+      migrations: 25,
+      publicTables: 32,
+    });
   });
 
   it('exige que CI quede anclado al servicio efímero y a su identidad PostgreSQL', () => {
@@ -84,6 +119,37 @@ describe('guardia de perfiles de base de pruebas', () => {
         [TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV]: undefined,
       }),
     ).toThrow(/identidad verificada/);
+  });
+
+  it('ancla la validación aislada a su base, puerto, usuario y clúster', () => {
+    const env = configuredEnv('isolated-validation');
+    expect(() =>
+      resolveTestDatabaseTarget({
+        ...env,
+        [TEST_DB_CI_SERVICE_CONTAINER_ID_ENV]: undefined,
+      }),
+    ).toThrow(/identidad verificada/);
+    expect(() =>
+      resolveTestDatabaseTarget({
+        ...env,
+        [TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV]: undefined,
+      }),
+    ).toThrow(/identidad verificada/);
+    for (const url of [
+      databaseUrl(VALIDATION_DATABASE_NAME, 'isolated-validation', '127.0.0.1', 5433),
+      databaseUrl(VALIDATION_DATABASE_NAME, 'isolated-validation', '127.0.0.1', 5434, 'tienda_test'),
+      databaseUrl(VALIDATION_DATABASE_NAME, 'isolated-validation', '127.0.0.1', 5434, 'postgres'),
+      databaseUrl(TEST_DATABASE_RESERVED_NAME, 'isolated-validation'),
+      databaseUrl(VALIDATION_DATABASE_NAME, 'local-isolated', '127.0.0.1', 5433, 'tienda_test'),
+    ]) {
+      expect(() =>
+        resolveTestDatabaseTarget({
+          ...env,
+          TEST_DATABASE_URL: url,
+          DATABASE_URL: url,
+        }),
+      ).toThrow();
+    }
   });
 
   it('rechaza endpoint remoto, credenciales o esquema que no correspondan al perfil', () => {

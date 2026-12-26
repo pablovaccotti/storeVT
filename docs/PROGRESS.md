@@ -1,5 +1,80 @@
 # Bitácora de progreso
 
+## 2026-12-25 - B7: validación PostgreSQL aislada, alineación Prisma/SQL y cierre local
+
+- **Alcance**: cierre local de B7 con la migración de pertenencia alineada entre
+  `prisma/schema.prisma` y SQL, y validada en un PostgreSQL 16.15 aislado y
+  descartable. No se modificaron DEV, TEST compartida, PROD ni TEST aislado
+  anterior `5433`; no se ejecutó despliegue. El contenedor y volumen efímeros de
+  validación fueron eliminados al terminar.
+- **Alineación Prisma/SQL completada**: `Store`, `Order`, `ShippingZone`,
+  `ShippingRateRule`, `StoreCarrierConfig` y `Shipment` representan las claves
+  compuestas y relaciones de pertenencia; la migración local
+  `20261225120000_b7_shipping_ownership_constraints` reemplaza las FKs simples
+  por las compuestas con `ON DELETE CASCADE` y `ON UPDATE CASCADE`, manteniendo
+  la unicidad de propiedad de pedidos y envíos.
+- **Validación en PostgreSQL 16.15 aislado** (`127.0.0.1:5434/storevt_b7_validation`,
+  base vacía): **25/25 migraciones aplicadas desde cero**, 32 tablas públicas y
+  25 registros en `_prisma_migrations`. Se verificaron **7 FKs compuestas** y
+  **4 índices únicos**; las 7 FKs simples reemplazadas y el índice
+  `shipments_orderId_key` están ausentes. Las **7/7 pruebas SQL negativas**
+  fueron rechazadas por el constraint esperado (0 filas parciales) y el caso
+  positivo completo fue aceptado. El perfil de test `isolated-validation` quedó
+  fijado a host/puerto/usuario/base e identidad verificada de clúster y
+  contenedor, sin secretos en el repositorio.
+- **Pruebas de integración ejecutadas**: **88/88** en el PostgreSQL aislado
+  (`order`, `admin-orders` y `shipping-admin`: 3 archivos/58 tests; `checkout` y
+  `tenant-isolation`: 2 archivos/30 tests). Guard de base de datos: **9/9**
+  durante la validación; tras agregar cobertura de expectativas de esquema por
+  perfil, el archivo quedó **10/10**. Se preservó `local-isolated` en 24
+  migraciones y se dejó `ci-ephemeral`/`isolated-validation` en 25.
+- **Verificación final**: `npx prisma validate --config prisma.config.ts`,
+  `npm run typecheck --workspaces --if-present` y `git diff --check` en los
+  archivos afectados, sin errores. No se repitió la suite de integración porque
+  el único cambio posterior fue documental y de expectativas de test sin impacto
+  en el esquema validado.
+- **No ejecutado / pendiente**: la migración 25 no fue aplicada a DEV, TEST
+  compartida, PROD ni a la TEST aislada 5433; validar datos históricos en el
+  entorno destino antes de aplicarla, definir y ejecutar backup/migración/
+  rollback, cargar zonas y tarifas comerciales reales (B7.4), integrar realmente
+  Andreani y Correo Argentino, implementar etiquetas/webhooks/sincronización
+  automática pendientes y ejecutar E2E de navegador. B7 sigue siendo local y no
+  está desplegado ni listo para producción.
+
+## 2026-12-25 - Remediación consolidada de auditoría B7
+
+- **Alcance**: correcciones locales sobre código, tests, documentación y una
+  migración SQL aditiva de integridad; sin ejecutar SQL/migraciones, sin tocar
+  DEV, TEST compartida, PROD, `.env`, seeds, secretos ni el archivo raíz `{`.
+- **Correcciones**:
+  - Clave y cifrado de transportistas con Base64 canónico estricto, longitudes
+    exactas de IV/tag/cifrado, rechazo de valores no textuales y errores
+    controlados sin filtrar secretos.
+  - Logística de carrito con falla cerrada: verifica existencia y pertenencia
+    del carrito a la tienda, exige delegados y no confunde fallos con carrito
+    vacío ni cotiza reglas sin cargarlas.
+  - Reglas tarifarias: `WEIGHT_RANGE` exige rango de peso coherente en Zod y UI,
+    el servicio conserva campos base omitidos, valida el estado fusionado y
+    audita dentro de la transacción. Consultas de reglas, transportistas y
+    zonas filtran por tenant; configuración de transportista ajena no se pisa.
+  - Envíos administrativos acotados por tenant/tienda/pedido y validación de
+    origen en la ingesta interna; sin ruta externa nueva.
+  - `ProductFormPage` deja de convertir en `null` entradas logísticas inválidas.
+  - Migración local `20261225120000_b7_shipping_ownership_constraints`: claves
+    compuestas y FKs de pertenencia tenant/tienda/zona/pedido. En esta entrada
+    quedó sin aplicar ni verificar; fue validada posteriormente solo en
+    PostgreSQL aislado descartable (ver entrada 2026-12-25 posterior). No se
+    aplicó a DEV, TEST compartida, PROD ni TEST aislado 5433; requiere backup y
+    runbook para entornos persistentes.
+- **Verificación local ejecutada**: validation 1 archivo/74 tests; admin 6
+  archivos/30 tests focalizados; API unitaria sin DB 8 archivos/108 tests
+  (config temporal sin globalSetup); typecheck OK en 5 workspaces; build OK en
+  los 5 (solo avisos no bloqueantes de zod y tamaño de bundle). No se
+  ejecutaron suites de integración contra PostgreSQL ni E2E.
+- **Pendientes**: aplicar/verificar migraciones en entornos autorizados,
+  integración real de Andreani/Correo Argentino, tarifas/zonas comerciales
+  reales (B7.4), suíte completa API y E2E de navegador.
+
 ## 2026-12-25 - B7: allowlist de credenciales, doble envío y verificación focalizada
 
 - **Alcance**: cierre de los pendientes verificables de B7 sobre el WIP local,
@@ -17,8 +92,11 @@
     `confirmingRef` para impedir doble `createOrder` antes de que React aplique
     el estado deshabilitado; el test de doble clic pasó.
   - Se limpiaron dos manifiestos de fixtures huérfanos dejados por una corrida
-    API concurrente interrumpida (47 filas eliminadas, 0 ausentes) únicamente en
-    el TEST aislado 5433; no quedaron manifiestos pendientes.
+    API concurrente interrumpida (47 filas eliminadas, 0 ausentes; `runId`
+    histórico `af2fb0a6-9e14-4c78-8f22-9c4cac8fca4b`) únicamente en el TEST
+    aislado 5433. Los IDs y manifiestos ya no existen para inspección, por lo
+    que la procedencia de esas 47 filas es **NO VERIFICABLE**; no se repitió
+    ninguna limpieza ni se tocó base alguna durante esta remediación.
 - **Pruebas ejecutadas**:
   - API contra TEST aislado 5433, cada archivo en proceso separado y en serie:
     `shipping-rules-unit` 11/11, `shipping-config` 12/12, `shipping-settings`

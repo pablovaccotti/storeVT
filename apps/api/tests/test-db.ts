@@ -1,5 +1,6 @@
 export const TEST_DATABASE_RESERVED_NAME = 'ecommerce_saas_test';
 export const TEST_DATABASE_CONCURRENCY_NAME = 'ecommerce_saas_concurrency_test';
+export const VALIDATION_DATABASE_NAME = 'storevt_b7_validation';
 
 export const TEST_DB_PROFILE_ENV = 'TEST_DB_PROFILE';
 export const TEST_DB_GUARD_ENV = 'TEST_DB_GUARD';
@@ -8,7 +9,23 @@ export const TEST_DB_LOCK_ENV = 'TEST_DB_LOCK';
 export const TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV = 'TEST_DB_EXPECTED_SYSTEM_IDENTIFIER';
 export const TEST_DB_CI_SERVICE_CONTAINER_ID_ENV = 'TEST_DB_CI_SERVICE_CONTAINER_ID';
 
-export type TestDatabaseProfile = 'local-isolated' | 'ci-ephemeral';
+export type TestDatabaseProfile = 'local-isolated' | 'ci-ephemeral' | 'isolated-validation';
+
+const EXPECTED_SCHEMA_BY_PROFILE: Record<
+  TestDatabaseProfile,
+  { migrations: number; publicTables: number }
+> = {
+  'local-isolated': { migrations: 24, publicTables: 32 },
+  'ci-ephemeral': { migrations: 25, publicTables: 32 },
+  'isolated-validation': { migrations: 25, publicTables: 32 },
+};
+
+export function expectedSchemaForProfile(profile: TestDatabaseProfile): {
+  migrations: number;
+  publicTables: number;
+} {
+  return EXPECTED_SCHEMA_BY_PROFILE[profile];
+}
 
 export interface TestDatabaseTarget {
   profile: TestDatabaseProfile;
@@ -24,13 +41,32 @@ export interface TestDatabaseTarget {
 
 const PROFILE_TARGETS: Record<
   TestDatabaseProfile,
-  { host: string; port: number; username: string }
+  { host: string; port: number; username: string; database: string }
 > = {
-  'local-isolated': { host: '127.0.0.1', port: 5433, username: 'tienda_test' },
-  'ci-ephemeral': { host: 'localhost', port: 5432, username: 'postgres' },
+  'local-isolated': {
+    host: '127.0.0.1',
+    port: 5433,
+    username: 'tienda_test',
+    database: TEST_DATABASE_RESERVED_NAME,
+  },
+  'ci-ephemeral': {
+    host: 'localhost',
+    port: 5432,
+    username: 'postgres',
+    database: TEST_DATABASE_RESERVED_NAME,
+  },
+  'isolated-validation': {
+    host: '127.0.0.1',
+    port: 5434,
+    username: 'storevt_b7_user',
+    database: VALIDATION_DATABASE_NAME,
+  },
 };
 
-const ALLOWED_TEST_DATABASE_NAMES = [TEST_DATABASE_RESERVED_NAME] as const;
+const ALLOWED_TEST_DATABASE_NAMES = [
+  TEST_DATABASE_RESERVED_NAME,
+  VALIDATION_DATABASE_NAME,
+] as const;
 
 export function isAllowedTestDatabaseName(name: string): boolean {
   return ALLOWED_TEST_DATABASE_NAMES.includes(name as (typeof ALLOWED_TEST_DATABASE_NAMES)[number]);
@@ -62,10 +98,12 @@ export function parseDatabaseName(raw: string, label: string): string {
 }
 
 function parseProfile(value: string | undefined): TestDatabaseProfile {
-  if (value === 'local-isolated' || value === 'ci-ephemeral') {
+  if (value === 'local-isolated' || value === 'ci-ephemeral' || value === 'isolated-validation') {
     return value;
   }
-  throw new Error('TEST_DB_PROFILE debe ser local-isolated o ci-ephemeral');
+  throw new Error(
+    'TEST_DB_PROFILE debe ser local-isolated, ci-ephemeral o isolated-validation',
+  );
 }
 
 export function resolveTestDatabaseTarget(
@@ -108,11 +146,8 @@ export function resolveTestDatabaseTarget(
     throw new Error('TEST_DATABASE_URL no coincide con el perfil TEST explícito');
   }
 
-  if (profile === 'local-isolated' && database !== TEST_DATABASE_RESERVED_NAME) {
-    throw new Error('local-isolated solo admite ecommerce_saas_test');
-  }
-  if (profile === 'ci-ephemeral' && database !== TEST_DATABASE_RESERVED_NAME) {
-    throw new Error('ci-ephemeral solo admite ecommerce_saas_test');
+  if (database !== expected.database) {
+    throw new Error(`${profile} solo admite la base ${expected.database}`);
   }
 
   const devRaw = env['DATABASE_URL'];
@@ -126,13 +161,13 @@ export function resolveTestDatabaseTarget(
   const expectedSystemIdentifier = env[TEST_DB_EXPECTED_SYSTEM_IDENTIFIER_ENV]?.trim() || null;
   const ciServiceContainerId = env[TEST_DB_CI_SERVICE_CONTAINER_ID_ENV]?.trim() || null;
   if (
-    profile === 'ci-ephemeral' &&
+    profile !== 'local-isolated' &&
     (!expectedSystemIdentifier ||
       !/^\d+$/.test(expectedSystemIdentifier) ||
       !ciServiceContainerId ||
       !/^[0-9a-f]{12,64}$/i.test(ciServiceContainerId))
   ) {
-    throw new Error('ci-ephemeral requiere identidad verificada del servicio PostgreSQL efímero');
+    throw new Error(`${profile} requiere identidad verificada del servicio PostgreSQL aislado`);
   }
   return {
     profile,

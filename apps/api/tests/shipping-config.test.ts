@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const db = {
   storeShippingConfig: { findUnique: vi.fn() },
   shippingZone: { findMany: vi.fn() },
+  shippingRateRule: { findMany: vi.fn() },
 };
 
 const quoteDb = db as never;
@@ -43,6 +44,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   db.storeShippingConfig.findUnique.mockResolvedValue(null);
   db.shippingZone.findMany.mockResolvedValue([]);
+  db.shippingRateRule.findMany.mockResolvedValue([]);
 });
 
 describe('cotización de envíos', () => {
@@ -199,6 +201,78 @@ describe('cotización de envíos', () => {
 
     expect(quote.freeShipping).toEqual({ enabled: false, threshold: null, applied: false });
     expect(quote.methods.map((method) => method.total)).toEqual(['5000.00', '10000.00']);
+  });
+
+  it('carga la logística del carrito solo si pertenece a la tienda y devuelve vacío genuino', async () => {
+    const store = 'store-1';
+    db.shippingZone.findMany.mockResolvedValue([zone()]);
+    const cartFindFirst = vi.fn().mockResolvedValue({ id: 'cart-1' });
+    const cartItemFindMany = vi.fn().mockResolvedValue([]);
+    const cartDb = {
+      ...db,
+      cart: { findFirst: cartFindFirst },
+      cartItem: { findMany: cartItemFindMany },
+    } as never;
+
+    const quote = await getShippingQuote(cartDb, {
+      storeId: store,
+      cartId: 'cart-1',
+      subtotal: '1000.00',
+      fulfillment: 'delivery',
+      address: ADDRESS,
+    });
+
+    expect(quote.coverage).toBe('COVERED');
+    expect(cartFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'cart-1', storeId: store } }),
+    );
+    expect(cartItemFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { cartId: 'cart-1' } }),
+    );
+  });
+
+  it('no cotiza si el carrito no pertenece a la tienda o falta la logística', async () => {
+    const cartItemFindMany = vi.fn();
+    const foreignDb = {
+      ...db,
+      cart: { findFirst: vi.fn().mockResolvedValue(null) },
+      cartItem: { findMany: cartItemFindMany },
+    } as never;
+    await expect(
+      getShippingQuote(foreignDb, {
+        storeId: 'store-1',
+        cartId: 'cart-ajeno',
+        subtotal: '1000.00',
+        fulfillment: 'delivery',
+        address: ADDRESS,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'CART_INVALID' });
+    expect(cartItemFindMany).not.toHaveBeenCalled();
+
+    const missingDelegateDb = {
+      storeShippingConfig: db.storeShippingConfig,
+      shippingZone: db.shippingZone,
+    } as never;
+    await expect(
+      getShippingQuote(missingDelegateDb, {
+        storeId: 'store-1',
+        cartId: 'cart-1',
+        subtotal: '1000.00',
+        fulfillment: 'delivery',
+        address: ADDRESS,
+      }),
+    ).rejects.toMatchObject({ status: 503, code: 'SHIPPING_UNAVAILABLE' });
+
+    db.shippingZone.findMany.mockResolvedValue([zone()]);
+    const missingRulesDb = { storeShippingConfig: db.storeShippingConfig, shippingZone: db.shippingZone } as never;
+    await expect(
+      getShippingQuote(missingRulesDb, {
+        storeId: 'store-1',
+        subtotal: '1000.00',
+        fulfillment: 'delivery',
+        address: ADDRESS,
+      }),
+    ).rejects.toMatchObject({ status: 503, code: 'SHIPPING_UNAVAILABLE' });
   });
 });
 
