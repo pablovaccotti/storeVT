@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { cartValidateSchema, publicProductQuerySchema } from '@tienda-saas/validation';
 import { AppError, asyncHandler } from '../../lib/errors.js';
 import { parseBody, parseQuery } from '../../lib/validation.js';
+import { georefCatalog } from '../shipping/georef-catalog.js';
 import {
   getStorefront,
   getStorefrontProduct,
@@ -28,6 +29,13 @@ export async function loadStore(req: Request): Promise<ResolvedStore> {
 export const getStoreHandler = asyncHandler(async (req: Request, res: Response) => {
   const result = await getStorefront(storefrontDeps(), requireStoreSlug(req));
   res.status(200).json({ data: result });
+});
+
+// Catálogo geográfico oficial Georef (B7.4) para los selectores progresivos del
+// checkout. Es estático y sólo requiere que la tienda pública exista/esté activa.
+export const getShippingGeographyHandler = asyncHandler(async (req: Request, res: Response) => {
+  await loadStore(req);
+  res.status(200).json({ data: georefCatalog() });
 });
 
 export const listCategoriesHandler = asyncHandler(async (req: Request, res: Response) => {

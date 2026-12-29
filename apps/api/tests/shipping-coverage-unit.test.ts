@@ -52,6 +52,8 @@ describe('previewShippingCoverage', () => {
     expect(quoteForAddress).toHaveBeenCalledWith('store-1', ADDRESS);
     expect(result).toEqual({
       coverage: 'COVERED',
+      georef: null,
+      canonicalAddress: null,
       methods: [
         {
           method: 'local_delivery',
@@ -80,6 +82,8 @@ describe('previewShippingCoverage', () => {
 
     expect(result).toEqual({
       coverage: 'NOT_COVERED',
+      georef: null,
+      canonicalAddress: null,
       methods: [],
       distanceMeters: null,
       manualQuote: null,

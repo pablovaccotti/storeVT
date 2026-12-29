@@ -14,8 +14,18 @@ import { csvCell } from '../../lib/csv.js';
 import { AppError } from '../../lib/errors.js';
 import { expireOrderReservationsLocked, releaseReservation } from '../storefront/order-service.js';
 import {
-  allowedNextShipmentStatuses,
-  canTransitionShipment,
+  allowedShipmentNextStatusesForOrder,
+  canTransitionShipmentForOrder,
+  isPickupOrder,
+  orderAllowsShipmentManagement,
+  orderStatusSyncForShipment,
+  orderStatusTransitionsForPolicy,
+  paymentAllowsFulfillment,
+  paymentAllowsOrderConfirmation,
+  shipmentTargetForOrderTransition,
+} from '../shipping/shipment-policy.js';
+import {
+  isShipmentDispatchedStatus,
   SHIPMENT_SOURCE_LABELS,
   SHIPMENT_STATUS_LABELS,
 } from '../shipping/shipment-status.js';
@@ -378,39 +388,26 @@ export interface AdminOrderActions {
   statusTransitions: AdminOrderStatusTarget[];
 }
 
-type ActionableOrder = Pick<AdminOrderMutationRow, 'status' | 'paymentStatus' | 'paymentMethod'>;
+type ActionableOrder = Pick<AdminOrderMutationRow, 'status' | 'paymentStatus' | 'paymentMethod'> &
+  Partial<Pick<AdminOrderMutationRow, 'fulfillmentType' | 'shippingMethod'>>;
 
-// Condición única para confirmar un pedido desde el endpoint genérico:
-// - efectivo se cobra al retirar, por lo que no exige aprobación anticipada;
-// - cualquier otro medio exige un pago ya `APPROVED` por su mecanismo
-//   específico (transferencia confirmada o proveedor externo verificado).
-// Un pago pendiente de Mercado Pago, un método nulo o uno desconocido nunca
-// habilitan la confirmación ni el consumo de reservas.
-export function paymentAllowsOrderConfirmation(
-  row: Pick<ActionableOrder, 'paymentMethod' | 'paymentStatus'>,
-): boolean {
-  if (row.paymentStatus === 'APPROVED') {
-    return true;
-  }
-  return row.paymentMethod === 'cash' && row.paymentStatus === 'PENDING';
-}
+export { paymentAllowsOrderConfirmation };
 
-// Máquina de estados administrativa (B7.3b/B7.3b-R1). Solo avanza un paso y
-// nunca retrocede. La confirmación depende de la regla de pago anterior.
-export function statusTransitionsFor(row: ActionableOrder): AdminOrderStatusTarget[] {
-  if (row.status === 'PENDING') {
-    return paymentAllowsOrderConfirmation(row) ? ['CONFIRMED'] : [];
-  }
-  if (row.status === 'CONFIRMED') {
-    return ['PREPARING'];
-  }
-  if (row.status === 'PREPARING') {
-    return ['SHIPPED'];
-  }
-  if (row.status === 'SHIPPED') {
-    return ['DELIVERED'];
-  }
-  return [];
+// Máquina de estados administrativa (B7.3b/B7.3b-R1 + A1). Solo avanza un paso
+// y nunca retrocede. La matriz central de shipment-policy decide además la
+// coherencia con el envío y el pago real requerido para cumplimiento.
+export function statusTransitionsFor(
+  row: ActionableOrder,
+  shipment?: { status: string } | null,
+): AdminOrderStatusTarget[] {
+  return orderStatusTransitionsForPolicy(
+    {
+      ...row,
+      fulfillmentType: row.fulfillmentType ?? null,
+      shippingMethod: row.shippingMethod ?? null,
+    },
+    shipment,
+  ) as AdminOrderStatusTarget[];
 }
 
 const CASH_COLLECTABLE_STATUSES: readonly ActionableOrder['status'][] = [
@@ -429,7 +426,10 @@ export function canCollectCashFor(row: ActionableOrder): boolean {
 }
 
 // El panel consume estas banderas en lugar de replicar reglas en React.
-export function adminOrderActionsFor(row: ActionableOrder): AdminOrderActions {
+export function adminOrderActionsFor(
+  row: ActionableOrder,
+  shipment?: { status: string } | null,
+): AdminOrderActions {
   const transferPending =
     row.status === 'PENDING' && row.paymentStatus === 'PENDING' && row.paymentMethod === 'transfer';
   return {
@@ -437,7 +437,7 @@ export function adminOrderActionsFor(row: ActionableOrder): AdminOrderActions {
     canConfirmTransfer: transferPending,
     canRejectTransfer: transferPending,
     canCollectCash: canCollectCashFor(row),
-    statusTransitions: statusTransitionsFor(row),
+    statusTransitions: statusTransitionsFor(row, shipment),
   };
 }
 
@@ -514,17 +514,26 @@ type ShipmentSerializable = Pick<
   | 'events'
 >;
 
-function serializeShipment(shipment: ShipmentSerializable | null | undefined) {
+function serializeShipment(
+  order: Pick<
+    AdminOrderDetailRow,
+    'status' | 'paymentStatus' | 'paymentMethod' | 'fulfillmentType' | 'shippingMethod'
+  >,
+  shipment: ShipmentSerializable | null | undefined,
+) {
   if (!shipment) {
     return null;
   }
+  const pickup = isPickupOrder(order);
   return {
     id: shipment.id,
     orderId: shipment.orderId,
     method: shipment.method,
-    carrierProvider: shipment.carrierProvider,
-    trackingCode: shipment.trackingCode,
-    trackingUrl: shipment.trackingUrl,
+    // Un retiro nunca debe mostrar un transportista o seguimiento externo
+    // aunque una fila histórica los hubiera tenido cargados.
+    carrierProvider: pickup ? null : shipment.carrierProvider,
+    trackingCode: pickup ? null : shipment.trackingCode,
+    trackingUrl: pickup ? null : shipment.trackingUrl,
     status: shipment.status,
     statusLabel: SHIPMENT_STATUS_LABELS[shipment.status as ShipmentStatus] ?? shipment.status,
     isManual: shipment.isManual,
@@ -535,7 +544,7 @@ function serializeShipment(shipment: ShipmentSerializable | null | undefined) {
     deliveredAt: shipment.deliveredAt ? shipment.deliveredAt.toISOString() : null,
     createdAt: shipment.createdAt.toISOString(),
     updatedAt: shipment.updatedAt.toISOString(),
-    allowedNextStatuses: allowedNextShipmentStatuses(shipment.status),
+    allowedNextStatuses: allowedShipmentNextStatusesForOrder(order, shipment.status),
     events: shipment.events.map((event) => ({
       id: event.id,
       status: event.status,
@@ -588,8 +597,8 @@ function serializeDetail(row: AdminOrderDetailRow) {
       createdAt: event.createdAt.toISOString(),
     })),
     reservation: summarizeAdminReservations(row.reservations),
-    shipment: serializeShipment(row.shipment),
-    actions: adminOrderActionsFor(row),
+    shipment: serializeShipment(row, row.shipment),
+    actions: adminOrderActionsFor(row, row.shipment ?? null),
   };
 }
 
@@ -630,6 +639,14 @@ export async function cancelAdminOrder(
         'El pedido tiene un pago aprobado; no se cancela sin reembolso',
       );
     }
+    const shipment = await repo.findShipment(tx, tenantId, row.storeId, row.id);
+    if (shipment && isShipmentDispatchedStatus(shipment.status)) {
+      throw new AppError(
+        422,
+        'ORDER_NOT_CANCELLABLE',
+        'El pedido ya fue despachado; no se puede cancelar por el flujo ordinario',
+      );
+    }
     const changed = await repo.updateStatus(tx, tenantId, row.id, 'PENDING', 'CANCELLED');
     if (changed !== 1) {
       staleOrder();
@@ -667,7 +684,8 @@ export async function changeAdminOrderStatus(
     if (!row) {
       notFound();
     }
-    const allowed = statusTransitionsFor(row);
+    const shipment = await repo.findShipment(tx, tenantId, row.storeId, row.id);
+    const allowed = statusTransitionsFor(row, shipment);
     if (!allowed.includes(input.status)) {
       if (
         input.status === 'CONFIRMED' &&
@@ -675,6 +693,16 @@ export async function changeAdminOrderStatus(
         !paymentAllowsOrderConfirmation(row)
       ) {
         throw new AppError(422, 'PAYMENT_REQUIRED', paymentRequiredMessage(row.paymentMethod));
+      }
+      if (
+        ['CONFIRMED', 'PREPARING', 'SHIPPED'].includes(row.status) &&
+        !paymentAllowsFulfillment(row)
+      ) {
+        throw new AppError(
+          422,
+          'PAYMENT_REQUIRED',
+          'El pago del pedido no permite avanzar su cumplimiento',
+        );
       }
       throw new AppError(
         422,
@@ -688,9 +716,43 @@ export async function changeAdminOrderStatus(
         return { reservationExpired: true as const };
       }
     }
+    const effect = shipmentTargetForOrderTransition(
+      {
+        ...row,
+        fulfillmentType: row.fulfillmentType ?? null,
+        shippingMethod: row.shippingMethod ?? null,
+      },
+      shipment,
+      input.status,
+    );
+    if (!effect.allowed) {
+      throw new AppError(
+        422,
+        'ORDER_TRANSITION_INVALID',
+        'El estado del envío no permite avanzar el pedido a ese estado',
+      );
+    }
     const changed = await repo.updateStatus(tx, tenantId, row.id, row.status, input.status);
     if (changed !== 1) {
       staleOrder();
+    }
+    if (effect.shipmentTarget && shipment) {
+      const now = new Date();
+      const updatedShipment = await repo.updateShipment(tx, tenantId, row.storeId, row.id, {
+        status: effect.shipmentTarget,
+        ...(effect.shipmentTarget === 'DISPATCHED' ? { shippedAt: now } : {}),
+        ...(effect.shipmentTarget === 'DELIVERED' ? { deliveredAt: now } : {}),
+      });
+      if (!updatedShipment) {
+        staleOrder();
+      }
+      await repo.createShipmentEvent(tx, shipment.id, {
+        status: effect.shipmentTarget,
+        source: 'MANUAL',
+        description: 'Estado sincronizado con el avance manual del pedido.',
+        externalEventId: null,
+        occurredAt: now,
+      });
     }
     const reason = input.reason && input.reason.length > 0 ? input.reason : null;
     await repo.createEvent(tx, row.id, 'order.status_changed', {
@@ -854,7 +916,14 @@ export async function rejectAdminTransfer(
   return getAdminOrder(repo, tenantId, orderId);
 }
 
-function shipmentNotEditable(row: Pick<AdminOrderMutationRow, 'status'>): void {
+function shipmentNotEditable(row: AdminOrderMutationRow): void {
+  if (row.status === 'DELIVERED') {
+    throw new AppError(
+      422,
+      'ORDER_NOT_SHIPPABLE',
+      'El pedido ya fue entregado; su envío es inmutable',
+    );
+  }
   if (row.status === 'CANCELLED' || row.status === 'REFUNDED') {
     throw new AppError(
       422,
@@ -862,6 +931,46 @@ function shipmentNotEditable(row: Pick<AdminOrderMutationRow, 'status'>): void {
       'El pedido está cancelado o reembolsado; no admite gestión de envío',
     );
   }
+  if (row.status === 'PENDING') {
+    throw new AppError(
+      422,
+      'ORDER_NOT_SHIPPABLE',
+      'Confirmá el pedido antes de gestionar su envío o seguimiento',
+    );
+  }
+  if (!orderAllowsShipmentManagement(row)) {
+    throw new AppError(
+      422,
+      'PAYMENT_REQUIRED',
+      'El pago del pedido no habilita la gestión de su envío o entrega',
+    );
+  }
+}
+
+// Sincroniza el pedido con el avance del envío dentro de la misma transacción
+// y bajo el lock del pedido. Si el envío no implica avance, no escribe nada.
+async function syncOrderStatusFromShipment(
+  repo: AdminOrderRepository,
+  tx: Prisma.TransactionClient,
+  row: AdminOrderMutationRow,
+  shipmentStatus: string,
+  actorUserId: string,
+): Promise<void> {
+  const nextStatus = orderStatusSyncForShipment(row, shipmentStatus);
+  if (!nextStatus) {
+    return;
+  }
+  const changed = await repo.updateStatus(tx, row.tenantId, row.id, row.status, nextStatus);
+  if (changed !== 1) {
+    staleOrder();
+  }
+  await repo.createEvent(tx, row.id, 'order.status_changed', {
+    actorUserId,
+    source: 'shipment',
+    previousStatus: row.status,
+    status: nextStatus,
+    shipmentStatus,
+  });
 }
 
 async function ensureShipmentForMutation(
@@ -914,7 +1023,6 @@ export async function updateAdminShipment(
       notFound();
     }
     shipmentNotEditable(row);
-    const shipment = await ensureShipmentForMutation(repo, tx, row, actorUserId);
     const data: Prisma.ShipmentUpdateInput = {};
     if (input.trackingCode !== undefined) {
       data.trackingCode = input.trackingCode;
@@ -928,15 +1036,17 @@ export async function updateAdminShipment(
     if (input.estimatedDeliveryDate !== undefined) {
       data.estimatedDeliveryDate = input.estimatedDeliveryDate;
     }
+    if (isPickupOrder(row) && (data.carrierProvider || data.trackingCode || data.trackingUrl)) {
+      throw new AppError(
+        422,
+        'SHIPMENT_CARRIER_NOT_ALLOWED',
+        'Los pedidos con retiro no admiten transportista, código ni URL de seguimiento',
+      );
+    }
+    const shipment = await ensureShipmentForMutation(repo, tx, row, actorUserId);
     const hasFieldUpdate = Object.keys(data).length > 0;
     if (hasFieldUpdate) {
-      const updated = await repo.updateShipment(
-        tx,
-        tenantId,
-        row.storeId,
-        row.id,
-        data,
-      );
+      const updated = await repo.updateShipment(tx, tenantId, row.storeId, row.id, data);
       if (!updated) {
         staleOrder();
       }
@@ -989,7 +1099,7 @@ export async function addAdminShipmentEvent(
     }
     shipmentNotEditable(row);
     const shipment = await ensureShipmentForMutation(repo, tx, row, actorUserId);
-    if (!canTransitionShipment(shipment.status, input.status)) {
+    if (!canTransitionShipmentForOrder(row, shipment.status, input.status)) {
       throw new AppError(
         422,
         'SHIPMENT_TRANSITION_INVALID',
@@ -1018,6 +1128,7 @@ export async function addAdminShipmentEvent(
       previousStatus: shipment.status,
       status: input.status,
     });
+    await syncOrderStatusFromShipment(repo, tx, row, input.status, actorUserId);
   });
   return getAdminOrder(repo, tenantId, orderId);
 }
@@ -1055,8 +1166,16 @@ export async function ingestShipmentEvent(
           return { duplicate: true };
         }
       }
+      shipmentNotEditable(row);
+      if (isPickupOrder(row)) {
+        throw new AppError(
+          422,
+          'SHIPMENT_SOURCE_INVALID',
+          'Los pedidos con retiro no admiten eventos de transportista',
+        );
+      }
       const sameStatus = shipment.status === input.status;
-      if (!sameStatus && !canTransitionShipment(shipment.status, input.status)) {
+      if (!sameStatus && !canTransitionShipmentForOrder(row, shipment.status, input.status)) {
         throw new AppError(
           422,
           'SHIPMENT_TRANSITION_INVALID',
@@ -1085,6 +1204,7 @@ export async function ingestShipmentEvent(
         status: input.status,
         externalEventId: input.externalEventId ?? null,
       });
+      await syncOrderStatusFromShipment(repo, tx, row, input.status, 'system');
       return { duplicate: false };
     });
   } catch (err) {

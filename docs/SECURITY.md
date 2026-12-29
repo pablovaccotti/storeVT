@@ -217,12 +217,29 @@ como tal (sin afirmaciones de certificación legal).
   integración y guard 9/9→10/10**), no una suite completa nueva. B7 es local:
   la migración B7 (24) solo está aplicada en el TEST aislado 5433 y la migración
   de pertenencia (25) solo fue validada en el PostgreSQL efímero aislado, sin
-  aplicarse a DEV, TEST compartida ni PROD. B7.4 (tarifas/zonas comerciales
-  reales), las integraciones reales de Andreani y Correo Argentino, las
-  etiquetas/webhooks/sincronización automática pendientes y el E2E de navegador
-  siguen pendientes porque no hay framework instalado ni decisión para agregar
-  Playwright; no asumir resultados de ejecuciones previas. B7 no está desplegado
-  ni listo para producción.
+  aplicarse a DEV, TEST compartida ni PROD. B7.4 quedó implementado localmente
+  en código y pruebas unitarias (Georef por IDs, tarifas fijas Z1–Z3, cotización
+  manual Z4 con token hash SHA-256 en fragmento `#quote=`, vinculación a
+  tienda/sesión/cliente/destino, vencimiento, consumo único y auditoría); la
+  migración `20261227120000_manual_shipping_quotes` está autorada pero NO
+  ejecutada, los tests PostgreSQL de cotizaciones están autorados pero NO
+  ejecutados y no hay carga comercial ni E2E. Las integraciones reales de
+  Andreani y Correo Argentino, las etiquetas/webhooks/sincronización automática
+  pendientes y el E2E de navegador siguen pendientes porque no hay framework
+  instalado ni decisión para agregar Playwright; no asumir resultados de
+  ejecuciones previas. B7 no está desplegado ni listo para producción.
+- **Cotizaciones manuales Z4 y Georef (implementación local)**: el enlace usa
+  token aleatorio de 256 bits y solo se persiste su hash SHA-256; se muestra una
+  sola vez al administrador y viaja en el fragmento de URL, fuera de logs de
+  servidor. Las rutas públicas de solicitud/resolución/aceptación exigen
+  `noStore`, rate-limit 40/15 min, `requireCsrfForSession`, sesión/checkout
+  canónicos y token por POST; las mutaciones administrativas exigen rol
+  OWNER/ADMIN, alcance tenant/store y CSRF. El precio y destino canónico se
+  validan en servidor; las respuestas públicas no exponen tokenHash ni la
+  dirección completa. La aceptación no crea pedido ni reserva; el consumo
+  `ACCEPTED→CONSUMED` ocurre en la transacción de creación del pedido y la
+  auditoría registra solicitud, cotización, acceso, aceptación, expiración,
+  invalidación, rotación y consumo sin secretos ni PII.
 - Checkout de producción: faltan tarifas comerciales reales cargadas y probadas,
   datos comerciales/Geoapify/WhatsApp y zonas reales; las migraciones 20–24 se
   aplicaron solo en TEST aislado, no en shared TEST/DEV/PROD (requieren

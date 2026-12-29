@@ -15,9 +15,9 @@ const EXPECTED_SCHEMA_BY_PROFILE: Record<
   TestDatabaseProfile,
   { migrations: number; publicTables: number }
 > = {
-  'local-isolated': { migrations: 24, publicTables: 32 },
-  'ci-ephemeral': { migrations: 25, publicTables: 32 },
-  'isolated-validation': { migrations: 25, publicTables: 32 },
+  'local-isolated': { migrations: 25, publicTables: 33 },
+  'ci-ephemeral': { migrations: 26, publicTables: 33 },
+  'isolated-validation': { migrations: 26, publicTables: 33 },
 };
 
 export function expectedSchemaForProfile(profile: TestDatabaseProfile): {
@@ -101,9 +101,7 @@ function parseProfile(value: string | undefined): TestDatabaseProfile {
   if (value === 'local-isolated' || value === 'ci-ephemeral' || value === 'isolated-validation') {
     return value;
   }
-  throw new Error(
-    'TEST_DB_PROFILE debe ser local-isolated, ci-ephemeral o isolated-validation',
-  );
+  throw new Error('TEST_DB_PROFILE debe ser local-isolated, ci-ephemeral o isolated-validation');
 }
 
 export function resolveTestDatabaseTarget(

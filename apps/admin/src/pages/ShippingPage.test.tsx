@@ -4,7 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ShippingPage } from './ShippingPage.js';
 import { ApiError } from '../lib/api.js';
 import * as api from '../lib/resources.js';
-import type { ShippingAdmin, ShippingCoverage, ShippingSettings } from '../lib/resources.js';
+import type {
+  ShippingAdmin,
+  ShippingCoverage,
+  ShippingGeography,
+  ShippingManualQuoteAdmin,
+  ShippingSettings,
+} from '../lib/resources.js';
 
 const { authState } = vi.hoisted(() => ({
   authState: {
@@ -28,7 +34,85 @@ vi.mock('../lib/resources.js', async (original) => ({
   updateShippingSettings: vi.fn(),
   createShippingZone: vi.fn(),
   updateShippingZone: vi.fn(),
+  getShippingGeography: vi.fn(),
+  getShippingQuotes: vi.fn(),
+  getShippingQuote: vi.fn(),
+  quoteShippingManualQuote: vi.fn(),
+  rotateShippingManualQuoteLink: vi.fn(),
+  invalidateShippingManualQuote: vi.fn(),
 }));
+
+const geography: ShippingGeography = {
+  version: 'georef-2026-12-25',
+  source: 'Georef',
+  consultedAt: '2026-12-25T00:00:00.000Z',
+  provinces: [
+    {
+      id: '06',
+      name: 'Buenos Aires',
+      municipalities: [
+        {
+          id: '060056',
+          name: 'Lanús',
+          localities: [{ id: '06005601', name: 'Lanús Oeste', zone: 'ZONA_1' }],
+        },
+        {
+          id: '060091',
+          name: 'La Matanza',
+          localities: [{ id: '06009101', name: 'San Justo', zone: 'ZONA_2' }],
+        },
+        {
+          id: '060068',
+          name: 'Olavarría',
+          localities: [{ id: '06006801', name: 'Olavarría', zone: 'ZONA_4' }],
+        },
+      ],
+    },
+    {
+      id: '02',
+      name: 'Ciudad Autónoma de Buenos Aires',
+      municipalities: [],
+      localities: [{ id: '02000101', name: 'Comuna 1', zone: 'ZONA_3' }],
+    },
+  ],
+};
+
+function manualQuote(overrides: Partial<ShippingManualQuoteAdmin> = {}): ShippingManualQuoteAdmin {
+  return {
+    id: 'q1',
+    status: 'REQUESTED',
+    amount: null,
+    currency: 'ARS',
+    destination: {
+      provinceId: '06',
+      municipalityId: '060068',
+      localityId: '06006801',
+      province: 'Buenos Aires',
+      city: 'Olavarría',
+    },
+    georef: {
+      provinceName: 'Buenos Aires',
+      municipalityName: 'Olavarría',
+      localityName: 'Olavarría',
+      zone: 'ZONA_4',
+    },
+    expiresAt: null,
+    quotedAt: null,
+    acceptedAt: null,
+    consumedAt: null,
+    expiredAt: null,
+    invalidatedAt: null,
+    orderId: null,
+    checkoutId: 'checkout-1',
+    createdAt: '2026-12-27T10:00:00.000Z',
+    updatedAt: '2026-12-27T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+async function selectLegacyCoverage(user: ReturnType<typeof userEvent.setup>) {
+  await user.selectOptions(screen.getByLabelText('Modo de prueba de cobertura'), 'legacy');
+}
 
 const stores = [
   { id: 's1', name: 'Tienda 1', slug: 'tienda-1', status: 'ACTIVE' as const },
@@ -68,6 +152,8 @@ function renderPage() {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.listStores).mockResolvedValue({ stores });
+  vi.mocked(api.getShippingGeography).mockResolvedValue({ geography });
+  vi.mocked(api.getShippingQuotes).mockResolvedValue({ items: [], total: 0 });
 });
 
 describe('ShippingPage', () => {
@@ -176,6 +262,7 @@ describe('ShippingPage', () => {
     renderPage();
 
     await screen.findByDisplayValue('Retiro Tienda 1');
+    await selectLegacyCoverage(user);
     await user.type(screen.getByLabelText('Ciudad o localidad'), 'Lanús Oeste');
     await user.type(screen.getByLabelText('Código postal'), '1824');
     await user.click(screen.getByRole('button', { name: 'Probar' }));
@@ -206,6 +293,7 @@ describe('ShippingPage', () => {
     renderPage();
 
     await screen.findByDisplayValue('Retiro Tienda 1');
+    await selectLegacyCoverage(user);
     await user.type(screen.getByLabelText('Calle (opcional)'), 'Calle Falsa');
     await user.type(screen.getByLabelText('Altura (opcional)'), '123');
     await user.type(screen.getByLabelText('Ciudad o localidad'), 'Quilmes');
@@ -230,6 +318,7 @@ describe('ShippingPage', () => {
     renderPage();
 
     await screen.findByDisplayValue('Retiro Tienda 1');
+    await selectLegacyCoverage(user);
     await user.type(screen.getByLabelText('Calle (opcional)'), 'Calle Falsa');
     await user.type(screen.getByLabelText('Ciudad o localidad'), 'Quilmes');
     await user.type(screen.getByLabelText('Código postal'), '1878');
@@ -249,6 +338,7 @@ describe('ShippingPage', () => {
     renderPage();
 
     await screen.findByDisplayValue('Retiro Tienda 1');
+    await selectLegacyCoverage(user);
     await user.click(screen.getByRole('button', { name: 'Probar' }));
 
     expect(
@@ -266,6 +356,7 @@ describe('ShippingPage', () => {
     renderPage();
 
     await screen.findByDisplayValue('Retiro Tienda 1');
+    await selectLegacyCoverage(user);
     await user.type(screen.getByLabelText('Ciudad o localidad'), 'Lanús Oeste');
     await user.type(screen.getByLabelText('Código postal'), '1824');
     await user.click(screen.getByRole('button', { name: 'Probar' }));
@@ -341,5 +432,157 @@ describe('ShippingPage', () => {
       await screen.findByText('La vigencia de la cotización debe estar entre 1 y 240.'),
     ).toBeInTheDocument();
     expect(api.updateShippingSettings).not.toHaveBeenCalled();
+  });
+
+  it('prueba cobertura Georef Zona 4 con IDs oficiales y muestra la cotización manual', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getShipping).mockResolvedValue(shippingAdmin('Tienda 1'));
+    vi.mocked(api.getShippingCoverage).mockResolvedValue({
+      coverage: 'MANUAL_QUOTE_REQUIRED',
+      georef: {
+        provinceName: 'Buenos Aires',
+        municipalityName: 'Olavarría',
+        localityName: 'Olavarría',
+        zone: 'ZONA_4',
+      },
+      methods: [],
+      distanceMeters: null,
+      manualQuote: {
+        reason: 'ZONE_4_MANUAL_QUOTE',
+        distanceMeters: null,
+        whatsappUrl: 'https://wa.me/5491100000000',
+        message: 'Zona 4: el envío se coordina por WhatsApp.',
+      },
+      unavailableReason: null,
+    });
+    renderPage();
+
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    await user.selectOptions(await screen.findByLabelText('Provincia Georef'), '06');
+    await user.selectOptions(screen.getByLabelText('Partido o municipio'), '060068');
+    await user.selectOptions(screen.getByLabelText('Localidad'), '06006801');
+    await user.click(screen.getByRole('button', { name: 'Probar' }));
+
+    expect(
+      await screen.findByText(/Georef: Buenos Aires \/ Olavarría \/ Olavarría · ZONA_4/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Zona 4: interior de la provincia de Buenos Aires/),
+    ).toBeInTheDocument();
+    expect(api.getShippingCoverage).toHaveBeenCalledWith('t1', 's1', {
+      provinceId: '06',
+      municipalityId: '060068',
+      localityId: '06006801',
+    });
+  });
+
+  it('CABA omite partido o municipio y envía solo provincia y localidad Georef', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getShipping).mockResolvedValue(shippingAdmin('Tienda 1'));
+    vi.mocked(api.getShippingCoverage).mockResolvedValue({
+      coverage: 'COVERED',
+      georef: {
+        provinceName: 'Ciudad Autónoma de Buenos Aires',
+        municipalityName: null,
+        localityName: 'Comuna 1',
+        zone: 'ZONA_3',
+      },
+      methods: [
+        {
+          method: 'standard_shipping',
+          label: 'Envío estándar',
+          total: '10000.00',
+          zoneId: null,
+        },
+      ],
+      distanceMeters: null,
+      manualQuote: null,
+      unavailableReason: null,
+    });
+    renderPage();
+
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    await user.selectOptions(await screen.findByLabelText('Provincia Georef'), '02');
+    expect(screen.queryByLabelText('Partido o municipio')).not.toBeInTheDocument();
+    expect(screen.getByText(/CABA no tiene municipios ni partidos en Georef/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Localidad'), '02000101');
+    await user.click(screen.getByRole('button', { name: 'Probar' }));
+
+    expect(await screen.findByText(/Envío estándar: \$10000\.00/)).toBeInTheDocument();
+    expect(api.getShippingCoverage).toHaveBeenCalledWith('t1', 's1', {
+      provinceId: '02',
+      localityId: '02000101',
+    });
+  });
+
+  it('gestiona cotizaciones manuales: muestra el enlace una sola vez y permite invalidar', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getShipping).mockResolvedValue(shippingAdmin('Tienda 1'));
+    const quoteUrl = `https://tienda.test/checkout#quote=${'a'.repeat(64)}`;
+    const requested = manualQuote();
+    const quoted = manualQuote({
+      status: 'QUOTED',
+      amount: '25000.00',
+      expiresAt: '2026-12-28T10:00:00.000Z',
+      quotedAt: '2026-12-27T11:00:00.000Z',
+    });
+    vi.mocked(api.getShippingQuotes).mockResolvedValue({ items: [requested], total: 1 });
+    const quotedAudit = [
+      {
+        id: 'a1',
+        action: 'shipping.manual_quote.quoted',
+        actorUserId: 'u1',
+        metadata: {},
+        createdAt: '2026-12-27T11:00:00.000Z',
+      },
+    ];
+    const invalidated = manualQuote({ status: 'INVALIDATED' });
+    vi.mocked(api.getShippingQuote)
+      .mockResolvedValueOnce({ quote: requested, audit: [] })
+      .mockResolvedValueOnce({ quote: quoted, audit: quotedAudit })
+      .mockResolvedValue({
+        quote: invalidated,
+        audit: [
+          ...quotedAudit,
+          {
+            id: 'a2',
+            action: 'shipping.manual_quote.invalidated',
+            actorUserId: 'u1',
+            metadata: {},
+            createdAt: '2026-12-27T11:05:00.000Z',
+          },
+        ],
+      });
+    vi.mocked(api.quoteShippingManualQuote).mockResolvedValue({ quote: quoted, quoteUrl });
+    vi.mocked(api.invalidateShippingManualQuote).mockResolvedValue({ quote: invalidated });
+    renderPage();
+
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    expect(await screen.findByText(/Compra checkout-1/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Ver detalle' }));
+    expect(await screen.findByText('Detalle de cotización q1')).toBeInTheDocument();
+    expect(screen.getByText(/Georef: Buenos Aires \/ Olavarría \/ Olavarría/)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Importe acordado (ARS)'), '25000');
+    await user.click(screen.getByRole('button', { name: 'Guardar cotización y generar enlace' }));
+
+    await waitFor(() =>
+      expect(api.quoteShippingManualQuote).toHaveBeenCalledWith('t1', 's1', 'q1', {
+        amount: '25000',
+        expiresAt: expect.any(String),
+      }),
+    );
+    const linkInput = await screen.findByLabelText('Enlace de cotización');
+    expect(linkInput).toHaveValue(quoteUrl);
+    expect(screen.getByText(/Enlace de cotización de un solo uso/)).toBeInTheDocument();
+    expect(await screen.findByText(/shipping\.manual_quote\.quoted/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Invalidar cotización' }));
+    await waitFor(() =>
+      expect(api.invalidateShippingManualQuote).toHaveBeenCalledWith('t1', 's1', 'q1'),
+    );
+    expect(
+      await screen.findByText('Cotización invalidada. El enlace ya no puede usarse.'),
+    ).toBeInTheDocument();
   });
 });

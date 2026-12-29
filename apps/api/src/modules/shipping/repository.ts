@@ -259,11 +259,14 @@ export function createShippingRepository(db: PrismaClient) {
     quoteForAddress(
       storeId: string,
       address: {
-        province: string;
-        city: string;
-        postalCode: string;
+        province?: string;
+        city?: string;
+        postalCode?: string;
         street?: string;
         number?: string;
+        provinceId?: string | null;
+        municipalityId?: string | null;
+        localityId?: string | null;
       },
     ) {
       return getShippingQuote(db, {

@@ -268,6 +268,7 @@ export interface ShippingZoneBody {
 export type ShippingCoverageStatus =
   | 'ADDRESS_REQUIRED'
   | 'INVALID_POSTAL_CODE'
+  | 'INVALID_GEOGRAPHY'
   | 'COVERED'
   | 'NOT_COVERED'
   | 'RATES_UNAVAILABLE'
@@ -281,10 +282,18 @@ export type ShippingManualQuoteReason =
   | 'AMBIGUOUS_ADDRESS'
   | 'ADDRESS_INCOMPLETE'
   | 'PROVIDER_UNAVAILABLE'
-  | 'CONFIG_MISSING';
+  | 'CONFIG_MISSING'
+  | 'ZONE_4_MANUAL_QUOTE';
 
 export interface ShippingCoverage {
   coverage: ShippingCoverageStatus;
+  georef?: {
+    provinceName: string;
+    municipalityName: string | null;
+    localityName: string;
+    zone: string;
+  } | null;
+  canonicalAddress?: Record<string, unknown> | null;
   methods: Array<{
     method: 'pickup' | 'local_delivery' | 'standard_shipping';
     label: string;
@@ -296,9 +305,71 @@ export interface ShippingCoverage {
     reason: ShippingManualQuoteReason;
     distanceMeters: number | null;
     whatsappUrl: string | null;
+    contactEmail?: string | null;
     message: string;
   } | null;
   unavailableReason: ShippingManualQuoteReason | null;
+}
+
+export interface ShippingGeographyLocality {
+  id: string;
+  name: string;
+  zone: string;
+}
+
+export interface ShippingGeographyMunicipality {
+  id: string;
+  name: string;
+  localities: ShippingGeographyLocality[];
+}
+
+export interface ShippingGeographyProvince {
+  id: string;
+  name: string;
+  municipalities: ShippingGeographyMunicipality[];
+  localities?: ShippingGeographyLocality[];
+}
+
+export interface ShippingGeography {
+  version: string;
+  source: string;
+  consultedAt: string;
+  provinces: ShippingGeographyProvince[];
+}
+
+export type ShippingManualQuoteStatus =
+  'REQUESTED' | 'QUOTED' | 'ACCEPTED' | 'CONSUMED' | 'EXPIRED' | 'INVALIDATED';
+
+export interface ShippingManualQuoteAdmin {
+  id: string;
+  status: ShippingManualQuoteStatus;
+  amount: string | null;
+  currency: string;
+  destination: Record<string, unknown>;
+  georef: {
+    provinceName: string;
+    municipalityName: string | null;
+    localityName: string;
+    zone: string;
+  } | null;
+  expiresAt: string | null;
+  quotedAt: string | null;
+  acceptedAt: string | null;
+  consumedAt: string | null;
+  expiredAt: string | null;
+  invalidatedAt: string | null;
+  orderId: string | null;
+  checkoutId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShippingManualQuoteDetailAudit {
+  id: string;
+  action: string;
+  actorUserId: string | null;
+  metadata: unknown;
+  createdAt: string;
 }
 
 // Pedidos (B7.3a): lectura administrativa por tenant.
@@ -494,19 +565,77 @@ export const getShippingCoverage = (
   tenantId: string,
   storeId: string,
   address: {
-    province: string;
-    city: string;
-    postalCode: string;
+    province?: string;
+    city?: string;
+    postalCode?: string;
     street?: string;
     number?: string;
+    provinceId?: string | null;
+    municipalityId?: string | null;
+    localityId?: string | null;
   },
 ): Promise<ShippingCoverage> =>
   apiPost(`/tenants/${tenantId}/stores/${storeId}/shipping/coverage`, {
-    province: address.province,
-    city: address.city,
-    postalCode: address.postalCode,
+    ...(address.province ? { province: address.province } : {}),
+    ...(address.city ? { city: address.city } : {}),
+    ...(address.postalCode ? { postalCode: address.postalCode } : {}),
     ...(address.street ? { street: address.street } : {}),
     ...(address.number ? { number: address.number } : {}),
+    ...(address.provinceId ? { provinceId: address.provinceId } : {}),
+    ...(address.municipalityId ? { municipalityId: address.municipalityId } : {}),
+    ...(address.localityId ? { localityId: address.localityId } : {}),
+  });
+
+export const getShippingGeography = (
+  tenantId: string,
+  storeId: string,
+): Promise<{ geography: ShippingGeography }> =>
+  apiGet(`/tenants/${tenantId}/stores/${storeId}/shipping/geography`);
+
+export const getShippingQuotes = (
+  tenantId: string,
+  storeId: string,
+  filters: { status?: ShippingManualQuoteStatus; search?: string } = {},
+): Promise<{ items: ShippingManualQuoteAdmin[]; total: number }> => {
+  const params = new URLSearchParams();
+  if (filters.status) params.set('status', filters.status);
+  if (filters.search) params.set('search', filters.search);
+  const query = params.toString();
+  return apiGet(
+    `/tenants/${tenantId}/stores/${storeId}/shipping/quotes${query ? `?${query}` : ''}`,
+  );
+};
+
+export const getShippingQuote = (
+  tenantId: string,
+  storeId: string,
+  quoteId: string,
+): Promise<{ quote: ShippingManualQuoteAdmin; audit: ShippingManualQuoteDetailAudit[] }> =>
+  apiGet(`/tenants/${tenantId}/stores/${storeId}/shipping/quotes/${quoteId}`);
+
+export const quoteShippingManualQuote = (
+  tenantId: string,
+  storeId: string,
+  quoteId: string,
+  body: { amount: string; expiresAt: string },
+): Promise<{ quote: ShippingManualQuoteAdmin; quoteUrl: string }> =>
+  apiPut(`/tenants/${tenantId}/stores/${storeId}/shipping/quotes/${quoteId}`, body);
+
+export const rotateShippingManualQuoteLink = (
+  tenantId: string,
+  storeId: string,
+  quoteId: string,
+): Promise<{ quote: ShippingManualQuoteAdmin; quoteUrl: string }> =>
+  apiPost(`/tenants/${tenantId}/stores/${storeId}/shipping/quotes/${quoteId}/link`, {});
+
+export const invalidateShippingManualQuote = (
+  tenantId: string,
+  storeId: string,
+  quoteId: string,
+  reason?: string,
+): Promise<{ quote: ShippingManualQuoteAdmin }> =>
+  apiPost(`/tenants/${tenantId}/stores/${storeId}/shipping/quotes/${quoteId}/invalidate`, {
+    ...(reason ? { reason } : {}),
   });
 
 export const updateShippingSettings = (

@@ -36,9 +36,7 @@ function renderPage(strict = false) {
       </CartProvider>
     </MemoryRouter>
   );
-  return render(
-    strict ? <StrictMode>{page}</StrictMode> : page,
-  );
+  return render(strict ? <StrictMode>{page}</StrictMode> : page);
 }
 
 beforeEach(() => {

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import { noStore } from '../../lib/no-store.js';
 import { optionalAuth, requireAuth, requireCsrf, requireCsrfForSession } from '../identity/auth.js';
 import * as cart from './cart-controller.js';
@@ -11,6 +12,10 @@ import * as orders from './order-controller.js';
 export const storefrontRouter = Router();
 
 storefrontRouter.get('/public/stores/:storeSlug', controller.getStoreHandler);
+storefrontRouter.get(
+  '/public/stores/:storeSlug/shipping/geography',
+  controller.getShippingGeographyHandler,
+);
 storefrontRouter.get('/public/stores/:storeSlug/categories', controller.listCategoriesHandler);
 storefrontRouter.get('/public/stores/:storeSlug/products', controller.listProductsHandler);
 storefrontRouter.get(
@@ -101,6 +106,40 @@ storefrontRouter.delete(
   optionalAuth,
   requireCsrfForSession,
   checkout.cancelCheckoutHandler,
+);
+
+// Cotización manual Zona 4: rate-limit específico contra fuerza bruta /
+// enumeración de tokens (además del límite global). El token viaja por cuerpo
+// POST, nunca en URL/logs; las respuestas no se cachean.
+const manualQuoteLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 40,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+});
+storefrontRouter.post(
+  '/public/stores/:storeSlug/checkout/manual-quote',
+  noStore,
+  manualQuoteLimiter,
+  optionalAuth,
+  requireCsrfForSession,
+  checkout.requestManualQuoteHandler,
+);
+storefrontRouter.post(
+  '/public/stores/:storeSlug/checkout/manual-quote/resolve',
+  noStore,
+  manualQuoteLimiter,
+  optionalAuth,
+  requireCsrfForSession,
+  checkout.resolveManualQuoteHandler,
+);
+storefrontRouter.post(
+  '/public/stores/:storeSlug/checkout/manual-quote/accept',
+  noStore,
+  manualQuoteLimiter,
+  optionalAuth,
+  requireCsrfForSession,
+  checkout.acceptManualQuoteHandler,
 );
 
 // Pedido PENDING (B5.2a): conversión transaccional e idempotente de una

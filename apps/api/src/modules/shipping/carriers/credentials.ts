@@ -66,7 +66,14 @@ export function decryptCarrierCredentials(ciphertext: string): Record<string, st
   const iv = ivB64 ? decodeCanonicalBase64(ivB64) : null;
   const tag = tagB64 ? decodeCanonicalBase64(tagB64) : null;
   const encrypted = dataB64 ? decodeCanonicalBase64(dataB64) : null;
-  if (!iv || iv.length !== 12 || !tag || tag.length !== 16 || !encrypted || encrypted.length === 0) {
+  if (
+    !iv ||
+    iv.length !== 12 ||
+    !tag ||
+    tag.length !== 16 ||
+    !encrypted ||
+    encrypted.length === 0
+  ) {
     throw new Error('Formato de credenciales cifradas inválido');
   }
   let plaintext: Buffer;

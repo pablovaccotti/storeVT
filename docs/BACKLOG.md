@@ -272,9 +272,18 @@ audit fix` sin `--force` (D57; sin cambios en `package.json`, schema ni
       San Francisco Solano (Z1/Z2) y Loma Verde (Z2/Z4) requieren
       desambiguación; no se relevaron prefijos postales y un prefijo de 4
       dígitos no puede ser cobertura única; no usar zona sólo-provincia B para
-      Z1/Z2. Falta representación operativa de Z1/Z2, cotización manual del
-      interior (no implementada), verificación de retiro/origen, carga en
-      `/envios` y E2E. B7.4 sigue abierto y sin código modificado.
+      Z1/Z2.
+      2026-12-28: implementación local en rama `claude-audit/b7-review` (sin
+      commit/push) de Georef por IDs con dirección canónica, tarifas fijas
+      Z1–Z3, Z4 solo cotización manual (solicitud, registro admin con precio
+      ARS/vencimiento, link único con token hasheado, aceptación explícita,
+      snapshot y consumo atómico al crear el pedido, sin reserva previa),
+      selector progresivo Georef y sección de cotizaciones en `/envios`. La
+      migración `20261227120000_manual_shipping_quotes` está autorada y NO
+      ejecutada; los tests puros/typecheck pasaron, mientras que los tests
+      PostgreSQL nuevos quedaron autorados y NO ejecutados. B7.4 sigue abierto:
+      faltan aplicar la migración con autorización y backup, ejecutar tests
+      DB/E2E, verificar retiro/origen y cargar datos/tarifas comerciales reales.
       (2026-11-25: DEV migrada con commit `89aa6f5`, backup restaurado y smoke
       tests 30/30; sin tarifas reales ni pedido creado.)
 - [ ] B7.3 Panel comercial: dashboard (ventas, pedidos, conversión,

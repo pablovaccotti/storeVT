@@ -54,6 +54,7 @@ const TABLE_BY_MODEL: Record<string, string> = {
   NotificationLog: 'notification_logs',
   CartItem: 'cart_items',
   CheckoutSession: 'checkout_sessions',
+  ManualShippingQuote: 'manual_shipping_quotes',
   Order: 'orders',
   OrderItem: 'order_items',
   OrderEvent: 'order_events',
@@ -92,6 +93,11 @@ const UNIQUE_SELECTORS: Record<string, Record<string, string[]>> = {
   Shipment: {
     id: ['id'],
     tenantId_storeId_orderId: ['tenantId', 'storeId', 'orderId'],
+  },
+  ManualShippingQuote: {
+    id: ['id'],
+    tokenHash: ['tokenHash'],
+    orderId: ['orderId'],
   },
 };
 

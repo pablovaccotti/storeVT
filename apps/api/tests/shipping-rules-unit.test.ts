@@ -501,7 +501,10 @@ describe('credenciales de transportista', () => {
     const rawKey = Buffer.from('b'.repeat(64), 'hex');
     const rawIv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', rawKey, rawIv);
-    const payload = Buffer.concat([cipher.update(JSON.stringify({ token: 123 }), 'utf8'), cipher.final()]);
+    const payload = Buffer.concat([
+      cipher.update(JSON.stringify({ token: 123 }), 'utf8'),
+      cipher.final(),
+    ]);
     const nonText = [
       'v1',
       rawIv.toString('base64'),

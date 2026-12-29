@@ -1,6 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import {
-  checkoutAddressSchema,
   normalizeCityKey,
   normalizePostalCodeDigits,
   normalizeProvinceCode,
@@ -8,6 +7,7 @@ import {
   type ShippingMethod,
 } from '@tienda-saas/validation';
 import { AppError } from '../../lib/errors.js';
+import { isEmailAddress } from '../notifications/email-port.js';
 import { readGeoConfig } from '../geo/config.js';
 import { resolveDistanceCoverage } from '../geo/coverage.js';
 import type { ManualQuoteReason } from '../geo/types.js';
@@ -17,6 +17,14 @@ import {
   DELIVERY_COORDINATION_NOTE,
   SHIPPING_METHOD_LABELS,
 } from '../shipping/defaults.js';
+import {
+  GEOREF_COMMERCIAL_RATES,
+  georefAddressPatch,
+  georefSnapshotOf,
+  hasGeorefSelection,
+  resolveGeorefSelection,
+  type ResolvedGeorefSelection,
+} from '../shipping/georef-catalog.js';
 import {
   centsOfText,
   moneyOfCents,
@@ -32,6 +40,7 @@ export type QuoteFulfillment = 'pickup' | 'delivery' | null;
 export type ShippingCoverage =
   | 'ADDRESS_REQUIRED'
   | 'INVALID_POSTAL_CODE'
+  | 'INVALID_GEOGRAPHY'
   | 'COVERED'
   | 'NOT_COVERED'
   | 'RATES_UNAVAILABLE'
@@ -47,12 +56,14 @@ export type ShippingUnavailableReason =
   | 'RATES_UNAVAILABLE'
   | 'SHIPPING_DISABLED'
   | 'PICKUP_DISABLED'
-  | 'INVALID_POSTAL_CODE';
+  | 'INVALID_POSTAL_CODE'
+  | 'INVALID_GEOGRAPHY';
 
 export interface ShippingManualQuote {
   reason: ManualQuoteReason;
   distanceMeters: number | null;
   whatsappUrl: string | null;
+  contactEmail?: string | null;
   message: string;
 }
 
@@ -69,6 +80,22 @@ export interface ShippingQuoteMethod {
   surcharge?: string | null;
   estimatedDaysMin?: number | null;
   estimatedDaysMax?: number | null;
+}
+
+export interface ManualQuoteAgreement {
+  id: string;
+  amount: string;
+  currency: 'ARS';
+  acceptedAt: string;
+  expiresAt: string;
+}
+
+export interface AcceptedManualQuote {
+  id: string;
+  amount: string;
+  currency: string;
+  acceptedAt: Date;
+  expiresAt: Date;
 }
 
 export interface ShippingQuote {
@@ -90,6 +117,13 @@ export interface ShippingQuote {
   distanceMeters?: number | null;
   manualQuote?: ShippingManualQuote | null;
   unavailableReason?: ShippingUnavailableReason | null;
+  // Resolución oficial Georef cuando la dirección trae IDs (B7.4). También se
+  // guarda en el snapshot del pedido para auditoría y actualizaciones futuras.
+  georef?: ResolvedGeorefSelection | null;
+  // Dirección canónica resuelta en servidor (nombres Georef, nunca texto del
+  // cliente) para mensaje/preview/snapshot.
+  canonicalAddress?: Record<string, unknown> | null;
+  manualQuoteAgreement?: ManualQuoteAgreement | null;
   quotedAt?: string;
   logistics?: LogisticsSummary | null;
 }
@@ -116,6 +150,7 @@ export interface QuoteInput {
 interface QuoteOptions {
   geoCacheOnly?: boolean;
   now?: Date;
+  acceptedManualQuote?: AcceptedManualQuote | null;
 }
 
 function centsOf(text: string): number {
@@ -164,9 +199,49 @@ function manualQuoteMessage(
       return 'No pudimos verificar la distancia en este momento. Coordiná el envío por WhatsApp o elegí retiro en local.';
     case 'CONFIG_MISSING':
       return 'La cobertura automática por distancia no está configurada. Coordiná el envío por WhatsApp o elegí retiro en local.';
+    case 'ZONE_4_MANUAL_QUOTE':
+      return 'Tu dirección está en Zona 4 (interior de Buenos Aires): el envío se cotiza de forma manual con la tienda antes de confirmar la compra.';
     default:
       return 'Coordiná el envío por WhatsApp antes de confirmar la compra.';
   }
+}
+
+// Medio de contacto alternativo cuando no hay WhatsApp configurado. Solo se
+// expone la dirección de respuesta/remitente ya configurada para la tienda;
+// nunca se inventa un número ni se muestran credenciales.
+function configuredContactEmail(): string | null {
+  const candidates = [process.env['EMAIL_REPLY_TO'], process.env['EMAIL_FROM']];
+  for (const candidate of candidates) {
+    const email = (candidate ?? '').trim();
+    if (email !== '' && isEmailAddress(email)) {
+      return email;
+    }
+  }
+  return null;
+}
+
+// El mensaje de WhatsApp usa solo datos canónicos ya resueltos (para Georef,
+// nombres oficiales inyectados por el servidor) y nunca notas ni PII extra.
+function manualQuoteWhere(address: unknown): string {
+  if (!address || typeof address !== 'object') {
+    return 'la dirección indicada en la compra';
+  }
+  const data = address as Record<string, unknown>;
+  const text = (key: string): string | null => {
+    const value = data[key];
+    return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+  };
+  const city = text('city');
+  const province = text('province');
+  const postalCode = text('postalCode');
+  if (!city && !province) {
+    return 'la dirección indicada en la compra';
+  }
+  const locality = [city, province].filter((part): part is string => part !== null).join(', ');
+  const cp = postalCode ? ` (CP ${postalCode})` : '';
+  const street = text('street');
+  const number = text('number');
+  return street && number ? `${street} ${number}, ${locality}${cp}` : `${locality}${cp}`;
 }
 
 function manualQuoteOf(
@@ -178,21 +253,29 @@ function manualQuoteOf(
   const effectiveDistance = reason === 'OUT_OF_RANGE' ? distanceMeters : null;
   const message = manualQuoteMessage(reason, config.maxRouteMeters, effectiveDistance);
   if (!config.whatsappNumber) {
-    return { reason, distanceMeters: effectiveDistance, whatsappUrl: null, message };
+    return {
+      reason,
+      distanceMeters: effectiveDistance,
+      whatsappUrl: null,
+      contactEmail: configuredContactEmail(),
+      message,
+    };
   }
-  const parsed = checkoutAddressSchema.safeParse(address);
-  const where = parsed.success
-    ? `${parsed.data.street} ${parsed.data.number}, ${parsed.data.city}, ${parsed.data.province} (CP ${parsed.data.postalCode})`
-    : 'la dirección indicada en la compra';
+  const where = manualQuoteWhere(address);
   const distanceText =
     effectiveDistance === null
       ? ''
       : ` La distancia por ruta es de ${formatDistance(effectiveDistance)}.`;
-  const text = `Hola, necesito cotizar el envío a ${where}.${distanceText}`;
+  const zoneText =
+    reason === 'ZONE_4_MANUAL_QUOTE'
+      ? ' La localidad figura en Zona 4 (interior de Buenos Aires).'
+      : '';
+  const text = `Hola, necesito cotizar el envío a ${where}.${zoneText}${distanceText}`;
   return {
     reason,
     distanceMeters: effectiveDistance,
     whatsappUrl: `https://wa.me/${config.whatsappNumber}?text=${encodeURIComponent(text)}`,
+    contactEmail: null,
     message,
   };
 }
@@ -350,11 +433,7 @@ async function loadRules(
     }
   ).shippingRateRule;
   if (!delegate || typeof delegate.findMany !== 'function') {
-    throw new AppError(
-      503,
-      'SHIPPING_UNAVAILABLE',
-      'No se pudieron cargar las tarifas de envío',
-    );
+    throw new AppError(503, 'SHIPPING_UNAVAILABLE', 'No se pudieron cargar las tarifas de envío');
   }
   const rules = await delegate.findMany({
     where: { storeId, zoneId: { in: zoneIds }, isActive: true },
@@ -461,9 +540,152 @@ export async function getShippingQuote(
     };
   }
 
-  const provinceCode = normalizeProvinceCode(parsedAddress.data.province);
-  const cityKey = normalizeCityKey(parsedAddress.data.city);
-  const postalDigits = normalizePostalCodeDigits(parsedAddress.data.postalCode);
+  // Georef (B7.4): con IDs oficiales la zona comercial se determina solo por
+  // catálogo provincial/municipal/localidad. Zona 4 nunca consulta Geoapify,
+  // zonas legadas ni tarifas: deriva a cotización manual sin método elegible.
+  if (hasGeorefSelection(parsedAddress.data)) {
+    const resolution = resolveGeorefSelection({
+      provinceId: parsedAddress.data.provinceId,
+      municipalityId: parsedAddress.data.municipalityId,
+      localityId: parsedAddress.data.localityId,
+    });
+    if (!resolution) {
+      return {
+        fulfillment: 'delivery',
+        coverage: 'INVALID_GEOGRAPHY',
+        methods: [],
+        pickup,
+        freeShipping,
+        unavailableReason: 'INVALID_GEOGRAPHY',
+        quotedAt,
+      };
+    }
+    const georef = georefSnapshotOf(resolution);
+    const rawAddress =
+      input.address && typeof input.address === 'object'
+        ? (input.address as Record<string, unknown>)
+        : {};
+    const canonicalAddress: Record<string, unknown> = {
+      ...rawAddress,
+      ...georefAddressPatch(resolution),
+    };
+    const nonArs = input.currency !== undefined && input.currency !== 'ARS';
+    const accepted = options?.acceptedManualQuote ?? null;
+    const now = options?.now ?? new Date();
+    const acceptedValid =
+      accepted !== null &&
+      !nonArs &&
+      accepted.currency === 'ARS' &&
+      accepted.expiresAt.getTime() > now.getTime() &&
+      /^\d{1,10}(?:\.\d{1,2})?$/.test(accepted.amount) &&
+      Number(accepted.amount) > 0;
+    if (resolution.zone === 'ZONA_4') {
+      if (acceptedValid && accepted) {
+        const amount = (Math.round(Number(accepted.amount) * 100) / 100).toFixed(2);
+        const agreement: ManualQuoteAgreement = {
+          id: accepted.id,
+          amount,
+          currency: 'ARS',
+          acceptedAt: accepted.acceptedAt.toISOString(),
+          expiresAt: accepted.expiresAt.toISOString(),
+        };
+        return {
+          fulfillment: 'delivery',
+          coverage: 'COVERED',
+          methods: [
+            {
+              method: 'standard_shipping',
+              label: SHIPPING_METHOD_LABELS.standard_shipping,
+              total: amount,
+              baseTotal: amount,
+              freeShippingApplied: false,
+              zoneId: null,
+            },
+          ],
+          pickup,
+          freeShipping,
+          georef,
+          canonicalAddress,
+          manualQuoteAgreement: agreement,
+          quotedAt,
+        };
+      }
+      if (nonArs) {
+        return {
+          fulfillment: 'delivery',
+          coverage: 'RATES_UNAVAILABLE',
+          methods: [],
+          pickup,
+          freeShipping,
+          unavailableReason: 'RATES_UNAVAILABLE',
+          georef,
+          canonicalAddress,
+          quotedAt,
+        };
+      }
+      return {
+        fulfillment: 'delivery',
+        coverage: 'MANUAL_QUOTE_REQUIRED',
+        methods: [],
+        pickup,
+        freeShipping,
+        manualQuote: manualQuoteOf('ZONE_4_MANUAL_QUOTE', canonicalAddress, null),
+        georef,
+        canonicalAddress,
+        quotedAt,
+      };
+    }
+    const rate = GEOREF_COMMERCIAL_RATES[resolution.zone];
+    if (nonArs) {
+      return {
+        fulfillment: 'delivery',
+        coverage: 'RATES_UNAVAILABLE',
+        methods: [],
+        pickup,
+        freeShipping,
+        unavailableReason: 'RATES_UNAVAILABLE',
+        georef,
+        canonicalAddress,
+        quotedAt,
+      };
+    }
+    if (!rate) {
+      return {
+        fulfillment: 'delivery',
+        coverage: 'RATES_UNAVAILABLE',
+        methods: [],
+        pickup,
+        freeShipping,
+        unavailableReason: 'RATES_UNAVAILABLE',
+        georef,
+        quotedAt,
+      };
+    }
+    return {
+      fulfillment: 'delivery',
+      coverage: 'COVERED',
+      methods: [
+        {
+          method: 'standard_shipping',
+          label: SHIPPING_METHOD_LABELS.standard_shipping,
+          total: rate,
+          baseTotal: rate,
+          freeShippingApplied: false,
+          zoneId: null,
+        },
+      ],
+      pickup,
+      freeShipping: { enabled: false, threshold: null, applied: false },
+      georef,
+      canonicalAddress,
+      quotedAt,
+    };
+  }
+
+  // Sin Georef, la validación ya garantizó los textos legacy obligatorios.
+  const provinceCode = normalizeProvinceCode(parsedAddress.data.province ?? '');
+  const cityKey = normalizeCityKey(parsedAddress.data.city ?? '');
+  const postalDigits = normalizePostalCodeDigits(parsedAddress.data.postalCode ?? '');
   if (!provinceCode || !cityKey || postalDigits.length < 3 || postalDigits.length > 8) {
     return {
       fulfillment: 'delivery',
@@ -678,11 +900,7 @@ export async function readShippingQuoteSettings(
     }
   ).storeShippingConfig;
   if (!delegate || typeof delegate.findUnique !== 'function') {
-    throw new AppError(
-      503,
-      'SHIPPING_UNAVAILABLE',
-      'No se pudo leer la configuración de envío',
-    );
+    throw new AppError(503, 'SHIPPING_UNAVAILABLE', 'No se pudo leer la configuración de envío');
   }
   const row = await delegate.findUnique({
     where: { storeId },
@@ -729,6 +947,13 @@ export function requireShippingMethod(quote: ShippingQuote, method: string): Shi
   }
   if (quote.coverage === 'INVALID_POSTAL_CODE') {
     throw new AppError(422, 'SHIPPING_INVALID_POSTAL_CODE', 'El código postal no es válido');
+  }
+  if (quote.coverage === 'INVALID_GEOGRAPHY') {
+    throw new AppError(
+      422,
+      'SHIPPING_GEOGRAPHY_INVALID',
+      'La provincia, el partido o la localidad seleccionados no son válidos',
+    );
   }
   if (quote.coverage === 'ADDRESS_REQUIRED') {
     throw new AppError(
@@ -792,7 +1017,9 @@ export function quoteSnapshotOf(
     baseRate: method.baseTotal,
     surcharge: method.surcharge ?? '0.00',
     currency: input.currency,
-    destination: input.destination ?? null,
+    destination: quote.canonicalAddress ?? input.destination ?? null,
+    georef: quote.georef ? georefSnapshotOf(quote.georef) : null,
+    manualQuote: quote.manualQuoteAgreement ? { ...quote.manualQuoteAgreement } : null,
     weightGrams: quote.logistics?.totalWeightGrams ?? null,
     volumetricWeightGrams: quote.logistics?.volumetricWeightGrams ?? null,
     dimensions: quote.logistics?.dimensions ?? null,

@@ -39,6 +39,19 @@ import {
   type QuoteFulfillment,
   type ShippingQuote,
 } from './shipping-config.service.js';
+import {
+  georefAddressPatch,
+  hasGeorefSelection,
+  resolveGeorefSelection,
+} from '../shipping/georef-catalog.js';
+import {
+  acceptedManualQuoteForSessionTx,
+  invalidateManualQuotesForCheckout,
+  latestManualQuoteForSessionTx,
+  manualQuoteDestinationMatches,
+  serializePublicManualQuoteForSession,
+  type PublicManualQuote,
+} from '../shipping/manual-quote-service.js';
 
 export const SHIPPING_QUOTE_EXPIRED_MESSAGE =
   'La cotización de envío expiró: volvé a seleccionar el método de envío';
@@ -109,6 +122,9 @@ export interface CheckoutView {
       shippingMethod: string | null;
       total: string | null;
     };
+    // Estado público de la cotización manual Zona 4 de esta compra (sin token
+    // ni hash). Permite mostrar solicitud pendiente, precio acordado o estado.
+    manualQuote: PublicManualQuote | null;
   };
   cart: CartView;
   shipping: ShippingQuote | null;
@@ -144,6 +160,7 @@ export function toCheckoutView(
     transferHolder: null,
     transferInstructions: null,
   },
+  manualQuote: PublicManualQuote | null = null,
 ): CheckoutView {
   const subtotalCents = session.reviewSubtotal === null ? null : centsOf(session.reviewSubtotal);
   const shippingCents =
@@ -171,6 +188,7 @@ export function toCheckoutView(
         shippingMethod: session.reviewShippingMethod,
         total: reviewTotal,
       },
+      manualQuote,
     },
     cart,
     shipping,
@@ -316,16 +334,30 @@ export async function getCheckoutView(
     throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
   }
   const cart = await toCartView(deps, store, cartRow);
-  const quote = await getShippingQuote(requireDb(), {
-    storeId: store.id,
-    subtotal: cart.subtotal,
-    currency: cart.currency,
-    fulfillment: fulfillmentOf(resolved.session.fulfillmentType, resolved.session.addressJson),
-    address: resolved.session.addressJson,
-    cartId: resolved.session.cartId,
+  const db = requireDb();
+  const now = new Date();
+  const manualState = await db.$transaction(async (tx) => {
+    const accepted = await acceptedManualQuoteForSessionTx(tx, resolved.session, now);
+    const latest = await latestManualQuoteForSessionTx(tx, resolved.session, now);
+    return {
+      accepted,
+      publicQuote: serializePublicManualQuoteForSession(latest),
+    };
   });
-  const payment = await loadStorePaymentConfig(requireDb(), store.id);
-  return toCheckoutView(resolved.session, cart, quote, payment);
+  const quote = await getShippingQuote(
+    db,
+    {
+      storeId: store.id,
+      subtotal: cart.subtotal,
+      currency: cart.currency,
+      fulfillment: fulfillmentOf(resolved.session.fulfillmentType, resolved.session.addressJson),
+      address: resolved.session.addressJson,
+      cartId: resolved.session.cartId,
+    },
+    { now, acceptedManualQuote: manualState.accepted },
+  );
+  const payment = await loadStorePaymentConfig(db, store.id);
+  return toCheckoutView(resolved.session, cart, quote, payment, manualState.publicQuote);
 }
 
 // Avanza o reenvía el paso actual con datos validados. Reglas: sin saltos
@@ -348,7 +380,8 @@ export async function advanceCheckout(
   const cart = await toCartView(deps, store, cartRow);
   requireUsableCartView(cart);
 
-  const updated = await db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
+    const now = new Date();
     // Serializa los avances de la misma compra y la revocación de
     // `recoveryOptIn` contra la autorización final del despacho. El lock se
     // toma siempre sobre la única CheckoutSession ACTIVE del carrito, que es la
@@ -385,6 +418,7 @@ export async function advanceCheckout(
     if (missing.length > 0) {
       throw new AppError(422, 'INCOMPLETE_STEP', 'Faltan datos de pasos anteriores');
     }
+    const preparedStep = stepData(input);
     const existingCart = await tx.cart.findUnique({ where: { id: session.cartId } });
     if (!existingCart) {
       await tx.checkoutSession.update({
@@ -397,6 +431,25 @@ export async function advanceCheckout(
     let reviewed: { subtotal: string; shippingTotal: string; shippingMethod: string } | undefined;
     let shippingSnapshot:
       { shippingQuotedAt: Date; shippingQuoteJson: Prisma.InputJsonValue } | undefined;
+    // Cambiar dirección o pasar a retiro invalida cualquier cotización manual
+    // viva (solicitada, cotizada o aceptada) dentro de la misma transacción.
+    if (input.step === 'ADDRESS') {
+      const addressChanged =
+        preparedStep.fulfillmentType === 'PICKUP' ||
+        !manualQuoteDestinationMatches(
+          session.addressJson,
+          preparedStep.addressJson === Prisma.DbNull ? null : preparedStep.addressJson,
+        );
+      if (addressChanged) {
+        await invalidateManualQuotesForCheckout(
+          tx,
+          { tenantId: session.tenantId, storeId: session.storeId, checkoutId: session.id },
+          preparedStep.fulfillmentType === 'PICKUP' ? 'pickup_selected' : 'destination_changed',
+          now,
+        );
+      }
+    }
+    let acceptedManualQuote: Awaited<ReturnType<typeof acceptedManualQuoteForSessionTx>> = null;
     if (input.step === 'PAYMENT') {
       const parsed = checkoutStepDataSchemas.PAYMENT.safeParse(input.data);
       if (!parsed.success) {
@@ -413,7 +466,7 @@ export async function advanceCheckout(
       }
     }
     if (input.step === 'SHIPPING' || input.step === 'REVIEW') {
-      const quoteOptions = { geoCacheOnly: true, now: new Date() };
+      acceptedManualQuote = await acceptedManualQuoteForSessionTx(tx, session, now);
       const quote = await getShippingQuote(
         tx,
         {
@@ -426,7 +479,7 @@ export async function advanceCheckout(
         },
         // La fila del checkout está bloqueada: no se hace I/O de red. La
         // resolución geográfica ya quedó en caché al responder el paso previo.
-        quoteOptions,
+        { geoCacheOnly: true, now, acceptedManualQuote },
       );
       if (input.step === 'SHIPPING') {
         const parsed = checkoutStepDataSchemas.SHIPPING.safeParse(input.data);
@@ -448,7 +501,9 @@ export async function advanceCheckout(
           throw new AppError(422, 'INCOMPLETE_STEP', 'Falta el método de envío');
         }
         const { quoteTtlMinutes } = await readShippingQuoteSettings(tx, store.id);
-        if (isShippingQuoteExpired(session.shippingQuotedAt, quoteTtlMinutes)) {
+        // Una cotización manual aceptada tiene su propia vigencia explícita:
+        // manda hasta su vencimiento en lugar del TTL corto del checkout.
+        if (!acceptedManualQuote && isShippingQuoteExpired(session.shippingQuotedAt, quoteTtlMinutes)) {
           throw new AppError(422, 'SHIPPING_QUOTE_EXPIRED', SHIPPING_QUOTE_EXPIRED_MESSAGE);
         }
         const selected = requireShippingMethod(quote, shippingMethod);
@@ -487,11 +542,11 @@ export async function advanceCheckout(
       }
     }
 
-    return tx.checkoutSession.update({
+    const updatedSession = await tx.checkoutSession.update({
       where: { id: session.id },
       data: {
         currentStep: input.step,
-        ...stepData(input),
+        ...preparedStep,
         ...resetDownstream(input.step),
         ...(reviewed
           ? {
@@ -503,24 +558,36 @@ export async function advanceCheckout(
         ...(shippingSnapshot ?? {}),
       },
     });
+    const acceptedAfterUpdate = await acceptedManualQuoteForSessionTx(tx, updatedSession, now);
+    const latestQuote = await latestManualQuoteForSessionTx(tx, updatedSession, now);
+    return {
+      session: updatedSession,
+      acceptedManualQuote: acceptedAfterUpdate,
+      publicQuote: serializePublicManualQuoteForSession(latestQuote),
+    };
   });
 
+  const updated = result.session;
   const freshCartRow = await deps.cart.findById(updated.cartId);
   if (!freshCartRow) {
     throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
   }
   const freshCart = await toCartView(deps, store, freshCartRow);
   requireUsableCartView(freshCart);
-  const quote = await getShippingQuote(db, {
-    storeId: store.id,
-    subtotal: freshCart.subtotal,
-    currency: freshCart.currency,
-    fulfillment: fulfillmentOf(updated.fulfillmentType, updated.addressJson),
-    address: updated.addressJson,
-    cartId: updated.cartId,
-  });
+  const quote = await getShippingQuote(
+    db,
+    {
+      storeId: store.id,
+      subtotal: freshCart.subtotal,
+      currency: freshCart.currency,
+      fulfillment: fulfillmentOf(updated.fulfillmentType, updated.addressJson),
+      address: updated.addressJson,
+      cartId: updated.cartId,
+    },
+    { acceptedManualQuote: result.acceptedManualQuote },
+  );
   const payment = await loadStorePaymentConfig(db, store.id);
-  return toCheckoutView(updated, freshCart, quote, payment);
+  return toCheckoutView(updated, freshCart, quote, payment, result.publicQuote);
 }
 
 function stepComplete(
@@ -584,6 +651,8 @@ function stepData(input: CheckoutAdvanceInput): {
   shippingMethod?: string;
   paymentMethod?: string;
 } {
+  // Se parsea una sola vez y se reutiliza el resultado ya recortado en la
+  // transacción (evita aceptar datos distintos entre validación y escritura).
   // Recorte con el schema del paso (los datos ya pasaron la validación en el
   // borde; aquí solo se eliminan claves ajenas como importes del cliente).
   const stripped = checkoutStepDataSchemas[input.step].safeParse(input.data);
@@ -603,12 +672,32 @@ function stepData(input: CheckoutAdvanceInput): {
         province?: string;
         postalCode?: string;
         notes?: string | null;
+        provinceId?: string | null;
+        municipalityId?: string | null;
+        localityId?: string | null;
       };
       if (clean.fulfillment === 'pickup') {
         return { fulfillmentType: 'PICKUP', addressJson: Prisma.DbNull };
       }
       const { fulfillment, ...address } = clean;
       void fulfillment;
+      if (hasGeorefSelection(address)) {
+        const resolution = resolveGeorefSelection(address);
+        if (!resolution) {
+          throw new AppError(
+            422,
+            'SHIPPING_GEOGRAPHY_INVALID',
+            'La provincia, el partido o la localidad seleccionados no son válidos',
+          );
+        }
+        return {
+          fulfillmentType: 'DELIVERY',
+          addressJson: {
+            ...address,
+            ...georefAddressPatch(resolution),
+          } as Prisma.InputJsonValue,
+        };
+      }
       return {
         fulfillmentType: 'DELIVERY',
         addressJson: address as Prisma.InputJsonValue,

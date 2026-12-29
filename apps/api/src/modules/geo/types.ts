@@ -88,7 +88,8 @@ export type ManualQuoteReason =
   | 'AMBIGUOUS_ADDRESS'
   | 'ADDRESS_INCOMPLETE'
   | 'PROVIDER_UNAVAILABLE'
-  | 'CONFIG_MISSING';
+  | 'CONFIG_MISSING'
+  | 'ZONE_4_MANUAL_QUOTE';
 
 export type GeoResolutionStatus =
   'RESOLVED' | 'UNRELIABLE' | 'UNAVAILABLE' | 'DISABLED' | 'CONFIG_MISSING';

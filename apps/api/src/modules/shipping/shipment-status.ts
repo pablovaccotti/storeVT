@@ -47,3 +47,17 @@ export function allowedNextShipmentStatuses(current: string): ShipmentStatus[] {
 export function canTransitionShipment(from: string, to: ShipmentStatus): boolean {
   return allowedNextShipmentStatuses(from).includes(to);
 }
+
+// Un envío despachado ya no puede volver atrás ni habilitar cancelación o
+// vencimiento de reservas. RETURNED también atravesó el despacho.
+const DISPATCHED_SHIPMENT_STATUSES = new Set<string>([
+  'DISPATCHED',
+  'IN_TRANSIT',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'RETURNED',
+]);
+
+export function isShipmentDispatchedStatus(status: string): boolean {
+  return DISPATCHED_SHIPMENT_STATUSES.has(status);
+}

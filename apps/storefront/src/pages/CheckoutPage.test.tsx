@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,10 +9,44 @@ import { ApiError, type CheckoutView } from '../lib/api.js';
 vi.mock('../lib/api.js', async (original) => ({
   ...((await original()) as object),
   getCheckout: vi.fn(),
+  getShippingGeography: vi.fn(),
   startCheckout: vi.fn(),
   advanceCheckout: vi.fn(),
   createOrder: vi.fn(),
+  requestCheckoutManualQuote: vi.fn(),
+  resolveCheckoutManualQuote: vi.fn(),
+  acceptCheckoutManualQuote: vi.fn(),
 }));
+
+const geography: api.GeorefCatalog = {
+  version: 'georef-2026-12-25',
+  source: 'Georef API v2.0',
+  consultedAt: '2026-12-25',
+  provinces: [
+    {
+      id: '06',
+      name: 'Buenos Aires',
+      municipalities: [
+        {
+          id: '060434',
+          name: 'Lanús',
+          localities: [{ id: '0643401003', name: 'Lanús Oeste', zone: 'ZONA_1' }],
+        },
+        {
+          id: '060343',
+          name: 'General Paz',
+          localities: [{ id: '06343020', name: 'Loma Verde', zone: 'ZONA_4' }],
+        },
+      ],
+    },
+    {
+      id: '02',
+      name: 'Ciudad Autónoma de Buenos Aires',
+      municipalities: [],
+      localities: [{ id: '0208401002', name: 'Saavedra', zone: 'ZONA_3' }],
+    },
+  ],
+};
 
 const item = {
   variantId: 'v1',
@@ -114,9 +148,31 @@ function renderPage() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.history.replaceState(null, '', '/');
   vi.mocked(api.getCheckout).mockRejectedValue(new ApiError(404, 'CHECKOUT_NOT_FOUND', 'x'));
   vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('CONTACT'));
+  vi.mocked(api.getShippingGeography).mockResolvedValue(geography);
+  vi.mocked(api.resolveCheckoutManualQuote).mockRejectedValue(
+    new ApiError(404, 'MANUAL_QUOTE_NOT_FOUND', 'x'),
+  );
 });
+
+function manualShippingView(): CheckoutView {
+  const view = checkoutView('SHIPPING');
+  view.shipping = {
+    ...view.shipping!,
+    coverage: 'MANUAL_QUOTE_REQUIRED',
+    methods: [],
+    manualQuote: {
+      reason: 'ZONE_4_MANUAL_QUOTE',
+      distanceMeters: null,
+      whatsappUrl: 'https://wa.me/5491100000000',
+      contactEmail: null,
+      message: 'Tu dirección está en Zona 4 (interior de Buenos Aires).',
+    },
+  };
+  return view;
+}
 
 describe('CheckoutPage', () => {
   it('inicia la compra y muestra el resumen del servidor', async () => {
@@ -443,5 +499,268 @@ describe('CheckoutPage', () => {
       method: 'local_delivery',
     });
     expect(await screen.findByLabelText('Método de envío')).toBeInTheDocument();
+  });
+
+  it('envía IDs oficiales de provincia, partido y localidad al cotizar una entrega', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('ADDRESS'));
+    vi.mocked(api.advanceCheckout).mockResolvedValue(checkoutView('SHIPPING'));
+    renderPage();
+
+    await user.selectOptions(await screen.findByLabelText('Provincia'), '06');
+    const locality = screen.getByLabelText('Localidad');
+    expect(locality).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText('Partido o municipio'), '060434');
+    await user.selectOptions(locality, '0643401003');
+    await user.type(screen.getByLabelText('Calle'), 'Av. Hipólito Yrigoyen');
+    await user.type(screen.getByLabelText('Altura'), '1234');
+    await user.type(screen.getByLabelText('Código postal'), '1824');
+    await user.click(screen.getByRole('button', { name: 'Continuar' }));
+
+    await vi.waitFor(() => {
+      expect(api.advanceCheckout).toHaveBeenCalledWith(
+        'tienda',
+        'ADDRESS',
+        expect.objectContaining({
+          fulfillment: 'delivery',
+          street: 'Av. Hipólito Yrigoyen',
+          number: '1234',
+          city: 'Lanús Oeste',
+          province: 'Buenos Aires',
+          postalCode: '1824',
+          provinceId: '06',
+          municipalityId: '060434',
+          localityId: '0643401003',
+        }),
+      );
+    });
+  });
+
+  it('en CABA omite municipio y valida solo provincia y localidad', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('ADDRESS'));
+    vi.mocked(api.advanceCheckout).mockResolvedValue(checkoutView('SHIPPING'));
+    renderPage();
+
+    await user.selectOptions(await screen.findByLabelText('Provincia'), '02');
+    expect(screen.queryByLabelText('Partido o municipio')).not.toBeInTheDocument();
+    expect(screen.getByText(/CABA no tiene municipios ni partidos en Georef/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Localidad'), '0208401002');
+    await user.type(screen.getByLabelText('Calle'), 'Av. Cabildo');
+    await user.type(screen.getByLabelText('Altura'), '2000');
+    await user.type(screen.getByLabelText('Código postal'), '1428');
+    await user.click(screen.getByRole('button', { name: 'Continuar' }));
+
+    await vi.waitFor(() => {
+      expect(api.advanceCheckout).toHaveBeenCalledWith(
+        'tienda',
+        'ADDRESS',
+        expect.objectContaining({
+          city: 'Saavedra',
+          province: 'Ciudad Autónoma de Buenos Aires',
+          provinceId: '02',
+          municipalityId: null,
+          localityId: '0208401002',
+        }),
+      );
+    });
+  });
+
+  it('no avanza la dirección si faltan los IDs del catálogo oficial', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('ADDRESS'));
+    renderPage();
+
+    await screen.findByLabelText('Provincia');
+    await user.click(screen.getByRole('button', { name: 'Continuar' }));
+    expect(
+      await screen.findByText(
+        'Elegí la provincia, el partido o municipio y la localidad oficiales para calcular el envío.',
+      ),
+    ).toBeInTheDocument();
+    expect(api.advanceCheckout).not.toHaveBeenCalled();
+  });
+
+  it('permite reintentar la carga del catálogo geográfico', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.startCheckout).mockResolvedValue(checkoutView('ADDRESS'));
+    vi.mocked(api.getShippingGeography)
+      .mockRejectedValueOnce(new Error('sin red'))
+      .mockResolvedValue(geography);
+    renderPage();
+
+    expect(await screen.findByRole('button', { name: 'Reintentar geografía' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Reintentar geografía' }));
+    expect(await screen.findByLabelText('Provincia')).toBeInTheDocument();
+  });
+
+  it('muestra la cotización manual de Zona 4 con enlace a WhatsApp y sin permitir continuar', async () => {
+    const manual = checkoutView('SHIPPING');
+    manual.shipping = {
+      ...manual.shipping!,
+      coverage: 'MANUAL_QUOTE_REQUIRED',
+      methods: [],
+      manualQuote: {
+        reason: 'ZONE_4_MANUAL_QUOTE',
+        distanceMeters: null,
+        whatsappUrl: 'https://wa.me/5491100000000?text=Cotizar%20envio',
+        contactEmail: null,
+        message: 'Tu dirección está en Zona 4 (interior de Buenos Aires).',
+      },
+    };
+    vi.mocked(api.startCheckout).mockResolvedValue(manual);
+    renderPage();
+
+    expect(await screen.findByText(/Zona 4 \(interior de Buenos Aires\)/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Coordinar envío por WhatsApp' })).toHaveAttribute(
+      'href',
+      'https://wa.me/5491100000000?text=Cotizar%20envio',
+    );
+    expect(screen.getByRole('button', { name: 'Continuar' })).toBeDisabled();
+  });
+
+  it('usa el contacto alternativo configurado si Zona 4 no tiene WhatsApp', async () => {
+    const manual = checkoutView('SHIPPING');
+    manual.shipping = {
+      ...manual.shipping!,
+      coverage: 'MANUAL_QUOTE_REQUIRED',
+      methods: [],
+      manualQuote: {
+        reason: 'ZONE_4_MANUAL_QUOTE',
+        distanceMeters: null,
+        whatsappUrl: null,
+        contactEmail: 'ventas@tienda.test',
+        message: 'Tu dirección está en Zona 4 (interior de Buenos Aires).',
+      },
+    };
+    vi.mocked(api.startCheckout).mockResolvedValue(manual);
+    renderPage();
+
+    const link = await screen.findByRole('link', { name: 'Escribinos por email' });
+    expect(link).toHaveAttribute(
+      'href',
+      'mailto:ventas@tienda.test?subject=Cotizaci%C3%B3n%20de%20env%C3%ADo',
+    );
+    expect(screen.getByText(/todavía no tiene WhatsApp configurado/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continuar' })).toBeDisabled();
+  });
+
+  it('indica que falta un canal de contacto si Zona 4 no tiene WhatsApp ni email', async () => {
+    const manual = checkoutView('SHIPPING');
+    manual.shipping = {
+      ...manual.shipping!,
+      coverage: 'MANUAL_QUOTE_REQUIRED',
+      methods: [],
+      manualQuote: {
+        reason: 'ZONE_4_MANUAL_QUOTE',
+        distanceMeters: null,
+        whatsappUrl: null,
+        contactEmail: null,
+        message: 'Tu dirección está en Zona 4 (interior de Buenos Aires).',
+      },
+    };
+    vi.mocked(api.startCheckout).mockResolvedValue(manual);
+    renderPage();
+
+    expect(
+      await screen.findByText(/no tiene un canal de contacto configurado/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continuar' })).toBeDisabled();
+  });
+
+  it('solicita cotización manual Zona 4 y refleja el estado del servidor', async () => {
+    const user = userEvent.setup();
+    const initial = manualShippingView();
+    const requested = manualShippingView();
+    const requestedQuote = {
+      id: 'q1',
+      status: 'REQUESTED' as const,
+      amount: null,
+      currency: 'ARS',
+      expiresAt: null,
+      acceptedAt: null,
+    };
+    requested.session.manualQuote = requestedQuote;
+    vi.mocked(api.startCheckout).mockResolvedValue(initial);
+    vi.mocked(api.requestCheckoutManualQuote).mockResolvedValue({ quote: requestedQuote });
+    vi.mocked(api.getCheckout)
+      .mockRejectedValueOnce(new ApiError(404, 'CHECKOUT_NOT_FOUND', 'x'))
+      .mockResolvedValue(requested);
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Solicitar cotización de envío' }));
+    expect(api.requestCheckoutManualQuote).toHaveBeenCalledWith('tienda');
+    expect(await screen.findByText(/Solicitud de cotización enviada/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continuar' })).toBeDisabled();
+  });
+
+  it('lee el token del fragmento, muestra el precio y exige aceptación explícita', async () => {
+    const user = userEvent.setup();
+    const token = 'b'.repeat(64);
+    window.history.replaceState(null, '', `/checkout#quote=${token}`);
+    const expiresAt = new Date(Date.now() + 3600000).toISOString();
+    const offer = {
+      id: 'q1',
+      status: 'QUOTED' as const,
+      amount: '25000.00',
+      currency: 'ARS',
+      expiresAt,
+      acceptedAt: null,
+    };
+    const initial = manualShippingView();
+    initial.session.manualQuote = offer;
+    const accepted = checkoutView('SHIPPING');
+    accepted.session.manualQuote = {
+      ...offer,
+      status: 'ACCEPTED',
+      acceptedAt: new Date().toISOString(),
+    };
+    accepted.shipping = {
+      ...accepted.shipping!,
+      coverage: 'COVERED',
+      methods: [
+        {
+          method: 'standard_shipping',
+          label: 'Envío estándar',
+          total: '25000.00',
+          baseTotal: '25000.00',
+          freeShippingApplied: false,
+          zoneId: null,
+        },
+      ],
+      manualQuote: null,
+      manualQuoteAgreement: {
+        id: 'q1',
+        amount: '25000.00',
+        currency: 'ARS',
+        acceptedAt: new Date().toISOString(),
+        expiresAt,
+      },
+    };
+    vi.mocked(api.startCheckout).mockResolvedValue(initial);
+    vi.mocked(api.resolveCheckoutManualQuote).mockResolvedValue({ quote: offer });
+    vi.mocked(api.acceptCheckoutManualQuote).mockResolvedValue({
+      quote: accepted.session.manualQuote!,
+    });
+    vi.mocked(api.getCheckout)
+      .mockRejectedValueOnce(new ApiError(404, 'CHECKOUT_NOT_FOUND', 'x'))
+      .mockResolvedValue(accepted);
+    renderPage();
+
+    expect(await screen.findByText('Cotización manual de Zona 4')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('region', { name: 'Cotización manual de envío' })).getByText(
+        /25\.000/,
+      ),
+    ).toBeInTheDocument();
+    expect(window.location.hash).toBe('');
+    expect(api.resolveCheckoutManualQuote).toHaveBeenCalledWith('tienda', token);
+    expect(api.acceptCheckoutManualQuote).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Aceptar cotización' }));
+    expect(api.acceptCheckoutManualQuote).toHaveBeenCalledWith('tienda', token);
+    expect(await screen.findByText(/Cotización manual aceptada/)).toBeInTheDocument();
+    expect(screen.getByText(/Envío estándar/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continuar' })).toBeEnabled();
   });
 });

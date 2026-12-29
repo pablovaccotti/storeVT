@@ -232,6 +232,8 @@ export async function previewShippingCoverage(
   const quote = await repo.quoteForAddress(storeId, input);
   return {
     coverage: quote.coverage,
+    georef: quote.georef ?? null,
+    canonicalAddress: quote.canonicalAddress ?? null,
     methods: quote.methods.map((method) => ({
       method: method.method,
       label: method.label,

@@ -471,28 +471,143 @@ export const checkoutContactSchema = z.object({
 
 export type CheckoutContactInput = z.infer<typeof checkoutContactSchema>;
 
-export const checkoutAddressSchema = z.object({
+// Georef (B7.4): IDs oficiales opcionales para compatibilidad con direcciones
+// históricas. Si se envía algún ID, el servidor exige la selección completa y
+// resuelve zona/nombres canónicos contra el catálogo; nunca confía en el texto.
+const georefProvinceIdSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{2}$/, 'La provincia seleccionada no es válida')
+  .nullish();
+const georefMunicipalityIdSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{6}$/, 'El partido seleccionado no es válido')
+  .nullish();
+const georefLocalityIdSchema = z
+  .string()
+  .trim()
+  .regex(/^(?:\d{8}|\d{10})$/, 'La localidad seleccionada no es válida')
+  .nullish();
+
+function validateGeorefSelectionShape(
+  value: {
+    provinceId?: string | null;
+    municipalityId?: string | null;
+    localityId?: string | null;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  const provinceId = value.provinceId ?? null;
+  const municipalityId = value.municipalityId ?? null;
+  const localityId = value.localityId ?? null;
+  if (provinceId === null && municipalityId === null && localityId === null) {
+    return;
+  }
+  if (!provinceId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['provinceId'],
+      message: 'Falta la provincia oficial de Georef',
+    });
+  }
+  if (!localityId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['localityId'],
+      message: 'Falta la localidad oficial de Georef',
+    });
+  }
+  if (provinceId === '02' && municipalityId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['municipalityId'],
+      message: 'CABA no tiene municipio en Georef',
+    });
+  }
+  if (provinceId === '06' && !municipalityId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['municipalityId'],
+      message: 'El partido es obligatorio para Buenos Aires',
+    });
+  }
+}
+
+const optionalAddressText = (max: number) =>
+  z.preprocess(
+    (value) =>
+      typeof value === 'string' ? (value.trim() === '' ? undefined : value.trim()) : value,
+    z.string().max(max).optional(),
+  );
+
+function validateGeorefAddressShape(
+  value: {
+    city?: string;
+    province?: string;
+    postalCode?: string;
+    provinceId?: string | null;
+    municipalityId?: string | null;
+    localityId?: string | null;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  validateGeorefSelectionShape(value, ctx);
+  const hasAnyId =
+    (value.provinceId ?? null) !== null ||
+    (value.municipalityId ?? null) !== null ||
+    (value.localityId ?? null) !== null;
+  if (hasAnyId) {
+    // Con IDs oficiales válidos los nombres canónicos los resuelve el servidor;
+    // el texto del cliente es opcional y nunca se confía en él.
+    return;
+  }
+  // Compatibilidad legacy: sin IDs la dirección textual sigue siendo estricta.
+  if (!value.city) {
+    ctx.addIssue({ code: 'custom', path: ['city'], message: 'La ciudad es obligatoria' });
+  }
+  if (!value.province) {
+    ctx.addIssue({ code: 'custom', path: ['province'], message: 'La provincia es obligatoria' });
+  }
+  if (!value.postalCode || value.postalCode.length < 3) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['postalCode'],
+      message: 'El código postal no es válido',
+    });
+  }
+}
+
+const shippingQuoteAddressBaseSchema = z.object({
+  city: optionalAddressText(120),
+  province: optionalAddressText(120),
+  postalCode: optionalAddressText(10),
+  provinceId: georefProvinceIdSchema,
+  municipalityId: georefMunicipalityIdSchema,
+  localityId: georefLocalityIdSchema,
+});
+
+// La cotización solo necesita estos campos. Se comparte con el checkout para
+// que una dirección completa siga siendo válida y el panel pueda probar una
+// cobertura sin inventar calle ni altura.
+export const shippingQuoteAddressSchema = shippingQuoteAddressBaseSchema.superRefine(
+  validateGeorefAddressShape,
+);
+
+export type ShippingQuoteAddressInput = z.infer<typeof shippingQuoteAddressSchema>;
+
+const checkoutAddressBaseSchema = shippingQuoteAddressBaseSchema.extend({
   street: z.string().trim().min(1, 'La calle es obligatoria').max(120),
   number: z.string().trim().min(1, 'La altura es obligatoria').max(20),
   floor: z.string().trim().max(20).nullish(),
-  city: z.string().trim().min(1, 'La ciudad es obligatoria').max(120),
-  province: z.string().trim().min(1, 'La provincia es obligatoria').max(120),
-  postalCode: z.string().trim().min(3, 'El código postal no es válido').max(10),
   notes: z.string().trim().max(300).nullish(),
 });
 
+export const checkoutAddressSchema = checkoutAddressBaseSchema.superRefine(
+  validateGeorefAddressShape,
+);
+
 export type CheckoutAddressInput = z.infer<typeof checkoutAddressSchema>;
-
-// La cotización solo necesita estos tres campos. Se comparte con el checkout
-// para que una dirección completa siga siendo válida y el panel pueda probar
-// una cobertura sin inventar calle ni altura.
-export const shippingQuoteAddressSchema = checkoutAddressSchema.pick({
-  city: true,
-  province: true,
-  postalCode: true,
-});
-
-export type ShippingQuoteAddressInput = z.infer<typeof shippingQuoteAddressSchema>;
 
 export const fulfillmentTypeSchema = z.enum(['pickup', 'delivery']);
 
@@ -516,9 +631,11 @@ export const checkoutPickupStepSchema = z.object({
   fulfillment: z.literal('pickup'),
 });
 
-export const checkoutDeliveryStepSchema = checkoutAddressSchema.extend({
-  fulfillment: z.literal('delivery'),
-});
+export const checkoutDeliveryStepSchema = checkoutAddressBaseSchema
+  .extend({
+    fulfillment: z.literal('delivery'),
+  })
+  .superRefine(validateGeorefAddressShape);
 
 // Compatibilidad con sesiones/CM que enviaban solo la dirección: se interpreta
 // como entrega a domicilio y nunca como pickup.
@@ -1147,12 +1264,68 @@ export type StorePaymentSettingsInput = z.infer<typeof storePaymentSettingsInput
 // (provincia, ciudad y código postal) y acepta calle/altura opcionales para
 // probar también la cobertura automática por distancia. Si la dirección queda
 // incompleta, la respuesta es manual y nunca se inventa una cobertura.
-export const shippingCoveragePreviewSchema = shippingQuoteAddressSchema.extend({
-  street: z.string().trim().max(120).optional(),
-  number: z.string().trim().max(20).optional(),
-});
+export const shippingCoveragePreviewSchema = shippingQuoteAddressBaseSchema
+  .extend({
+    street: z.string().trim().max(120).optional(),
+    number: z.string().trim().max(20).optional(),
+  })
+  .superRefine(validateGeorefAddressShape);
 
 export type ShippingCoveragePreviewInput = z.infer<typeof shippingCoveragePreviewSchema>;
+
+// Cotizaciones manuales Zona 4 (B7.4): el importe es un decimal ARS positivo
+// con precisión de centavos; el cliente nunca puede enviar precio ni estado.
+const manualQuoteAmountSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{1,10}(?:\.\d{1,2})?$/, 'El importe debe ser un monto ARS con hasta 2 decimales')
+  .refine((value) => /[1-9]/.test(value), 'El importe debe ser mayor a cero');
+
+export const manualQuoteStatusSchema = z.enum([
+  'REQUESTED',
+  'QUOTED',
+  'ACCEPTED',
+  'CONSUMED',
+  'EXPIRED',
+  'INVALIDATED',
+]);
+export type ManualQuoteStatus = z.infer<typeof manualQuoteStatusSchema>;
+
+const manualQuoteExpiresAtSchema = z
+  .string()
+  .trim()
+  .datetime({ offset: true })
+  .transform((value) => new Date(value));
+
+export const manualQuoteTokenSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .regex(/^[a-f0-9]{64}$/, 'El enlace de cotización no es válido'),
+});
+export type ManualQuoteTokenInput = z.infer<typeof manualQuoteTokenSchema>;
+
+export const adminManualQuoteUpsertSchema = z.object({
+  amount: manualQuoteAmountSchema,
+  expiresAt: manualQuoteExpiresAtSchema,
+});
+export type AdminManualQuoteUpsertInput = z.infer<typeof adminManualQuoteUpsertSchema>;
+
+export const adminManualQuoteListQuerySchema = z.object({
+  status: manualQuoteStatusSchema.optional(),
+  search: z.string().trim().max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+export type AdminManualQuoteListQuery = z.infer<typeof adminManualQuoteListQuerySchema>;
+
+export const adminManualQuoteInvalidateSchema = z.object({
+  reason: z.string().trim().min(3).max(300).optional(),
+});
+export type AdminManualQuoteInvalidateInput = z.infer<typeof adminManualQuoteInvalidateSchema>;
+
+export const adminManualQuoteLinkSchema = z.object({});
+export type AdminManualQuoteLinkInput = z.infer<typeof adminManualQuoteLinkSchema>;
 
 export const shippingZoneInputSchema = z
   .object({

@@ -1,7 +1,9 @@
 import request from 'supertest';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { getPrisma } from '../src/lib/prisma.js';
+import { createAdminOrderRepository } from '../src/modules/admin-orders/repository.js';
+import { cancelAdminOrder } from '../src/modules/admin-orders/service.js';
 import {
   authedHeaders,
   cleanCatalogTables,
@@ -809,11 +811,17 @@ describe('acciones administrativas de pedidos', () => {
 });
 
 describe('gestión administrativa de envíos B7', () => {
-  async function createPickupOrder(): Promise<string> {
+  async function createPickupOrder(
+    paymentMethod: 'cash' | 'transfer' = 'cash',
+  ): Promise<{ orderId: string; number: number; cookies: Record<string, string> }> {
     const { variantId } = await setupProduct(shopA);
-    const cookies = await startReviewSession(shopA.storeSlug, variantId);
+    const cookies = await startReviewSession(shopA.storeSlug, variantId, 1, paymentMethod);
     const created = await createOrder(shopA.storeSlug, cookies).expect(201);
-    return created.body.data.order.id as string;
+    return {
+      orderId: created.body.data.order.id as string,
+      number: created.body.data.order.number as number,
+      cookies,
+    };
   }
 
   function shipmentPath(orderId: string): string {
@@ -841,8 +849,66 @@ describe('gestión administrativa de envíos B7', () => {
       .send(body);
   }
 
-  it('actualiza seguimiento, avanza estados manualmente y audita eventos', async () => {
-    const orderId = await createPickupOrder();
+  it('rechaza despacho y entrega de un pedido pendiente sin pago confirmado', async () => {
+    const { orderId } = await createPickupOrder();
+    const blockedUpdate = await putShipment(orderId, shopA.cookies, {
+      description: 'Intento sobre pedido pendiente',
+    }).expect(422);
+    expect(blockedUpdate.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+    const blockedEvent = await postShipmentEvent(orderId, shopA.cookies, {
+      status: 'DELIVERED',
+    }).expect(422);
+    expect(blockedEvent.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+  });
+
+  it('habilita el envío de retiro recién cuando el pago fue confirmado', async () => {
+    const { orderId } = await createPickupOrder('transfer');
+    const blocked = await putShipment(orderId, shopA.cookies, {
+      description: 'Transferencia aún sin acreditar',
+    }).expect(422);
+    expect(blocked.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+
+    const confirmed = await orderAction(shopA, orderId, 'payment/transfer/confirm').expect(200);
+    expect(confirmed.body.data.order).toMatchObject({
+      status: 'CONFIRMED',
+      paymentStatus: 'APPROVED',
+    });
+    const updated = await putShipment(orderId, shopA.cookies, {
+      description: 'Pedido listo para retirar',
+    }).expect(200);
+    const shipment = updated.body.data.shipment ?? updated.body.data.order.shipment;
+    expect(shipment).toMatchObject({
+      method: 'pickup',
+      status: 'PENDING_PREPARATION',
+      carrierProvider: null,
+      trackingCode: null,
+      trackingUrl: null,
+    });
+    expect(shipment.allowedNextStatuses).not.toContain('DISPATCHED');
+
+    await postShipmentEvent(orderId, shopA.cookies, { status: 'READY_TO_DISPATCH' }).expect(200);
+    const delivered = await postShipmentEvent(orderId, shopA.cookies, {
+      status: 'DELIVERED',
+      description: 'Entregado en mostrador',
+    }).expect(200);
+    expect(delivered.body.data.order).toMatchObject({
+      status: 'CONFIRMED',
+      paymentStatus: 'APPROVED',
+    });
+    expect(delivered.body.data.shipment ?? delivered.body.data.order.shipment).toMatchObject({
+      status: 'DELIVERED',
+    });
+  });
+
+  it('mantiene flujo coherente de retiro: sin transportista y entrega directa desde listo', async () => {
+    const { orderId } = await createPickupOrder();
+    const confirmed = await orderAction(shopA, orderId, 'status', {
+      status: 'CONFIRMED',
+    }).expect(200);
+    expect(confirmed.body.data.order).toMatchObject({
+      status: 'CONFIRMED',
+      paymentStatus: 'PENDING',
+    });
     const initial = await request(app)
       .get(`${ordersPath(shopA)}/${orderId}`)
       .set(authedHeaders(shopA.cookies))
@@ -850,30 +916,35 @@ describe('gestión administrativa de envíos B7', () => {
     expect(initial.body.data.order.shipment ?? initial.body.data.shipment).toBeNull();
 
     const updated = await putShipment(orderId, shopA.cookies, {
-      trackingCode: 'AND-123',
-      carrierProvider: 'andreani',
-      trackingUrl: 'https://seguimiento.ejemplo/AND-123',
       estimatedDeliveryDate: '2026-12-30T12:00:00.000Z',
-      description: 'Etiqueta preparada',
+      description: 'Pedido listo para preparar',
     }).expect(200);
     const detail = updated.body.data;
     const shipment = detail.shipment ?? detail.order.shipment;
     expect(shipment).toMatchObject({
       status: 'PENDING_PREPARATION',
       isManual: true,
-      trackingCode: 'AND-123',
-      carrierProvider: 'andreani',
-      trackingUrl: 'https://seguimiento.ejemplo/AND-123',
+      method: 'pickup',
+      trackingCode: null,
+      carrierProvider: null,
+      trackingUrl: null,
     });
     expect(shipment.events.length).toBeGreaterThanOrEqual(2);
     expect(shipment.allowedNextStatuses).toEqual(
       expect.arrayContaining(['PREPARING', 'READY_TO_DISPATCH', 'CANCELLED']),
     );
+    expect(shipment.allowedNextStatuses).not.toContain('DISPATCHED');
 
     const insecure = await putShipment(orderId, shopA.cookies, {
       trackingUrl: 'javascript:alert(1)',
     }).expect(400);
     expect(insecure.body.error.code).toBe('VALIDATION_ERROR');
+
+    const carrierRejected = await putShipment(orderId, shopA.cookies, {
+      carrierProvider: 'andreani',
+      trackingCode: 'AND-123',
+    }).expect(422);
+    expect(carrierRejected.body.error.code).toBe('SHIPMENT_CARRIER_NOT_ALLOWED');
 
     const ready = await postShipmentEvent(orderId, shopA.cookies, {
       status: 'READY_TO_DISPATCH',
@@ -882,25 +953,10 @@ describe('gestión administrativa de envíos B7', () => {
       status: 'READY_TO_DISPATCH',
     });
 
-    const dispatched = await postShipmentEvent(orderId, shopA.cookies, {
+    const dispatchRejected = await postShipmentEvent(orderId, shopA.cookies, {
       status: 'DISPATCHED',
-      description: 'Despachado en sucursal',
-      occurredAt: '2026-12-22T10:00:00.000Z',
-    }).expect(200);
-    const dispatchedShipment = dispatched.body.data.shipment ?? dispatched.body.data.order.shipment;
-    expect(dispatchedShipment).toMatchObject({
-      status: 'DISPATCHED',
-      shippedAt: '2026-12-22T10:00:00.000Z',
-    });
-    expect(dispatchedShipment.events).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          status: 'DISPATCHED',
-          source: 'MANUAL',
-          description: 'Despachado en sucursal',
-        }),
-      ]),
-    );
+    }).expect(422);
+    expect(dispatchRejected.body.error.code).toBe('SHIPMENT_TRANSITION_INVALID');
 
     const invalidTransition = await postShipmentEvent(orderId, shopA.cookies, {
       status: 'PENDING_PREPARATION',
@@ -908,7 +964,7 @@ describe('gestión administrativa de envíos B7', () => {
     expect(invalidTransition.body.error.code).toBe('SHIPMENT_TRANSITION_INVALID');
 
     const forgedSource = await postShipmentEvent(orderId, shopA.cookies, {
-      status: 'IN_TRANSIT',
+      status: 'DELIVERED',
       source: 'PROVIDER',
     }).expect(422);
     expect(forgedSource.body.error.code).toBe('SHIPMENT_SOURCE_INVALID');
@@ -916,13 +972,13 @@ describe('gestión administrativa de envíos B7', () => {
     const noCsrf = await postShipmentEvent(
       orderId,
       shopA.cookies,
-      { status: 'IN_TRANSIT' },
+      { status: 'DELIVERED' },
       false,
     ).expect(403);
     expect(noCsrf.body.error.code).toBe('CSRF_INVALID');
 
     const staffForbidden = await postShipmentEvent(orderId, staffCookies, {
-      status: 'IN_TRANSIT',
+      status: 'DELIVERED',
     }).expect(403);
     expect(staffForbidden.body.error.code).toBe('FORBIDDEN');
 
@@ -933,10 +989,14 @@ describe('gestión administrativa de envíos B7', () => {
       .expect(404);
     expect(otherTenant.body.error.code).toBe('NOT_FOUND');
 
-    await postShipmentEvent(orderId, shopA.cookies, { status: 'IN_TRANSIT' }).expect(200);
     const delivered = await postShipmentEvent(orderId, shopA.cookies, {
       status: 'DELIVERED',
+      description: 'Retirado en mostrador',
     }).expect(200);
+    expect(delivered.body.data.order).toMatchObject({
+      status: 'CONFIRMED',
+      paymentStatus: 'PENDING',
+    });
     const deliveredShipment = delivered.body.data.shipment ?? delivered.body.data.order.shipment;
     expect(deliveredShipment).toMatchObject({ status: 'DELIVERED' });
     expect(deliveredShipment.deliveredAt).not.toBeNull();
@@ -949,11 +1009,129 @@ describe('gestión administrativa de envíos B7', () => {
   });
 
   it('bloquea gestión de envío en pedidos cancelados', async () => {
-    const orderId = await createPickupOrder();
+    const { orderId } = await createPickupOrder();
     await orderAction(shopA, orderId, 'cancel', { reason: 'Cancelación previa' }).expect(200);
     const blocked = await putShipment(orderId, shopA.cookies, {
       trackingCode: 'NO-DEBE-GUARDARSE',
     }).expect(422);
     expect(blocked.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+  });
+
+  it('no libera stock al vencer la reserva ni cancela si un envío inconsistente ya fue despachado', async () => {
+    const { variantId } = await setupProduct(shopA);
+    const cookies = await startReviewSession(shopA.storeSlug, variantId);
+    const created = await createOrder(shopA.storeSlug, cookies).expect(201);
+    const orderId = created.body.data.order.id as string;
+    const number = created.body.data.order.number as number;
+    const db = testDb();
+    const order = await db.order.findUniqueOrThrow({
+      where: { id: orderId },
+      select: { storeId: true },
+    });
+    expect((await db.productVariant.findUniqueOrThrow({ where: { id: variantId } })).stock).toBe(5);
+
+    // Simula un dato histórico contradictorio: pedido PENDING con envío ya despachado.
+    await db.shipment.create({
+      data: {
+        tenantId: shopA.tenantId,
+        storeId: order.storeId,
+        orderId,
+        method: 'pickup',
+        status: 'DISPATCHED',
+        isManual: true,
+      },
+    });
+    await db.stockReservation.updateMany({
+      where: { orderId, status: 'ACTIVE' },
+      data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+
+    const [publicView, expiryView, ownerCancel, adminCancel, shipmentUpdate, shipmentEvent] =
+      await Promise.all([
+        request(app)
+          .get(`/api/v1/public/stores/${shopA.storeSlug}/orders/${number}`)
+          .set(bothHeader(cookies)),
+        request(app)
+          .get(`/api/v1/public/stores/${shopA.storeSlug}/orders/${number}`)
+          .set(bothHeader(cookies)),
+        request(app)
+          .post(`/api/v1/public/stores/${shopA.storeSlug}/orders/${number}/cancel`)
+          .set(bothHeader(cookies))
+          .send({}),
+        orderAction(shopA, orderId, 'cancel', { reason: 'Cancelación ordinaria' }),
+        putShipment(orderId, shopA.cookies, { description: 'Intento de actualización' }),
+        postShipmentEvent(orderId, shopA.cookies, { status: 'DELIVERED' }),
+      ]);
+
+    for (const view of [publicView, expiryView]) {
+      expect(view.status).toBe(200);
+      expect(view.body.data.order).toMatchObject({ status: 'PENDING', paymentStatus: 'PENDING' });
+      expect(view.body.data.shipment).toBeNull();
+    }
+    expect(ownerCancel.status).toBe(422);
+    expect(ownerCancel.body.error.code).toBe('ORDER_NOT_CANCELLABLE');
+    expect(adminCancel.status).toBe(422);
+    expect(adminCancel.body.error.code).toBe('ORDER_NOT_CANCELLABLE');
+    expect(shipmentUpdate.status).toBe(422);
+    expect(shipmentUpdate.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+    expect(shipmentEvent.status).toBe(422);
+    expect(shipmentEvent.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+
+    expect(
+      await db.order.findUniqueOrThrow({
+        where: { id: orderId },
+        select: { status: true, paymentStatus: true },
+      }),
+    ).toEqual({ status: 'PENDING', paymentStatus: 'PENDING' });
+    const reservations = await db.stockReservation.findMany({
+      where: { orderId },
+      select: { status: true },
+    });
+    expect(reservations).toEqual([{ status: 'ACTIVE' }]);
+    expect((await db.productVariant.findUniqueOrThrow({ where: { id: variantId } })).stock).toBe(5);
+    expect(
+      await db.inventoryMovement.count({
+        where: { reference: `order:${orderId}`, type: 'RELEASE' },
+      }),
+    ).toBe(0);
+    expect(await db.orderEvent.count({ where: { orderId, action: 'order.cancelled' } })).toBe(0);
+  });
+
+  it('revierte la cancelación administrativa completa si falla la auditoría', async () => {
+    const { variantId } = await setupProduct(shopA);
+    const cookies = await startReviewSession(shopA.storeSlug, variantId);
+    const created = await createOrder(shopA.storeSlug, cookies).expect(201);
+    const orderId = created.body.data.order.id as string;
+    const db = testDb();
+    const base = createAdminOrderRepository(db);
+    const failing = {
+      ...base,
+      createEvent: vi.fn().mockRejectedValue(new Error('fallo de auditoría')),
+    };
+
+    await expect(
+      cancelAdminOrder(failing, shopA.tenantId, orderId, 'u-test', {
+        reason: 'Falla forzada para verificar rollback',
+      }),
+    ).rejects.toThrow('fallo de auditoría');
+
+    expect(
+      await db.order.findUniqueOrThrow({
+        where: { id: orderId },
+        select: { status: true, paymentStatus: true },
+      }),
+    ).toEqual({ status: 'PENDING', paymentStatus: 'PENDING' });
+    const reservations = await db.stockReservation.findMany({
+      where: { orderId },
+      select: { status: true },
+    });
+    expect(reservations).toEqual([{ status: 'ACTIVE' }]);
+    expect((await db.productVariant.findUniqueOrThrow({ where: { id: variantId } })).stock).toBe(5);
+    expect(
+      await db.inventoryMovement.count({
+        where: { reference: `order:${orderId}`, type: 'RELEASE' },
+      }),
+    ).toBe(0);
+    expect(await db.orderEvent.count({ where: { orderId, action: 'order.cancelled' } })).toBe(0);
   });
 });

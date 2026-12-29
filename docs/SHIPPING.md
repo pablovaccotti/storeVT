@@ -278,15 +278,17 @@ acciones; el backend autoriza y un store ajeno al tenant responde 404.
   de otro modelo (la auditoría técnica fue un subagente del mismo modelo y
   proveedor).
 
-## 12. Preparación B7.4 (documental, abierta)
+## 12. B7.4: Georef, tarifas fijas y cotización manual Zona 4 (implementación local)
 
 El 2026-12-25 se preparó `docs/B7_4_COMMERCIAL_SHIPPING.md` con la estructura
-comercial, las limitaciones del modelo actual y los pasos de carga desde
+comercial, las limitaciones del modelo de entonces y los pasos de carga desde
 `/envios`, junto con las plantillas de captura/control manual en
 `docs/templates/B7_4_CONFIGURACION.csv`, `B7_4_ZONAS.csv`,
 `B7_4_TARIFAS.csv` y el mapeo oficial de referencia
 `docs/templates/B7_4_MAPEO_GEOGRAFICO.csv` (no son un importador CSV y la
-aplicación no los consume).
+aplicación no los consume). La remediación local del 2026-12-28 reutiliza ese
+mapeo como catálogo estático para el checkout y el panel, sin cargar zonas
+comerciales en base de datos.
 
 Decisiones comerciales confirmadas e incorporadas a la documentación y
 plantillas, **sin cargar en la base de datos ni en el panel**:
@@ -324,24 +326,39 @@ Mapeo geográfico oficial incorporado (consulta 2026-12-25):
   Zona 4 pero lo separa el código de provincia (`C` vs `B`). Los duplicados
   dentro de una misma zona están marcados en el CSV.
 
-El modelo actual no tiene campo `partido`: las zonas se definen por provincia,
-ciudad exacta y/o prefijo postal de hasta 4 dígitos. El checkout pide
-“Ciudad”, “Provincia” y “Código postal” como texto libre y `normalizeCityKey`
-compara igualdad exacta; no hay selector de localidad/partido ni IDs oficiales.
-Por eso el mapeo oficial no basta todavía para cargar Zona 1/Zona 2: las
-colisiones de nombre no pueden resolverse con dos zonas sólo-ciudad y no se
-relevaron prefijos postales; además un prefijo de 4 dígitos no puede ser la
-única cobertura. CABA sí es directamente representable con una zona
-sólo-provincia `C`. No debe crearse una zona sólo-provincia `B` para Zona 1 ni
-Zona 2 porque cubriría también el interior. La prioridad de `matchZone` por
-especificidad no reemplaza la necesidad de zonas técnicas disjuntas.
+**Implementación local (2026-12-28, pendiente de migración aplicada y E2E):**
 
-**B7.4 sigue abierto:** el mapeo geográfico oficial está documentado, pero
-faltan la representación operativa que cubra todos los destinos de Zona 1/Zona 2
-y desambigüe las colisiones, la gestión de la cotización manual del interior (no
-implementada), la verificación de la dirección exacta de retiro/origen, la carga
-en `/envios` en un entorno autorizado y las pruebas correspondientes. Próximo
-paso: decidir y autorizar un selector controlado con IDs oficiales o una fuente
-verificada de desambiguación/cobertura antes de cargar Zona 1/Zona 2; Zona 3
-(CABA) es la única de delimitación directa y sigue sin cargar. No se modificó
-código ni se ejecutaron pruebas de base de datos en esta actualización.
+- **Georef canónico:** el catálogo estático `georef-2026-12-25` (938 registros;
+  135 municipios bonaerenses; 49 localidades de CABA, sin municipio) se resuelve
+  en servidor por IDs de provincia/municipio/localidad. Con IDs válidos, los
+  textos de provincia/localidad pueden omitirse y la dirección canónica
+  resuelta se usa en el mensaje de WhatsApp, la vista previa administrativa, la
+  cotización y el snapshot del pedido. IDs inválidos o cruzados se rechazan
+  (`SHIPPING_GEOGRAPHY_INVALID`); el flujo legacy sin IDs conserva la validación
+  estricta de textos y la resolución por zonas/reglas existente.
+- **Tarifas comerciales fijas en servidor:** Zona 1 (Lanús, Avellaneda, Lomas de
+  Zamora y Quilmes) ARS 10.000; Zona 2 (resto de los 31 partidos GBA) ARS
+  15.000; Zona 3 (CABA) ARS 10.000; retiro gratuito; envío gratis deshabilitado
+  (D39). Zona 4 no tiene tarifa automática ni consulta Geoapify/zonas/reglas.
+- **Cotización manual Zona 4:** el checkout informa
+  `MANUAL_QUOTE_REQUIRED`, permite solicitar la cotización y muestra el contacto
+  del comercio. El administrador registra el importe positivo en ARS y el
+  vencimiento desde `/envios`; el sistema devuelve una única URL con el token en
+  fragmento (`/checkout#quote=<token>`) y solo persiste su hash SHA-256. El
+  cliente valida tienda/sesión/destino/vencimiento, ve el precio bloqueado y lo
+  acepta explícitamente; la aceptación no crea pedido ni reserva stock. Al
+  confirmar la compra normal, el pedido guarda el snapshot inmutable con el
+  acuerdo, consume la cotización de forma atómica y audita cada paso. Cambios
+  de dirección o retiro invalidan la cotización viva.
+- **Panel:** `/envios` incorpora selector progresivo Georef
+  provincia→municipio→localidad (CABA omite municipio), mantiene el modo legacy
+  de prueba y suma búsqueda/listado/detalle de cotizaciones con registro de
+  precio, vencimiento, enlace de un solo uso, rotación/invalidación y auditoría.
+
+**B7.4 sigue abierto:** la migración
+`20261227120000_manual_shipping_quotes` está autorada pero **no ejecutada**; no
+se corrieron tests PostgreSQL nuevos, E2E, carga comercial real ni validación de
+datos/backup en un entorno autorizado. Las zonas comerciales Georef se resuelven
+por código en servidor; no se cargaron tarifas/zonas en la base. Próximo paso:
+revisar y autorizar la migración en un entorno aislado con backup, ejecutar los
+tests DB autorados, validar el flujo E2E de Z4 y definir la carga operativa.

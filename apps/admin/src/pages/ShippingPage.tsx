@@ -19,6 +19,10 @@ import type {
   ShippingAdmin,
   ShippingCoverage,
   ShippingCoverageStatus,
+  ShippingGeography,
+  ShippingManualQuoteAdmin,
+  ShippingManualQuoteDetailAudit,
+  ShippingManualQuoteStatus,
   ShippingSettings,
   ShippingZone,
   ShippingZoneBody,
@@ -35,11 +39,23 @@ const COVERAGE_LABELS: Record<ShippingCoverageStatus, string> = {
   COVERED: 'La dirección está cubierta automáticamente.',
   ADDRESS_REQUIRED: 'Completá provincia, ciudad y código postal para probar la cobertura.',
   INVALID_POSTAL_CODE: 'El código postal o la localidad no son válidos.',
+  INVALID_GEOGRAPHY: 'La provincia, el partido o la localidad de Georef no son válidos.',
   NOT_COVERED: 'Ninguna zona activa cubre esa dirección.',
   RATES_UNAVAILABLE: 'La cobertura no está disponible en este momento.',
   MANUAL_QUOTE_REQUIRED: 'La dirección requiere una cotización manual.',
   PICKUP_DISABLED: 'El retiro en local está deshabilitado.',
   SHIPPING_DISABLED: 'El envío a domicilio está deshabilitado.',
+};
+
+const COVERAGE_DRAFT_INITIAL = {
+  provinceCode: 'B',
+  provinceId: '',
+  municipalityId: '',
+  localityId: '',
+  street: '',
+  number: '',
+  city: '',
+  postalCode: '',
 };
 
 const MANUAL_REASON_LABELS: Record<string, string> = {
@@ -49,6 +65,7 @@ const MANUAL_REASON_LABELS: Record<string, string> = {
   ADDRESS_INCOMPLETE: 'Dirección incompleta',
   PROVIDER_UNAVAILABLE: 'Proveedor no disponible',
   CONFIG_MISSING: 'Configuración incompleta',
+  ZONE_4_MANUAL_QUOTE: 'Zona 4: interior de la provincia de Buenos Aires',
   MISSING_LOGISTICS_DATA:
     'La regla por peso o volumen necesita productos con peso y medidas cargados; probá desde un carrito real',
   CARRIER_NOT_CONFIGURED: 'El transportista de la regla todavía no está configurado',
@@ -201,6 +218,440 @@ function zoneBody(draft: ZoneDraft): ShippingZoneBody {
   };
 }
 
+const QUOTE_STATUS_LABELS: Record<ShippingManualQuoteStatus, string> = {
+  REQUESTED: 'Solicitada',
+  QUOTED: 'Cotizada',
+  ACCEPTED: 'Aceptada por el cliente',
+  CONSUMED: 'Usada en un pedido',
+  EXPIRED: 'Vencida',
+  INVALIDATED: 'Invalidada',
+};
+
+function localDateTimeValue(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
+function quoteDestinationLabel(quote: ShippingManualQuoteAdmin): string {
+  if (quote.georef) {
+    const parts = [
+      quote.georef.localityName,
+      quote.georef.municipalityName,
+      quote.georef.provinceName,
+    ].filter(Boolean);
+    return `${parts.join(', ')} · ${quote.georef.zone}`;
+  }
+  const destination = quote.destination ?? {};
+  const value = (key: string) =>
+    typeof destination[key] === 'string' && destination[key] !== ''
+      ? (destination[key] as string)
+      : null;
+  const text = [value('city'), value('province')].filter(Boolean).join(', ');
+  return text || 'Dirección sin datos canónicos';
+}
+
+function ManualQuotesSection({
+  tenantId,
+  storeId,
+  canManage,
+}: {
+  tenantId: string;
+  storeId: string;
+  canManage: boolean;
+}) {
+  const [items, setItems] = useState<ShippingManualQuoteAdmin[]>([]);
+  const [total, setTotal] = useState(0);
+  const [statusFilter, setStatusFilter] = useState<'' | ShippingManualQuoteStatus>('');
+  const [searchInput, setSearchInput] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [detail, setDetail] = useState<ShippingManualQuoteAdmin | null>(null);
+  const [audit, setAudit] = useState<ShippingManualQuoteDetailAudit[]>([]);
+  const [amount, setAmount] = useState('');
+  const [expiresAt, setExpiresAt] = useState(() =>
+    localDateTimeValue(new Date(Date.now() + 24 * 60 * 60 * 1000)),
+  );
+  const [quoteUrl, setQuoteUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const sequence = useRef(0);
+
+  const load = useCallback(async () => {
+    const seq = ++sequence.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await api.getShippingQuotes(tenantId, storeId, {
+        ...(statusFilter ? { status: statusFilter } : {}),
+        ...(appliedSearch.trim() ? { search: appliedSearch.trim() } : {}),
+      });
+      if (seq !== sequence.current) {
+        return;
+      }
+      setItems(result?.items ?? []);
+      setTotal(result?.total ?? 0);
+    } catch (err) {
+      if (seq === sequence.current) {
+        setError(
+          err instanceof ApiError ? err.message : 'No se pudieron cargar las cotizaciones manuales',
+        );
+      }
+    } finally {
+      if (seq === sequence.current) {
+        setLoading(false);
+      }
+    }
+  }, [tenantId, storeId, statusFilter, appliedSearch]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const loadDetail = useCallback(
+    async (quoteId: string) => {
+      setError(null);
+      try {
+        const result = await api.getShippingQuote(tenantId, storeId, quoteId);
+        setDetail(result.quote);
+        setAudit(result.audit ?? []);
+        setAmount(result.quote.amount ?? '');
+        setExpiresAt(
+          result.quote.expiresAt
+            ? localDateTimeValue(new Date(result.quote.expiresAt))
+            : localDateTimeValue(new Date(Date.now() + 24 * 60 * 60 * 1000)),
+        );
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'No se pudo cargar la cotización');
+      }
+    },
+    [tenantId, storeId],
+  );
+
+  const openQuote = async (quote: ShippingManualQuoteAdmin) => {
+    setQuoteUrl(null);
+    setNotice(null);
+    await loadDetail(quote.id);
+  };
+
+  const refreshDetailAudit = async (quoteId: string) => {
+    try {
+      const result = await api.getShippingQuote(tenantId, storeId, quoteId);
+      setDetail(result.quote);
+      setAudit(result.audit ?? []);
+    } catch {
+      // La mutación ya se guardó; la lista se recarga igualmente.
+    }
+  };
+
+  const saveQuote = async () => {
+    if (!detail || !canManage) {
+      return;
+    }
+    const trimmedAmount = amount.trim();
+    if (!/^\d{1,10}(?:\.\d{1,2})?$/.test(trimmedAmount) || !/[1-9]/.test(trimmedAmount)) {
+      setError('Ingresá un importe positivo en ARS con hasta dos decimales.');
+      return;
+    }
+    const expiry = new Date(expiresAt);
+    if (Number.isNaN(expiry.getTime()) || expiry.getTime() <= Date.now()) {
+      setError('Elegí una vigencia futura para la cotización.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api.quoteShippingManualQuote(tenantId, storeId, detail.id, {
+        amount: trimmedAmount,
+        expiresAt: expiry.toISOString(),
+      });
+      setQuoteUrl(result.quoteUrl ?? null);
+      setNotice('Cotización guardada. El enlace se muestra una sola vez.');
+      await refreshDetailAudit(detail.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'No se pudo guardar la cotización');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rotateLink = async () => {
+    if (!detail || !canManage) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api.rotateShippingManualQuoteLink(tenantId, storeId, detail.id);
+      setQuoteUrl(result.quoteUrl ?? null);
+      setNotice('Enlace regenerado. El anterior queda inválido.');
+      await refreshDetailAudit(detail.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'No se pudo regenerar el enlace');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const invalidateQuote = async () => {
+    if (!detail || !canManage) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api.invalidateShippingManualQuote(tenantId, storeId, detail.id);
+      setDetail(result.quote);
+      setQuoteUrl(null);
+      setNotice('Cotización invalidada. El enlace ya no puede usarse.');
+      await refreshDetailAudit(detail.id);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'No se pudo invalidar la cotización');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyLink = async () => {
+    if (!quoteUrl) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(quoteUrl);
+      setNotice('Enlace copiado al portapapeles.');
+    } catch {
+      setNotice('No se pudo copiar automáticamente; copiá el enlace manualmente.');
+    }
+  };
+
+  const editable =
+    detail && (detail.status === 'REQUESTED' || detail.status === 'QUOTED') && canManage;
+  const invalidatable =
+    detail &&
+    canManage &&
+    (detail.status === 'REQUESTED' || detail.status === 'QUOTED' || detail.status === 'ACCEPTED');
+
+  return (
+    <div className="rounded border bg-white p-4">
+      <h2 className="text-lg font-semibold">Cotizaciones manuales Zona 4</h2>
+      <p className="mt-1 text-sm text-slate-600">
+        Gestioná las solicitudes del interior de Buenos Aires: acordá un importe positivo en ARS,
+        definí su vigencia y compartí el enlace de un solo uso con el comprador.
+      </p>
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <Field label="Estado">
+          <SelectInput
+            aria-label="Estado de cotizaciones"
+            value={statusFilter}
+            onChange={(event) =>
+              setStatusFilter(event.target.value as '' | ShippingManualQuoteStatus)
+            }
+          >
+            <option value="">Todas</option>
+            {Object.entries(QUOTE_STATUS_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </SelectInput>
+        </Field>
+        <Field label="Buscar">
+          <TextInput
+            aria-label="Buscar cotizaciones"
+            placeholder="ID de cotización, compra o pedido"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+          />
+        </Field>
+        <Button
+          variant="secondary"
+          disabled={loading}
+          onClick={() => setAppliedSearch(searchInput)}
+        >
+          Buscar
+        </Button>
+        <Button variant="secondary" disabled={loading} onClick={() => void load()}>
+          Actualizar
+        </Button>
+      </div>
+
+      {error && (
+        <p role="alert" className="mt-3 text-sm text-red-600">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p role="status" className="mt-3 text-sm text-green-700">
+          {notice}
+        </p>
+      )}
+
+      <div className="mt-3">
+        {loading ? (
+          <Spinner label="Cargando cotizaciones manuales" />
+        ) : items.length === 0 ? (
+          <p className="text-sm text-slate-600">
+            No hay cotizaciones manuales para los filtros seleccionados.
+          </p>
+        ) : (
+          <>
+            <p className="mb-2 text-xs text-slate-500">{total} cotización(es)</p>
+            <ul className="space-y-2">
+              {items.map((quote) => (
+                <li
+                  key={quote.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 p-3 text-sm"
+                >
+                  <div>
+                    <p className="font-medium">
+                      {QUOTE_STATUS_LABELS[quote.status] ?? quote.status}
+                      {quote.amount ? ` · $${quote.amount} ARS` : ''}
+                    </p>
+                    <p className="text-xs text-slate-600">{quoteDestinationLabel(quote)}</p>
+                    <p className="text-xs text-slate-500">
+                      Compra {quote.checkoutId}
+                      {quote.orderId ? ` · Pedido ${quote.orderId}` : ''}
+                      {quote.expiresAt
+                        ? ` · Vigencia ${new Date(quote.expiresAt).toLocaleString('es-AR')}`
+                        : ''}
+                    </p>
+                  </div>
+                  <Button variant="secondary" disabled={busy} onClick={() => void openQuote(quote)}>
+                    Ver detalle
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+
+      {detail && (
+        <div className="mt-4 space-y-3 rounded border border-slate-300 p-4 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold">Detalle de cotización {detail.id}</h3>
+            <Button variant="secondary" onClick={() => setDetail(null)}>
+              Cerrar detalle
+            </Button>
+          </div>
+          <p>
+            Estado: <strong>{QUOTE_STATUS_LABELS[detail.status] ?? detail.status}</strong>
+          </p>
+          <p>Destino canónico: {quoteDestinationLabel(detail)}</p>
+          {detail.georef && (
+            <p className="text-xs text-slate-600">
+              Georef: {detail.georef.provinceName}
+              {detail.georef.municipalityName ? ` / ${detail.georef.municipalityName}` : ''} /{' '}
+              {detail.georef.localityName}
+            </p>
+          )}
+          <p className="text-xs text-slate-600">
+            Compra {detail.checkoutId}
+            {detail.orderId ? ` · Pedido ${detail.orderId}` : ''}
+          </p>
+          {detail.amount && <p>Importe acordado: ${detail.amount} ARS</p>}
+          {detail.expiresAt && (
+            <p>Vigencia: {new Date(detail.expiresAt).toLocaleString('es-AR')}</p>
+          )}
+
+          {editable && (
+            <div className="grid gap-3 md:grid-cols-2">
+              <Field label="Importe acordado (ARS)">
+                <TextInput
+                  aria-label="Importe acordado (ARS)"
+                  inputMode="decimal"
+                  value={amount}
+                  disabled={busy}
+                  onChange={(event) => setAmount(event.target.value)}
+                />
+              </Field>
+              <Field label="Vigencia hasta">
+                <TextInput
+                  aria-label="Vigencia hasta"
+                  type="datetime-local"
+                  value={expiresAt}
+                  disabled={busy}
+                  onChange={(event) => setExpiresAt(event.target.value)}
+                />
+              </Field>
+              <div className="flex items-end gap-2">
+                <Button disabled={busy || !canManage} onClick={() => void saveQuote()}>
+                  {busy ? 'Guardando…' : 'Guardar cotización y generar enlace'}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {quoteUrl && (
+            <div
+              role="status"
+              className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3"
+            >
+              <p className="font-medium text-amber-900">
+                Enlace de cotización de un solo uso: se muestra una sola vez, guardalo antes de
+                salir.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  readOnly
+                  aria-label="Enlace de cotización"
+                  className="min-w-0 flex-1 rounded border border-amber-300 bg-white p-2 text-xs"
+                  value={quoteUrl}
+                />
+                <Button variant="secondary" onClick={() => void copyLink()}>
+                  Copiar enlace
+                </Button>
+                <Button variant="secondary" onClick={() => setQuoteUrl(null)}>
+                  Ocultar enlace
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {canManage && detail.status === 'QUOTED' && (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" disabled={busy} onClick={() => void rotateLink()}>
+                Regenerar enlace
+              </Button>
+            </div>
+          )}
+          {invalidatable && (
+            <div>
+              <Button variant="secondary" disabled={busy} onClick={() => void invalidateQuote()}>
+                Invalidar cotización
+              </Button>
+            </div>
+          )}
+
+          <div>
+            <h4 className="font-medium">Auditoría</h4>
+            {audit.length === 0 ? (
+              <p className="text-xs text-slate-500">Sin eventos registrados.</p>
+            ) : (
+              <ul aria-label="Auditoría de la cotización" className="mt-1 space-y-1 text-xs">
+                {audit.map((event) => (
+                  <li key={event.id} className="text-slate-700">
+                    {event.action} · {new Date(event.createdAt).toLocaleString('es-AR')}
+                    {event.actorUserId ? ` · Usuario ${event.actorUserId}` : ''}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ShippingPage() {
   const { activeTenant, canManage } = useAuth();
   const [stores, setStores] = useState<StoreSummary[]>([]);
@@ -214,19 +665,18 @@ export function ShippingPage() {
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [coverageDraft, setCoverageDraft] = useState({
-    provinceCode: 'B',
-    street: '',
-    number: '',
-    city: '',
-    postalCode: '',
-  });
+  const [coverageMode, setCoverageMode] = useState<'georef' | 'legacy'>('georef');
+  const [coverageDraft, setCoverageDraft] = useState({ ...COVERAGE_DRAFT_INITIAL });
+  const [geography, setGeography] = useState<ShippingGeography | null>(null);
+  const [geographyLoading, setGeographyLoading] = useState(false);
+  const [geographyError, setGeographyError] = useState<string | null>(null);
   const [coverage, setCoverage] = useState<ShippingCoverage | null>(null);
   const [coverageLoading, setCoverageLoading] = useState(false);
   const [coverageError, setCoverageError] = useState<string | null>(null);
   const loadSequence = useRef(0);
   const saveSequence = useRef(0);
   const coverageSequence = useRef(0);
+  const geographySequence = useRef(0);
   const activeTenantId = activeTenant?.id ?? null;
   const activeTenantIdRef = useRef<string | null>(null);
   const storeIdRef = useRef('');
@@ -297,7 +747,12 @@ export function ShippingPage() {
     setEditingId(null);
     setDraft(zoneDraft());
     coverageSequence.current += 1;
-    setCoverageDraft({ provinceCode: 'B', street: '', number: '', city: '', postalCode: '' });
+    geographySequence.current += 1;
+    setCoverageMode('georef');
+    setCoverageDraft({ ...COVERAGE_DRAFT_INITIAL });
+    setGeography(null);
+    setGeographyLoading(false);
+    setGeographyError(null);
     setCoverage(null);
     setCoverageLoading(false);
     setCoverageError(null);
@@ -333,6 +788,56 @@ export function ShippingPage() {
   const currentKey = activeTenantId && storeId ? `${activeTenantId}:${storeId}` : null;
   const activeLoaded = currentKey !== null && loadedKey === currentKey;
   const canSave = canManage && activeLoaded && !loading && !saving;
+
+  const loadGeography = useCallback(async () => {
+    const tenantId = activeTenant?.id;
+    if (!tenantId || !storeId) {
+      return;
+    }
+    const sequence = ++geographySequence.current;
+    setGeographyLoading(true);
+    setGeographyError(null);
+    try {
+      const result = await api.getShippingGeography(tenantId, storeId);
+      if (sequence !== geographySequence.current) {
+        return;
+      }
+      setGeography(result.geography);
+    } catch (err) {
+      if (sequence === geographySequence.current) {
+        setGeography(null);
+        setGeographyError(
+          err instanceof ApiError ? err.message : 'No se pudo cargar el catálogo Georef',
+        );
+      }
+    } finally {
+      if (sequence === geographySequence.current) {
+        setGeographyLoading(false);
+      }
+    }
+  }, [activeTenant, storeId]);
+
+  useEffect(() => {
+    if (!activeLoaded || !activeTenantId || !storeId) {
+      return;
+    }
+    setGeography(null);
+    setGeographyError(null);
+    void loadGeography();
+  }, [activeLoaded, activeTenantId, storeId, loadGeography]);
+
+  const selectedCoverageProvince =
+    geography?.provinces.find((province) => province.id === coverageDraft.provinceId) ?? null;
+  const coverageRequiresMunicipality = (selectedCoverageProvince?.municipalities.length ?? 0) > 0;
+  const selectedCoverageMunicipality =
+    selectedCoverageProvince?.municipalities.find(
+      (municipality) => municipality.id === coverageDraft.municipalityId,
+    ) ?? null;
+  const coverageLocalityOptions = coverageRequiresMunicipality
+    ? (selectedCoverageMunicipality?.localities ?? [])
+    : (selectedCoverageProvince?.localities ?? []);
+  const selectedCoverageLocality =
+    coverageLocalityOptions.find((locality) => locality.id === coverageDraft.localityId) ?? null;
 
   const saveSettings = async () => {
     const tenantId = activeTenant?.id;
@@ -452,15 +957,53 @@ export function ShippingPage() {
     const number = coverageDraft.number.trim();
     const city = coverageDraft.city.trim();
     const postalCode = coverageDraft.postalCode.trim();
-    if (city === '' || postalCode.length < 3) {
-      setCoverage(null);
-      setCoverageError('Ingresá una ciudad y un código postal de al menos 3 caracteres.');
-      return;
-    }
     if ((street === '') !== (number === '')) {
       setCoverage(null);
       setCoverageError('Para probar la cobertura por distancia ingresá calle y altura juntas.');
       return;
+    }
+    let address: {
+      province?: string;
+      city?: string;
+      postalCode?: string;
+      street?: string;
+      number?: string;
+      provinceId?: string;
+      municipalityId?: string;
+      localityId?: string;
+    } | null = null;
+    if (coverageMode === 'georef') {
+      if (
+        !selectedCoverageProvince ||
+        !selectedCoverageLocality ||
+        (coverageRequiresMunicipality && !selectedCoverageMunicipality)
+      ) {
+        setCoverage(null);
+        setCoverageError(
+          'Elegí provincia, partido o municipio y localidad del catálogo oficial Georef.',
+        );
+        return;
+      }
+      address = {
+        provinceId: selectedCoverageProvince.id,
+        ...(coverageRequiresMunicipality && selectedCoverageMunicipality
+          ? { municipalityId: selectedCoverageMunicipality.id }
+          : {}),
+        localityId: selectedCoverageLocality.id,
+        ...(street !== '' ? { street, number } : {}),
+      };
+    } else {
+      if (city === '' || postalCode.length < 3) {
+        setCoverage(null);
+        setCoverageError('Ingresá una ciudad y un código postal de al menos 3 caracteres.');
+        return;
+      }
+      address = {
+        province: coverageDraft.provinceCode,
+        city,
+        postalCode,
+        ...(street !== '' ? { street, number } : {}),
+      };
     }
     const targetStoreId = storeId;
     const sequence = ++coverageSequence.current;
@@ -468,12 +1011,7 @@ export function ShippingPage() {
     setCoverageError(null);
     setCoverage(null);
     try {
-      const result = await api.getShippingCoverage(tenantId, targetStoreId, {
-        province: coverageDraft.provinceCode,
-        city,
-        postalCode,
-        ...(street !== '' ? { street, number } : {}),
-      });
+      const result = await api.getShippingCoverage(tenantId, targetStoreId, address);
       if (
         sequence !== coverageSequence.current ||
         activeTenantIdRef.current !== tenantId ||
@@ -539,13 +1077,12 @@ export function ShippingPage() {
               setNotice(null);
               setError(null);
               coverageSequence.current += 1;
-              setCoverageDraft({
-                provinceCode: 'B',
-                street: '',
-                number: '',
-                city: '',
-                postalCode: '',
-              });
+              geographySequence.current += 1;
+              setCoverageMode('georef');
+              setCoverageDraft({ ...COVERAGE_DRAFT_INITIAL });
+              setGeography(null);
+              setGeographyLoading(false);
+              setGeographyError(null);
               setCoverage(null);
               setCoverageLoading(false);
               setCoverageError(null);
@@ -915,23 +1452,173 @@ export function ShippingPage() {
             <h2 className="text-lg font-semibold">Probar cobertura</h2>
             <p className="mt-1 text-sm text-slate-600">
               Verificá con qué zona y tarifa se cotiza una dirección. La prueba usa las mismas
-              reglas del checkout y no guarda datos.
+              reglas del checkout y no guarda datos. Las localidades se eligen del catálogo oficial
+              Georef por IDs (CABA no tiene municipio).
             </p>
             <div className="mt-3 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              <Field label="Provincia">
+              <Field label="Modo de prueba">
                 <SelectInput
-                  value={coverageDraft.provinceCode}
-                  onChange={(event) =>
-                    setCoverageDraft({ ...coverageDraft, provinceCode: event.target.value })
-                  }
+                  aria-label="Modo de prueba de cobertura"
+                  value={coverageMode}
+                  onChange={(event) => {
+                    setCoverageMode(event.target.value as 'georef' | 'legacy');
+                    setCoverage(null);
+                    setCoverageError(null);
+                  }}
                 >
-                  {argentinaProvinces.map((province) => (
-                    <option key={province.code} value={province.code}>
-                      {province.name}
-                    </option>
-                  ))}
+                  <option value="georef">Catálogo oficial Georef</option>
+                  <option value="legacy">Texto legacy</option>
                 </SelectInput>
               </Field>
+              {coverageMode === 'georef' ? (
+                <>
+                  {geographyLoading && !geography && (
+                    <p role="status" className="text-sm text-slate-500 md:col-span-2 lg:col-span-3">
+                      Cargando catálogo Georef…
+                    </p>
+                  )}
+                  {geographyError && !geography && (
+                    <div
+                      role="alert"
+                      className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 md:col-span-2 lg:col-span-3"
+                    >
+                      <p>{geographyError}</p>
+                      <Button
+                        variant="secondary"
+                        disabled={geographyLoading}
+                        onClick={() => void loadGeography()}
+                      >
+                        Reintentar catálogo
+                      </Button>
+                    </div>
+                  )}
+                  {geography && (
+                    <>
+                      <Field label="Provincia (Georef)">
+                        <SelectInput
+                          aria-label="Provincia Georef"
+                          value={coverageDraft.provinceId}
+                          onChange={(event) => {
+                            const provinceId = event.target.value;
+                            setCoverageDraft((previous) => ({
+                              ...previous,
+                              provinceId,
+                              municipalityId: '',
+                              localityId: '',
+                            }));
+                            setCoverage(null);
+                          }}
+                        >
+                          <option value="">Elegí una provincia</option>
+                          {geography.provinces.map((province) => (
+                            <option key={province.id} value={province.id}>
+                              {province.name}
+                            </option>
+                          ))}
+                        </SelectInput>
+                      </Field>
+                      {selectedCoverageProvince && coverageRequiresMunicipality && (
+                        <Field label="Partido o municipio">
+                          <SelectInput
+                            aria-label="Partido o municipio"
+                            value={coverageDraft.municipalityId}
+                            onChange={(event) => {
+                              const municipalityId = event.target.value;
+                              setCoverageDraft((previous) => ({
+                                ...previous,
+                                municipalityId,
+                                localityId: '',
+                              }));
+                              setCoverage(null);
+                            }}
+                          >
+                            <option value="">Elegí un partido o municipio</option>
+                            {selectedCoverageProvince.municipalities.map((municipality) => (
+                              <option key={municipality.id} value={municipality.id}>
+                                {municipality.name}
+                              </option>
+                            ))}
+                          </SelectInput>
+                        </Field>
+                      )}
+                      {selectedCoverageProvince && !coverageRequiresMunicipality && (
+                        <p className="self-end text-xs text-slate-500">
+                          CABA no tiene municipios ni partidos en Georef: elegí directamente la
+                          localidad.
+                        </p>
+                      )}
+                      <Field label="Localidad">
+                        <SelectInput
+                          aria-label="Localidad"
+                          value={coverageDraft.localityId}
+                          disabled={
+                            !selectedCoverageProvince ||
+                            (coverageRequiresMunicipality && !selectedCoverageMunicipality)
+                          }
+                          onChange={(event) => {
+                            const localityId = event.target.value;
+                            setCoverageDraft((previous) => ({
+                              ...previous,
+                              localityId,
+                            }));
+                            setCoverage(null);
+                          }}
+                        >
+                          <option value="">
+                            {!selectedCoverageProvince
+                              ? 'Elegí primero la provincia'
+                              : coverageRequiresMunicipality && !selectedCoverageMunicipality
+                                ? 'Elegí primero el partido o municipio'
+                                : 'Elegí una localidad'}
+                          </option>
+                          {coverageLocalityOptions.map((locality) => (
+                            <option key={locality.id} value={locality.id}>
+                              {locality.name}
+                            </option>
+                          ))}
+                        </SelectInput>
+                      </Field>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Field label="Provincia">
+                    <SelectInput
+                      aria-label="Provincia legacy"
+                      value={coverageDraft.provinceCode}
+                      onChange={(event) =>
+                        setCoverageDraft({ ...coverageDraft, provinceCode: event.target.value })
+                      }
+                    >
+                      {argentinaProvinces.map((province) => (
+                        <option key={province.code} value={province.code}>
+                          {province.name}
+                        </option>
+                      ))}
+                    </SelectInput>
+                  </Field>
+                  <Field label="Ciudad o localidad">
+                    <TextInput
+                      value={coverageDraft.city}
+                      maxLength={120}
+                      onChange={(event) =>
+                        setCoverageDraft({ ...coverageDraft, city: event.target.value })
+                      }
+                    />
+                  </Field>
+                  <Field label="Código postal">
+                    <TextInput
+                      value={coverageDraft.postalCode}
+                      maxLength={10}
+                      inputMode="numeric"
+                      onChange={(event) =>
+                        setCoverageDraft({ ...coverageDraft, postalCode: event.target.value })
+                      }
+                    />
+                  </Field>
+                </>
+              )}
               <Field label="Calle (opcional)">
                 <TextInput
                   value={coverageDraft.street}
@@ -950,35 +1637,25 @@ export function ShippingPage() {
                   }
                 />
               </Field>
-              <Field label="Ciudad o localidad">
-                <TextInput
-                  value={coverageDraft.city}
-                  maxLength={120}
-                  onChange={(event) =>
-                    setCoverageDraft({ ...coverageDraft, city: event.target.value })
-                  }
-                />
-              </Field>
-              <Field label="Código postal">
-                <TextInput
-                  value={coverageDraft.postalCode}
-                  maxLength={10}
-                  inputMode="numeric"
-                  onChange={(event) =>
-                    setCoverageDraft({ ...coverageDraft, postalCode: event.target.value })
-                  }
-                />
-              </Field>
               <div className="flex items-end">
                 <Button disabled={coverageLoading || !canSave} onClick={() => void checkCoverage()}>
                   {coverageLoading ? 'Probando…' : 'Probar'}
                 </Button>
               </div>
             </div>
-            <p className="mt-2 text-xs text-slate-500">
-              Con calle y altura se prueba la cobertura automática por distancia. Sin ellas solo se
-              verifican las zonas explícitas y la respuesta puede requerir cotización manual.
-            </p>
+            {coverageMode === 'georef' && (
+              <p className="mt-2 text-xs text-slate-500">
+                Z1 Lanús, Avellaneda, Lomas y Quilmes: ARS 10.000. Z2 resto de los 31 partidos del
+                GBA: ARS 15.000. Z3 CABA: ARS 10.000. Z4 interior de Buenos Aires: cotización
+                manual.
+              </p>
+            )}
+            {coverageMode === 'legacy' && (
+              <p className="mt-2 text-xs text-slate-500">
+                Modo legacy para direcciones anteriores sin IDs Georef: la ciudad y el código postal
+                siguen validándose por texto.
+              </p>
+            )}
 
             {coverageError && (
               <p role="alert" className="mt-3 text-sm text-red-600">
@@ -989,6 +1666,15 @@ export function ShippingPage() {
             {coverage && (
               <div role="status" className="mt-3 rounded border border-slate-200 p-3 text-sm">
                 <p className="font-medium">{COVERAGE_LABELS[coverage.coverage]}</p>
+                {coverage.georef && (
+                  <p className="mt-2 text-slate-700">
+                    Georef: {coverage.georef.provinceName}
+                    {coverage.georef.municipalityName
+                      ? ` / ${coverage.georef.municipalityName}`
+                      : ''}{' '}
+                    / {coverage.georef.localityName} · {coverage.georef.zone}
+                  </p>
+                )}
                 {coverage.coverage === 'COVERED' && (
                   <ul className="mt-2 space-y-1 text-slate-700">
                     {coverage.methods.map((method) => {
@@ -1031,6 +1717,16 @@ export function ShippingPage() {
                         Coordinar por WhatsApp
                       </a>
                     )}
+                    {!coverage.manualQuote.whatsappUrl && coverage.manualQuote.contactEmail && (
+                      <a
+                        className="inline-block underline"
+                        href={`mailto:${coverage.manualQuote.contactEmail}?subject=${encodeURIComponent(
+                          'Cotización de envío',
+                        )}`}
+                      >
+                        Contacto alternativo: {coverage.manualQuote.contactEmail}
+                      </a>
+                    )}
                   </div>
                 )}
                 {coverage.coverage === 'RATES_UNAVAILABLE' && coverage.unavailableReason && (
@@ -1042,6 +1738,13 @@ export function ShippingPage() {
               </div>
             )}
           </div>
+
+          <ManualQuotesSection
+            key={`${activeTenant.id}:${storeId}:quotes`}
+            tenantId={activeTenant.id}
+            storeId={storeId}
+            canManage={canManage}
+          />
         </>
       )}
     </section>

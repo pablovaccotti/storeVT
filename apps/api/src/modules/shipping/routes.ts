@@ -70,3 +70,39 @@ shippingRouter.put(
   requireCsrf,
   controller.updateCarrierHandler,
 );
+
+// Geografía oficial para el selector progresivo y cotizaciones manuales Zona 4.
+// Las mutaciones exigen CSRF; el enlace con token se devuelve una única vez.
+shippingRouter.get(
+  '/tenants/:tenantId/stores/:storeId/shipping/geography',
+  ...admin,
+  controller.geographyHandler,
+);
+shippingRouter.get(
+  '/tenants/:tenantId/stores/:storeId/shipping/quotes',
+  ...admin,
+  controller.listQuotesHandler,
+);
+shippingRouter.get(
+  '/tenants/:tenantId/stores/:storeId/shipping/quotes/:quoteId',
+  ...admin,
+  controller.getQuoteHandler,
+);
+shippingRouter.put(
+  '/tenants/:tenantId/stores/:storeId/shipping/quotes/:quoteId',
+  ...admin,
+  requireCsrf,
+  controller.quoteManualQuoteHandler,
+);
+shippingRouter.post(
+  '/tenants/:tenantId/stores/:storeId/shipping/quotes/:quoteId/link',
+  ...admin,
+  requireCsrf,
+  controller.rotateQuoteLinkHandler,
+);
+shippingRouter.post(
+  '/tenants/:tenantId/stores/:storeId/shipping/quotes/:quoteId/invalidate',
+  ...admin,
+  requireCsrf,
+  controller.invalidateManualQuoteHandler,
+);

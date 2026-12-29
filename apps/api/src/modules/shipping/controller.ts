@@ -1,5 +1,9 @@
 import type { Request, Response } from 'express';
 import {
+  adminManualQuoteInvalidateSchema,
+  adminManualQuoteLinkSchema,
+  adminManualQuoteListQuerySchema,
+  adminManualQuoteUpsertSchema,
   carrierConfigInputSchema,
   carrierProviderSchema,
   shippingCoveragePreviewSchema,
@@ -10,8 +14,16 @@ import {
 } from '@tienda-saas/validation';
 import { AppError, asyncHandler } from '../../lib/errors.js';
 import { requireDb } from '../../lib/prisma.js';
-import { parseBody, requestContext } from '../../lib/validation.js';
+import { parseBody, parseQuery, requestContext } from '../../lib/validation.js';
 import { createIdentityRepository } from '../identity/repository.js';
+import { georefCatalog } from './georef-catalog.js';
+import {
+  getAdminManualQuote,
+  invalidateAdminManualQuote,
+  listAdminManualQuotes,
+  quoteAdminManualQuote,
+  rotateAdminManualQuoteLink,
+} from './manual-quote-service.js';
 import { createShippingRepository } from './repository.js';
 import {
   createShippingRateRule,
@@ -28,6 +40,7 @@ import {
 function repos() {
   const db = requireDb();
   return {
+    db,
     identity: createIdentityRepository(db),
     shipping: createShippingRepository(db),
   };
@@ -186,6 +199,99 @@ export const deactivateRateRuleHandler = asyncHandler(async (req: Request, res: 
     requestContext(req),
   );
   res.status(200).json({ data: { rule } });
+});
+
+// Catálogo Georef oficial para el selector progresivo del panel (reutiliza la
+// misma instantánea que valida el servidor; solo lectura autenticada).
+export const geographyHandler = asyncHandler(async (req: Request, res: Response) => {
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const { db } = repos();
+  const store = await db.store.findFirst({
+    where: { id: storeId, tenantId: tenant.tenantId },
+    select: { id: true },
+  });
+  if (!store) {
+    throw new AppError(404, 'NOT_FOUND', 'Recurso no encontrado');
+  }
+  res.status(200).json({ data: { geography: georefCatalog() } });
+});
+
+export const listQuotesHandler = asyncHandler(async (req: Request, res: Response) => {
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const query = parseQuery(adminManualQuoteListQuerySchema, req.query);
+  const { db } = repos();
+  const data = await listAdminManualQuotes(db, tenant.tenantId, storeId, query);
+  res.status(200).json({ data });
+});
+
+export const getQuoteHandler = asyncHandler(async (req: Request, res: Response) => {
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const quoteId = param(req, 'quoteId', 'Falta el identificador de la cotización');
+  const { db } = repos();
+  const data = await getAdminManualQuote(db, tenant.tenantId, storeId, quoteId);
+  res.status(200).json({ data });
+});
+
+export const quoteManualQuoteHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const quoteId = param(req, 'quoteId', 'Falta el identificador de la cotización');
+  const input = parseBody(adminManualQuoteUpsertSchema, req.body);
+  const { db, identity } = repos();
+  const data = await quoteAdminManualQuote(
+    db,
+    identity,
+    tenant.tenantId,
+    storeId,
+    quoteId,
+    auth.userId,
+    input,
+    requestContext(req),
+  );
+  res.status(200).json({ data });
+});
+
+export const rotateQuoteLinkHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const quoteId = param(req, 'quoteId', 'Falta el identificador de la cotización');
+  parseBody(adminManualQuoteLinkSchema, req.body ?? {});
+  const { db, identity } = repos();
+  const data = await rotateAdminManualQuoteLink(
+    db,
+    identity,
+    tenant.tenantId,
+    storeId,
+    quoteId,
+    auth.userId,
+    requestContext(req),
+  );
+  res.status(200).json({ data });
+});
+
+export const invalidateManualQuoteHandler = asyncHandler(async (req: Request, res: Response) => {
+  const auth = requireAuthContext(req);
+  const tenant = requireTenantContext(req);
+  const storeId = param(req, 'storeId', 'Falta el identificador de la tienda');
+  const quoteId = param(req, 'quoteId', 'Falta el identificador de la cotización');
+  const input = parseBody(adminManualQuoteInvalidateSchema, req.body ?? {});
+  const { db, identity } = repos();
+  const quote = await invalidateAdminManualQuote(
+    db,
+    identity,
+    tenant.tenantId,
+    storeId,
+    quoteId,
+    auth.userId,
+    input,
+    requestContext(req),
+  );
+  res.status(200).json({ data: { quote } });
 });
 
 export const updateCarrierHandler = asyncHandler(async (req: Request, res: Response) => {

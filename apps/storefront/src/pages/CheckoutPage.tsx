@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { STORE_SLUG } from '../lib/config.js';
-import { advanceCheckout, ApiError, createOrder, getCheckout, startCheckout } from '../lib/api.js';
-import type { CheckoutView } from '../lib/api.js';
+import {
+  acceptCheckoutManualQuote,
+  advanceCheckout,
+  ApiError,
+  createOrder,
+  getCheckout,
+  getShippingGeography,
+  requestCheckoutManualQuote,
+  resolveCheckoutManualQuote,
+  startCheckout,
+} from '../lib/api.js';
+import type { CheckoutView, GeorefCatalog, GeorefProvince, ManualQuoteView } from '../lib/api.js';
 import { formatARS } from '../lib/format.js';
 import { Button, EmptyState, ErrorBox, SelectInput, Spinner, TextInput } from '../components/ui.js';
 
@@ -25,6 +35,13 @@ const SHIPPING_LABELS: Record<string, string> = {
 const PAYMENT_LABELS: Record<string, string> = {
   cash: 'Efectivo al retirar',
   transfer: 'Transferencia bancaria',
+};
+
+const ZONE_LABELS: Record<string, string> = {
+  ZONA_1: 'Zona 1 (Lanús, Avellaneda, Lomas de Zamora y Quilmes)',
+  ZONA_2: 'Zona 2 (resto del GBA)',
+  ZONA_3: 'Zona 3 (CABA)',
+  ZONA_4: 'Zona 4 (interior de Buenos Aires)',
 };
 
 function paymentOptions(payment: CheckoutView['payment']) {
@@ -153,6 +170,12 @@ const SHIPPING_ISSUES: Record<string, ShippingIssue> = {
     actionLabel: 'Corregir código postal',
     message: 'El código postal no es válido: revisá la dirección de entrega.',
   },
+  SHIPPING_GEOGRAPHY_INVALID: {
+    action: 'address',
+    actionLabel: 'Revisar ubicación',
+    message:
+      'La provincia, el partido o la localidad no son válidos: volvé a elegirlos desde el catálogo oficial.',
+  },
   SHIPPING_CARRIER_NOT_CONFIGURED: {
     action: 'shipping',
     actionLabel: 'Elegir otro método',
@@ -203,6 +226,24 @@ function errorMessage(err: unknown): string {
   if (err instanceof ApiError && err.code === 'CHECKOUT_EXPIRED') {
     return 'La compra expiró: volvé a empezarla.';
   }
+  if (err instanceof ApiError && err.code === 'MANUAL_QUOTE_EXPIRED') {
+    return 'La cotización manual venció: solicitá una nueva cotización a la tienda.';
+  }
+  if (err instanceof ApiError && err.code === 'MANUAL_QUOTE_INVALIDATED') {
+    return 'La cotización manual ya no es válida para esta compra: solicitá una nueva.';
+  }
+  if (err instanceof ApiError && err.code === 'MANUAL_QUOTE_NOT_FOUND') {
+    return 'El enlace de cotización no corresponde a esta compra o ya fue utilizado.';
+  }
+  if (err instanceof ApiError && err.code === 'MANUAL_QUOTE_REQUIRED') {
+    return 'La dirección de Zona 4 requiere una cotización manual aceptada antes de confirmar.';
+  }
+  if (
+    err instanceof ApiError &&
+    (err.code === 'MANUAL_QUOTE_CONTEXT_INVALID' || err.code === 'MANUAL_QUOTE_CONFLICT')
+  ) {
+    return 'La cotización manual cambió o ya no corresponde a esta compra: recargá la compra.';
+  }
   const shippingIssue = shippingIssueOf(err);
   if (shippingIssue) {
     return shippingIssue.message;
@@ -226,6 +267,33 @@ export function CheckoutPage() {
   const [shippingIssue, setShippingIssue] = useState<ShippingIssue | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
+  const [geography, setGeography] = useState<GeorefCatalog | null>(null);
+  const [geographyLoading, setGeographyLoading] = useState(true);
+  const [geographyError, setGeographyError] = useState<string | null>(null);
+  const [addressError, setAddressError] = useState<string | null>(null);
+  const [quoteToken, setQuoteToken] = useState<string | null>(null);
+  const [quoteOffer, setQuoteOffer] = useState<ManualQuoteView | null>(null);
+  const [quoteBusy, setQuoteBusy] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const resolvedQuoteRef = useRef<string | null>(null);
+
+  const loadGeography = useCallback(async () => {
+    setGeographyLoading(true);
+    setGeographyError(null);
+    try {
+      setGeography(await getShippingGeography(STORE_SLUG));
+    } catch {
+      setGeographyError(
+        'No se pudieron cargar las provincias y localidades oficiales. Reintentá para calcular el envío.',
+      );
+    } finally {
+      setGeographyLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadGeography();
+  }, [loadGeography]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -249,6 +317,90 @@ export function CheckoutPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // El enlace de cotización trae el token en el fragmento (#quote=...): nunca
+  // llega al servidor en la URL. Se lee una vez y se elimina del historial.
+  useEffect(() => {
+    const hash = window.location.hash;
+    const match = /^#quote=([a-f0-9]{64})$/.exec(hash);
+    if (!match) {
+      return;
+    }
+    setQuoteToken(match[1] ?? null);
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  }, []);
+
+  const refreshCheckout = useCallback(async () => {
+    const next = await getCheckout(STORE_SLUG);
+    setView(next);
+  }, []);
+
+  // Resolución del enlace: exige la misma compra/dueño en el servidor. El
+  // precio solo se muestra; aceptar es una acción explícita separada.
+  useEffect(() => {
+    if (!view || !quoteToken || resolvedQuoteRef.current === quoteToken) {
+      return;
+    }
+    resolvedQuoteRef.current = quoteToken;
+    setQuoteBusy(true);
+    setQuoteError(null);
+    resolveCheckoutManualQuote(STORE_SLUG, quoteToken)
+      .then(async ({ quote }) => {
+        if (quote.status === 'ACCEPTED') {
+          setQuoteOffer(null);
+          await refreshCheckout();
+          return;
+        }
+        setQuoteOffer(quote);
+      })
+      .catch(async (err: unknown) => {
+        setQuoteOffer(null);
+        setQuoteError(errorMessage(err));
+        try {
+          await refreshCheckout();
+        } catch {
+          // Sin red se conserva la vista local.
+        }
+      })
+      .finally(() => setQuoteBusy(false));
+  }, [view, quoteToken, refreshCheckout]);
+
+  const requestManualQuote = async () => {
+    setQuoteBusy(true);
+    setQuoteError(null);
+    try {
+      await requestCheckoutManualQuote(STORE_SLUG);
+      await refreshCheckout();
+    } catch (err) {
+      setQuoteError(errorMessage(err));
+    } finally {
+      setQuoteBusy(false);
+    }
+  };
+
+  const acceptManualQuote = async () => {
+    if (!quoteToken || !quoteOffer) {
+      return;
+    }
+    setQuoteBusy(true);
+    setQuoteError(null);
+    try {
+      await acceptCheckoutManualQuote(STORE_SLUG, quoteToken);
+      setQuoteOffer(null);
+      setQuoteToken(null);
+      resolvedQuoteRef.current = null;
+      await refreshCheckout();
+    } catch (err) {
+      setQuoteError(errorMessage(err));
+      try {
+        await refreshCheckout();
+      } catch {
+        // Sin red se conserva la vista local.
+      }
+    } finally {
+      setQuoteBusy(false);
+    }
+  };
 
   // Precarga formularios con lo ya guardado en el servidor (al reanudar o
   // recargar). No pisa lo que el usuario ya escribió ni guarda tokens.
@@ -318,6 +470,7 @@ export function CheckoutPage() {
       const updated = await advanceCheckout(STORE_SLUG, step, data);
       setView(updated);
       setError(null);
+      setAddressError(null);
       setShippingIssue(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -396,8 +549,65 @@ export function CheckoutPage() {
   const stepIndex = STEPS.indexOf(session.currentStep as (typeof STEPS)[number]);
   const invalidItems = cart.items.filter((item) => !item.ok);
 
+  const savedAddress = savedAddressOf(session);
+  const provinceIdValue = form['provinceId'] ?? savedAddress['provinceId'] ?? '';
+  const municipalityIdValue = form['municipalityId'] ?? savedAddress['municipalityId'] ?? '';
+  const localityIdValue = form['localityId'] ?? savedAddress['localityId'] ?? '';
+  const selectedProvince: GeorefProvince | null =
+    geography?.provinces.find((province) => province.id === provinceIdValue) ?? null;
+  const municipalityOptions = selectedProvince?.municipalities ?? [];
+  const requiresMunicipality = municipalityOptions.length > 0;
+  const selectedMunicipality =
+    municipalityOptions.find((municipality) => municipality.id === municipalityIdValue) ?? null;
+  const localityOptions = requiresMunicipality
+    ? (selectedMunicipality?.localities ?? [])
+    : (selectedProvince?.localities ?? []);
+  const selectedLocality =
+    localityOptions.find((locality) => locality.id === localityIdValue) ?? null;
+  const hasAnyGeorefId =
+    provinceIdValue !== '' || municipalityIdValue !== '' || localityIdValue !== '';
+  const legacySavedAddress =
+    !hasAnyGeorefId && Boolean(savedAddress['city']) && Boolean(savedAddress['province']);
+
+  const georefAddressPayload = () => {
+    if (!selectedProvince || !selectedLocality) {
+      return null;
+    }
+    if (requiresMunicipality && !selectedMunicipality) {
+      return null;
+    }
+    const floor = (form['floor'] ?? savedAddress['floor'] ?? '').trim();
+    const notes = (form['notes'] ?? savedAddress['notes'] ?? '').trim();
+    return {
+      fulfillment: 'delivery' as const,
+      street: form['street'] || savedAddress['street'] || '',
+      number: form['number'] || savedAddress['number'] || '',
+      floor: floor || null,
+      notes: notes || null,
+      city: selectedLocality.name,
+      province: selectedProvince.name,
+      postalCode: form['postalCode'] || savedAddress['postalCode'] || '',
+      provinceId: selectedProvince.id,
+      municipalityId: selectedMunicipality?.id ?? null,
+      localityId: selectedLocality.id,
+    };
+  };
+
+  const legacyAddressPayload = () => ({
+    fulfillment: 'delivery' as const,
+    street: form['street'] || savedAddress['street'] || '',
+    number: form['number'] || savedAddress['number'] || '',
+    floor: form['floor'] || savedAddress['floor'] || null,
+    city: form['city'] || savedAddress['city'] || '',
+    province: form['province'] || savedAddress['province'] || '',
+    postalCode: form['postalCode'] || savedAddress['postalCode'] || '',
+    notes: form['notes'] || savedAddress['notes'] || null,
+  });
+
   // Salida de SHIPPING: el servidor valida el destino y conserva la dirección
-  // ya guardada; el cliente nunca puede saltarse pasos.
+  // ya guardada; el cliente nunca puede saltarse pasos. Con IDs Georef se
+  // reenvía la selección oficial; una sesión legada sin IDs mantiene su texto
+  // para no romper la compatibilidad mientras el usuario no la reubique.
   const returnToAddress = (fulfillment?: 'pickup' | 'delivery') => {
     const next = fulfillment ?? (session.fulfillment === 'pickup' ? 'pickup' : 'delivery');
     if (next === 'pickup') {
@@ -405,18 +615,22 @@ export function CheckoutPage() {
       void submitStep('ADDRESS', { fulfillment: 'pickup' });
       return;
     }
-    const saved = savedAddressOf(session);
     setForm((previous) => ({ ...previous, fulfillment: 'delivery' }));
-    void submitStep('ADDRESS', {
-      fulfillment: 'delivery',
-      street: form['street'] || saved['street'] || '',
-      number: form['number'] || saved['number'] || '',
-      floor: form['floor'] || saved['floor'] || null,
-      city: form['city'] || saved['city'] || '',
-      province: form['province'] || saved['province'] || '',
-      postalCode: form['postalCode'] || saved['postalCode'] || '',
-      notes: form['notes'] || saved['notes'] || null,
-    });
+    const georef = georefAddressPayload();
+    if (georef) {
+      setAddressError(null);
+      void submitStep('ADDRESS', georef);
+      return;
+    }
+    if (hasAnyGeorefId) {
+      const message =
+        'Completá provincia, partido o municipio y localidad para recalcular el envío.';
+      setAddressError(message);
+      setError(message);
+      return;
+    }
+    setAddressError(null);
+    void submitStep('ADDRESS', legacyAddressPayload());
   };
 
   const recoverShipping = () => {
@@ -461,6 +675,49 @@ export function CheckoutPage() {
       </ol>
 
       {error && <ErrorBox message={error} onRetry={() => void load()} />}
+
+      {quoteError && (
+        <p
+          role="alert"
+          className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800"
+        >
+          {quoteError}
+        </p>
+      )}
+
+      {quoteOffer && (
+        <section
+          aria-label="Cotización manual de envío"
+          className="space-y-2 rounded border border-[var(--sv-cyan)] p-4 text-sm"
+        >
+          <p className="font-semibold text-[var(--sv-cyan)]">Cotización manual de Zona 4</p>
+          <p className="text-slate-200">
+            La tienda cotizó tu envío por{' '}
+            <strong className="text-white">
+              {quoteOffer.amount
+                ? formatARS(quoteOffer.amount, quoteOffer.currency || cart.currency)
+                : '—'}
+            </strong>
+            .
+          </p>
+          {quoteOffer.expiresAt && (
+            <p className="text-xs text-slate-400">
+              Vigente hasta {new Date(quoteOffer.expiresAt).toLocaleString('es-AR')}.
+            </p>
+          )}
+          <p className="text-xs text-slate-400">
+            Al aceptar queda bloqueado ese precio de envío. Todavía no se crea un pedido ni se
+            realiza ningún cobro.
+          </p>
+          <Button
+            type="button"
+            disabled={quoteBusy || !quoteToken || quoteOffer.status !== 'QUOTED'}
+            onClick={() => void acceptManualQuote()}
+          >
+            {quoteBusy ? 'Procesando…' : 'Aceptar cotización'}
+          </Button>
+        </section>
+      )}
 
       {invalidItems.length > 0 && (
         <div
@@ -608,25 +865,29 @@ export function CheckoutPage() {
           onSubmit={(event) => {
             event.preventDefault();
             const fulfillment = form['fulfillment'] ?? 'delivery';
-            void submitStep(
-              'ADDRESS',
-              fulfillment === 'pickup'
-                ? { fulfillment: 'pickup' }
-                : {
-                    fulfillment: 'delivery',
-                    street: form['street'] ?? '',
-                    number: form['number'] ?? '',
-                    city: form['city'] ?? '',
-                    province: form['province'] ?? '',
-                    postalCode: form['postalCode'] ?? '',
-                  },
-            );
+            if (fulfillment === 'pickup') {
+              setAddressError(null);
+              void submitStep('ADDRESS', { fulfillment: 'pickup' });
+              return;
+            }
+            const payload = georefAddressPayload();
+            if (!payload) {
+              setAddressError(
+                'Elegí la provincia, el partido o municipio y la localidad oficiales para calcular el envío.',
+              );
+              return;
+            }
+            setAddressError(null);
+            void submitStep('ADDRESS', payload);
           }}
         >
           <SelectInput
             aria-label="Forma de entrega"
             value={form['fulfillment'] ?? 'delivery'}
-            onChange={(event) => setField('fulfillment', event.target.value)}
+            onChange={(event) => {
+              setField('fulfillment', event.target.value);
+              setAddressError(null);
+            }}
           >
             <option value="delivery">Envío a domicilio</option>
             <option value="pickup">Retiro en local (sin cargo)</option>
@@ -651,6 +912,120 @@ export function CheckoutPage() {
             </div>
           ) : (
             <>
+              {geographyLoading && !geography && (
+                <p role="status" className="text-sm text-slate-300">
+                  Cargando provincias y localidades…
+                </p>
+              )}
+              {geographyError && !geography && (
+                <div
+                  role="alert"
+                  className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800"
+                >
+                  <p>{geographyError}</p>
+                  <Button
+                    variant="secondary"
+                    disabled={geographyLoading}
+                    onClick={() => void loadGeography()}
+                  >
+                    Reintentar geografía
+                  </Button>
+                </div>
+              )}
+              {legacySavedAddress && (
+                <p
+                  role="status"
+                  className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800"
+                >
+                  La dirección guardada es anterior al catálogo oficial. Elegí provincia, partido o
+                  municipio y localidad para recalcular el envío.
+                </p>
+              )}
+              {geography && (
+                <>
+                  <SelectInput
+                    aria-label="Provincia"
+                    value={provinceIdValue}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setForm((previous) => ({
+                        ...previous,
+                        provinceId: value,
+                        municipalityId: '',
+                        localityId: '',
+                        city: '',
+                        province: '',
+                      }));
+                      setAddressError(null);
+                    }}
+                  >
+                    <option value="">Elegí una provincia</option>
+                    {geography.provinces.map((province) => (
+                      <option key={province.id} value={province.id}>
+                        {province.name}
+                      </option>
+                    ))}
+                  </SelectInput>
+                  {selectedProvince && requiresMunicipality && (
+                    <SelectInput
+                      aria-label="Partido o municipio"
+                      value={municipalityIdValue}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setForm((previous) => ({
+                          ...previous,
+                          municipalityId: value,
+                          localityId: '',
+                          city: '',
+                        }));
+                        setAddressError(null);
+                      }}
+                    >
+                      <option value="">Elegí un partido o municipio</option>
+                      {municipalityOptions.map((municipality) => (
+                        <option key={municipality.id} value={municipality.id}>
+                          {municipality.name}
+                        </option>
+                      ))}
+                    </SelectInput>
+                  )}
+                  {selectedProvince && !requiresMunicipality && (
+                    <p className="text-xs text-[var(--sv-fog)]">
+                      CABA no tiene municipios ni partidos en Georef: elegí directamente la
+                      localidad.
+                    </p>
+                  )}
+                  <SelectInput
+                    aria-label="Localidad"
+                    value={localityIdValue}
+                    disabled={!selectedProvince || (requiresMunicipality && !selectedMunicipality)}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      const locality = localityOptions.find((candidate) => candidate.id === value);
+                      setForm((previous) => ({
+                        ...previous,
+                        localityId: value,
+                        city: locality?.name ?? '',
+                        province: selectedProvince?.name ?? previous['province'] ?? '',
+                      }));
+                      setAddressError(null);
+                    }}
+                  >
+                    <option value="">
+                      {!selectedProvince
+                        ? 'Elegí primero la provincia'
+                        : requiresMunicipality && !selectedMunicipality
+                          ? 'Elegí primero el partido o municipio'
+                          : 'Elegí una localidad'}
+                    </option>
+                    {localityOptions.map((locality) => (
+                      <option key={locality.id} value={locality.id}>
+                        {locality.name}
+                      </option>
+                    ))}
+                  </SelectInput>
+                </>
+              )}
               <TextInput
                 aria-label="Calle"
                 placeholder="Calle"
@@ -664,26 +1039,39 @@ export function CheckoutPage() {
                 onChange={(event) => setField('number', event.target.value)}
               />
               <TextInput
-                aria-label="Ciudad"
-                placeholder="Ciudad"
-                value={form['city'] ?? ''}
-                onChange={(event) => setField('city', event.target.value)}
-              />
-              <TextInput
-                aria-label="Provincia"
-                placeholder="Provincia"
-                value={form['province'] ?? ''}
-                onChange={(event) => setField('province', event.target.value)}
-              />
-              <TextInput
                 aria-label="Código postal"
                 placeholder="Código postal"
                 value={form['postalCode'] ?? ''}
                 onChange={(event) => setField('postalCode', event.target.value)}
               />
+              {selectedLocality && (
+                <p
+                  role="status"
+                  className="rounded border border-white/15 p-3 text-sm text-slate-300"
+                >
+                  Zona comercial: {ZONE_LABELS[selectedLocality.zone] ?? selectedLocality.zone}.
+                  {selectedLocality.zone === 'ZONA_4' && (
+                    <span className="block text-xs text-amber-300">
+                      El envío se cotiza de forma manual con la tienda antes de confirmar la compra.
+                    </span>
+                  )}
+                </p>
+              )}
             </>
           )}
-          <Button type="submit" disabled={saving}>
+          {addressError && (
+            <p role="alert" className="text-sm text-amber-300">
+              {addressError}
+            </p>
+          )}
+          <Button
+            type="submit"
+            disabled={
+              saving ||
+              ((form['fulfillment'] ?? 'delivery') === 'delivery' &&
+                (geographyLoading || !geography))
+            }
+          >
             {saving ? 'Guardando…' : 'Continuar'}
           </Button>
         </form>
@@ -698,6 +1086,16 @@ export function CheckoutPage() {
             void submitStep('SHIPPING', { method: form['shipping'] ?? '' });
           }}
         >
+          {shipping?.manualQuoteAgreement && (
+            <p
+              role="status"
+              className="rounded border border-[var(--sv-cyan)] p-3 text-sm text-slate-200"
+            >
+              Cotización manual aceptada: el precio de envío de{' '}
+              {formatARS(shipping.manualQuoteAgreement.amount, cart.currency)} queda bloqueado hasta
+              el {new Date(shipping.manualQuoteAgreement.expiresAt).toLocaleString('es-AR')}.
+            </p>
+          )}
           {shipping?.methods.length ? (
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium text-slate-300">
@@ -753,11 +1151,72 @@ export function CheckoutPage() {
                 >
                   Coordinar envío por WhatsApp
                 </a>
+              ) : shipping.manualQuote?.contactEmail ? (
+                <div className="space-y-1">
+                  <a
+                    className="inline-block underline"
+                    href={`mailto:${shipping.manualQuote.contactEmail}?subject=${encodeURIComponent(
+                      'Cotización de envío',
+                    )}`}
+                  >
+                    Escribinos por email
+                  </a>
+                  <p className="text-xs">
+                    La tienda todavía no tiene WhatsApp configurado; podés coordinar el envío por
+                    correo o elegir retiro en local.
+                  </p>
+                </div>
               ) : (
                 <p>
-                  Escribinos por WhatsApp para coordinar el envío. También podés elegir retiro en
-                  local.
+                  La tienda no tiene un canal de contacto configurado para coordinar este envío.
+                  Podés elegir retiro en local o intentar más tarde.
                 </p>
+              )}
+              {session.manualQuote?.status === 'REQUESTED' && (
+                <p role="status" className="font-medium">
+                  Solicitud de cotización enviada. La tienda va a revisar tu dirección y te enviará
+                  un enlace para ver y aceptar el precio.
+                </p>
+              )}
+              {session.manualQuote?.status === 'QUOTED' && (
+                <p role="status" className="font-medium">
+                  La tienda ya envió una cotización por{' '}
+                  {session.manualQuote.amount
+                    ? formatARS(session.manualQuote.amount, session.manualQuote.currency)
+                    : 'un importe a confirmar'}
+                  . Abrí el enlace de cotización que te compartió para revisar y aceptar el precio.
+                </p>
+              )}
+              {(session.manualQuote?.status === 'EXPIRED' ||
+                session.manualQuote?.status === 'INVALIDATED') && (
+                <p role="status" className="font-medium">
+                  La cotización anterior ya no está vigente. Podés solicitar una nueva.
+                </p>
+              )}
+              {(!session.manualQuote ||
+                session.manualQuote.status === 'EXPIRED' ||
+                session.manualQuote.status === 'INVALIDATED') && (
+                <Button
+                  type="button"
+                  disabled={saving || quoteBusy}
+                  onClick={() => void requestManualQuote()}
+                >
+                  {quoteBusy ? 'Enviando solicitud…' : 'Solicitar cotización de envío'}
+                </Button>
+              )}
+              {session.manualQuote && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={saving || quoteBusy}
+                  onClick={() => {
+                    void refreshCheckout().catch((err: unknown) => {
+                      setQuoteError(errorMessage(err));
+                    });
+                  }}
+                >
+                  Actualizar estado de la cotización
+                </Button>
               )}
             </div>
           ) : (
@@ -765,21 +1224,23 @@ export function CheckoutPage() {
               role="status"
               className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800"
             >
-              {shipping?.coverage === 'NOT_COVERED'
-                ? 'No hay entrega a domicilio para esa dirección. Podés volver y elegir retiro en local.'
-                : shipping?.coverage === 'ADDRESS_REQUIRED'
-                  ? 'Falta la dirección de entrega: volvé al paso anterior.'
-                  : shipping?.coverage === 'INVALID_POSTAL_CODE'
-                    ? 'El código postal no es válido o no corresponde a la provincia. Volvé a revisar la dirección.'
-                    : shipping?.coverage === 'SHIPPING_DISABLED'
-                      ? 'El envío a domicilio no está habilitado en esta tienda. Podés elegir retiro en local.'
-                      : shipping?.coverage === 'PICKUP_DISABLED'
-                        ? 'El retiro en local no está habilitado. Elegí envío a domicilio.'
-                        : shipping?.unavailableReason === 'MISSING_LOGISTICS_DATA'
-                          ? 'Faltan peso o dimensiones de un producto para cotizar el envío. Escribinos para coordinar la entrega.'
-                          : shipping?.unavailableReason === 'CARRIER_NOT_CONFIGURED'
-                            ? 'El transportista seleccionado no está configurado. Podés elegir retiro en local.'
-                            : 'La tienda todavía no tiene una tarifa de entrega operativa para esta dirección. Podés elegir retiro en local.'}
+              {shipping?.coverage === 'INVALID_GEOGRAPHY'
+                ? 'La provincia, el partido o la localidad no son válidos. Volvé a elegir la ubicación.'
+                : shipping?.coverage === 'NOT_COVERED'
+                  ? 'No hay entrega a domicilio para esa dirección. Podés volver y elegir retiro en local.'
+                  : shipping?.coverage === 'ADDRESS_REQUIRED'
+                    ? 'Falta la dirección de entrega: volvé al paso anterior.'
+                    : shipping?.coverage === 'INVALID_POSTAL_CODE'
+                      ? 'El código postal no es válido o no corresponde a la provincia. Volvé a revisar la dirección.'
+                      : shipping?.coverage === 'SHIPPING_DISABLED'
+                        ? 'El envío a domicilio no está habilitado en esta tienda. Podés elegir retiro en local.'
+                        : shipping?.coverage === 'PICKUP_DISABLED'
+                          ? 'El retiro en local no está habilitado. Elegí envío a domicilio.'
+                          : shipping?.unavailableReason === 'MISSING_LOGISTICS_DATA'
+                            ? 'Faltan peso o dimensiones de un producto para cotizar el envío. Escribinos para coordinar la entrega.'
+                            : shipping?.unavailableReason === 'CARRIER_NOT_CONFIGURED'
+                              ? 'El transportista seleccionado no está configurado. Podés elegir retiro en local.'
+                              : 'La tienda todavía no tiene una tarifa de entrega operativa para esta dirección. Podés elegir retiro en local.'}
             </p>
           )}
           <div className="flex flex-wrap gap-2">

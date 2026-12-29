@@ -25,12 +25,11 @@ function databaseUrl(
   profile: TestDatabaseProfile = 'local-isolated',
   host = profile === 'ci-ephemeral' ? 'localhost' : '127.0.0.1',
   port = profile === 'local-isolated' ? 5433 : profile === 'isolated-validation' ? 5434 : 5432,
-  username =
-    profile === 'local-isolated'
-      ? 'tienda_test'
-      : profile === 'isolated-validation'
-        ? 'storevt_b7_user'
-        : 'postgres',
+  username = profile === 'local-isolated'
+    ? 'tienda_test'
+    : profile === 'isolated-validation'
+      ? 'storevt_b7_user'
+      : 'postgres',
 ): string {
   return `postgresql://${username}:test-password@${host}:${port}/${name}?schema=public`;
 }
@@ -137,7 +136,13 @@ describe('guardia de perfiles de base de pruebas', () => {
     ).toThrow(/identidad verificada/);
     for (const url of [
       databaseUrl(VALIDATION_DATABASE_NAME, 'isolated-validation', '127.0.0.1', 5433),
-      databaseUrl(VALIDATION_DATABASE_NAME, 'isolated-validation', '127.0.0.1', 5434, 'tienda_test'),
+      databaseUrl(
+        VALIDATION_DATABASE_NAME,
+        'isolated-validation',
+        '127.0.0.1',
+        5434,
+        'tienda_test',
+      ),
       databaseUrl(VALIDATION_DATABASE_NAME, 'isolated-validation', '127.0.0.1', 5434, 'postgres'),
       databaseUrl(TEST_DATABASE_RESERVED_NAME, 'isolated-validation'),
       databaseUrl(VALIDATION_DATABASE_NAME, 'local-isolated', '127.0.0.1', 5433, 'tienda_test'),

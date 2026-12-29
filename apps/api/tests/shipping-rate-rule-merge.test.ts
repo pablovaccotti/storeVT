@@ -71,12 +71,7 @@ describe('actualización parcial de tarifas de envío', () => {
     );
 
     expect(repo.runTransaction).toHaveBeenCalledTimes(1);
-    expect(findZoneInTx).toHaveBeenCalledWith(
-      expect.anything(),
-      'tenant-1',
-      'store-1',
-      'zone-1',
-    );
+    expect(findZoneInTx).toHaveBeenCalledWith(expect.anything(), 'tenant-1', 'store-1', 'zone-1');
     expect(updateRateRuleInTx).toHaveBeenCalledWith(
       expect.anything(),
       'tenant-1',
@@ -146,7 +141,10 @@ describe('actualización parcial de tarifas de envío', () => {
         'store-1',
         'user-1',
         'rule-1',
-        { strategy: 'WEIGHT_RANGE', minWeightGrams: 1000 } as unknown as ShippingRateRuleUpdateInput,
+        {
+          strategy: 'WEIGHT_RANGE',
+          minWeightGrams: 1000,
+        } as unknown as ShippingRateRuleUpdateInput,
         CTX,
       ),
     ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' });

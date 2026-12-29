@@ -153,14 +153,22 @@ Enums actuales: `Role`, `TenantStatus`, `StoreStatus`, `ProductStatus`,
   origen y TTL de cotización, y conserva los campos históricos de envío gratis
   deshabilitados por D39. `ShippingZone`/`ShippingZoneMethod` definen cobertura
   y tarifas fijas; `ShippingRateRule` agrega reglas por peso/volumen con
-  prioridad y recargos, recalculadas en servidor. `Product` guarda logística
-  (peso, medidas, manejo especial). `Shipment`/`ShipmentEvent` registran el
-  seguimiento manual; `StoreCarrierConfig` cifra credenciales con
-  `CARRIER_CREDENTIALS_KEY`. Los adaptadores de transportistas están pendientes
-  de documentación oficial: no hay cotización, etiquetas ni webhooks reales
-  (D66). La administración está en `/envios` y en la API de `shipping`;
-  `FulfillmentType` distingue retiro de entrega (D38). Sin zonas activas no se
-  inventan tarifas de entrega; el retiro sigue disponible según su toggle.
+  prioridad y recargos, recalculadas en servidor. Para el flujo Georef, el
+  catálogo estático `georef-2026-12-25` y `georef-catalog.ts` resuelven
+  provincia/municipio/localidad por IDs y fijan Zona 1 ARS 10.000, Zona 2 ARS
+  15.000, Zona 3 CABA ARS 10.000 y Zona 4 sin tarifa automática (cotización
+  manual). `Product` guarda logística (peso, medidas, manejo especial).
+  `Shipment`/`ShipmentEvent` registran el seguimiento manual; `Shipment` y el
+  pedido se sincronizan con la matriz central de `shipment-policy.ts` (A1).
+  `ManualShippingQuote` guarda la cotización Z4, su destino canónico, vencimiento
+  y hash del token; nunca el token en claro. `StoreCarrierConfig` cifra
+  credenciales con `CARRIER_CREDENTIALS_KEY`. Los adaptadores de transportistas
+  están pendientes de documentación oficial: no hay cotización, etiquetas ni
+  webhooks reales (D66). La administración está en `/envios` y en la API de
+  `shipping`; `FulfillmentType` distingue retiro de entrega (D38). La migración
+  `20261227120000_manual_shipping_quotes` está autorada y no ejecutada. Sin zonas
+  activas no se inventan tarifas de entrega; el retiro sigue disponible según su
+  toggle.
 - **Abandono:** `AbandonToken` se guarda hasheado, vence a las 24 h y solo se
   consume una vez; hay endpoints de recupero y barrido operativo, pero no
   scheduler (B5.3).
@@ -189,20 +197,29 @@ sobrescritura silenciosa.
 ### 6.3 Checkout
 
 1. CONTACT: contacto del comprador.
-2. ADDRESS: retiro (sin dirección) o entrega (dirección validada).
-3. SHIPPING: cotización server-side de retiro o de la zona de entrega y
-   selección de un método disponible.
+2. ADDRESS: retiro (sin dirección) o entrega. Con IDs Georef válidos se resuelve
+   y persiste la dirección canónica; sin IDs se mantiene la validación legacy de
+   textos.
+3. SHIPPING: cotización server-side de retiro o de la zona de entrega (tarifas
+   fijas Z1–Z3 por IDs Georef; Z4 sin tarifa automática) y selección de un
+   método disponible. En Z4 el cliente solicita cotización manual, el
+   administrador registra precio ARS/vencimiento y el cliente acepta el precio
+   bloqueado con el enlace seguro; la aceptación no crea pedido ni reserva.
 4. PAYMENT: efectivo o transferencia; Mercado Pago se rechaza mientras no
    exista cobro online.
 5. REVIEW: subtotal, envío y total recalculados; se persiste la baseline de
-   envío.
+   envío (para Z4 incluye el acuerdo de cotización aceptado).
 
-La confirmación crea el pedido en una transacción, valida la baseline, recotiza
-contra la configuración vigente y reserva stock. Si la tarifa o el método
-cambian, exige volver a REVIEW (`SHIPPING_CHANGED`). Con la migración aplicada,
-sin zonas de entrega el retiro sigue disponible y la entrega responde
-`SHIPPING_UNAVAILABLE` (503). El código nuevo no debe desplegarse contra
-DEV/TEST antes de aplicar `20261021130000_shipping_zones`.
+La confirmación crea el pedido en una transacción, valida la baseline, la
+vigencia y el destino de la cotización manual aceptada (si corresponde),
+recotiza contra la configuración vigente, consume la cotización
+`ACCEPTED→CONSUMED` y reserva stock; cualquier fallo revierte todo. Dos compras
+no pueden consumir la misma cotización. Si la tarifa o el método cambian, exige
+volver a REVIEW (`SHIPPING_CHANGED`). Con la migración aplicada, sin zonas de
+entrega el retiro sigue disponible y la entrega responde `SHIPPING_UNAVAILABLE`
+(503). El código nuevo no debe desplegarse contra DEV/TEST antes de aplicar
+`20261021130000_shipping_zones` y `20261227120000_manual_shipping_quotes`
+(esta última solo autorada localmente).
 
 ### 6.4 Pedido, reserva y acciones administrativas
 
@@ -211,14 +228,22 @@ DEV/TEST antes de aplicar `20261021130000_shipping_zones`.
   cancelar; no hay job periódico, la expiración es perezosa.
 - El dueño puede consultar y cancelar un pedido PENDING.
 - **Acciones administrativas (B7.3b):** solo OWNER/ADMIN con CSRF. La
-  cancelación exige `PENDING` sin pago `APPROVED`, libera reservas
-  `ACTIVE→RELEASED` y registra `order.cancelled`. Los estados avanzan de a uno
-  (`PENDING→CONFIRMED→PREPARING→SHIPPED→DELIVERED`) con bloqueo `FOR UPDATE`;
-  al confirmar, las reservas pasan a `CONSUMED` sin mover stock. Confirmar una
-  transferencia exige `paymentMethod='transfer'` con pedido/pago `PENDING` y
-  deja pago `APPROVED` + pedido `CONFIRMED`; rechazarla exige motivo y deja el
-  pedido `PENDING` con pago `REJECTED`. No hay pagos reales, reembolsos ni
-  liberación automática al rechazar.
+  cancelación exige `PENDING` sin pago `APPROVED`, no libera reservas si el
+  envío ya fue despachado y registra `order.cancelled`. Los estados avanzan de a
+  uno (`PENDING→CONFIRMED→PREPARING→SHIPPED→DELIVERED`) con bloqueo `FOR UPDATE`;
+  al confirmar, las reservas pasan a `CONSUMED` sin mover stock. La matriz
+  central `shipment-policy.ts` (A1) exige coherencia pedido–envío: un pedido
+  `SHIPPED`/`DELIVERED` requiere un envío compatible o lo actualiza
+  atómicamente; los eventos de envío sincronizan el pedido; un pedido
+  `DELIVERED` bloquea nuevas operaciones de envío y ediciones operativas.
+  Retiro no admite transportista ni eventos externos y puede pasar de
+  `READY_TO_DISPATCH` a `DELIVERED`. Confirmar una transferencia exige
+  `paymentMethod='transfer'` con pedido/pago `PENDING` y deja pago `APPROVED` +
+  pedido `CONFIRMED`; rechazarla exige motivo y deja el pedido `PENDING` con
+  pago `REJECTED`. No hay pagos reales, reembolsos ni liberación automática al
+  rechazar. Efectivo pendiente conserva la política existente (no se aprueba
+  automáticamente al crear un envío) y el cobro en efectivo sigue permitido en
+  `DELIVERED`.
 - **Confirmación genérica (B7.3b-R1):** el endpoint de estado solo permite
   `PENDING → CONFIRMED` con efectivo (cobro al retirar) o con `paymentStatus`
   ya `APPROVED`; no sustituye la confirmación de transferencias ni una futura

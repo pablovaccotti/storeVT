@@ -8,6 +8,7 @@ import type {
 } from '../src/modules/admin-orders/repository.js';
 import {
   ADMIN_ORDER_EXPORT_LIMIT,
+  addAdminShipmentEvent,
   adminOrderActionsFor,
   cancelAdminOrder,
   changeAdminOrderStatus,
@@ -19,6 +20,7 @@ import {
   fulfillmentOf,
   getAdminOrder,
   getAdminOrderSummary,
+  ingestShipmentEvent,
   listAdminOrders,
   paymentAllowsOrderConfirmation,
   rejectAdminTransfer,
@@ -28,6 +30,7 @@ import {
   summarizeAdminOrderCounts,
   summarizeAdminPaymentCounts,
   summarizeAdminReservations,
+  updateAdminShipment,
 } from '../src/modules/admin-orders/service.js';
 import { adminOrderWhereOf } from '../src/modules/admin-orders/repository.js';
 
@@ -57,13 +60,23 @@ function row(): AdminOrderListRow {
 }
 
 function detailRow(
-  overrides: { status?: string; paymentStatus?: string; paymentMethod?: string | null } = {},
+  overrides: {
+    status?: string;
+    paymentStatus?: string;
+    paymentMethod?: string | null;
+    fulfillmentType?: 'PICKUP' | 'DELIVERY' | null;
+    shippingMethod?: string | null;
+    shipment?: unknown;
+  } = {},
 ): AdminOrderDetailRow {
   return {
     ...row(),
     status: overrides.status ?? 'PENDING',
     paymentStatus: overrides.paymentStatus ?? 'PENDING',
     paymentMethod: overrides.paymentMethod === undefined ? 'cash' : overrides.paymentMethod,
+    fulfillmentType: overrides.fulfillmentType ?? 'PICKUP',
+    shippingMethod: overrides.shippingMethod ?? 'pickup',
+    shipment: overrides.shipment ?? null,
     updatedAt: new Date('2026-11-18T12:05:00.000Z'),
     items: [],
     events: [],
@@ -80,6 +93,7 @@ function releaseTx() {
     },
     order: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     orderEvent: { create: vi.fn().mockResolvedValue({}) },
+    shipment: { findFirst: vi.fn().mockResolvedValue(null) },
     $queryRaw: vi.fn().mockResolvedValue([{ stock: 10 }]),
     inventoryMovement: { create: vi.fn().mockResolvedValue({}) },
   };
@@ -105,6 +119,7 @@ function confirmationTx(active: ReturnType<typeof activeReservation> | null = ac
     },
     order: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     orderEvent: { create: vi.fn().mockResolvedValue({}) },
+    shipment: { findFirst: vi.fn().mockResolvedValue(null) },
     $queryRaw: vi.fn().mockResolvedValue([{ stock: 10 }]),
     inventoryMovement: { create: vi.fn().mockResolvedValue({}) },
   };
@@ -994,11 +1009,624 @@ describe('admin de pedidos: reglas de acciones', () => {
   });
 });
 
+function adminShipment(
+  overrides: {
+    status?: string;
+    method?: string | null;
+    carrierProvider?: string | null;
+    trackingCode?: string | null;
+    trackingUrl?: string | null;
+  } = {},
+) {
+  const when = new Date('2026-12-26T11:00:00.000Z');
+  return {
+    id: 'sh1',
+    orderId: 'o1',
+    method: overrides.method === undefined ? 'standard_shipping' : overrides.method,
+    carrierProvider: overrides.carrierProvider === undefined ? null : overrides.carrierProvider,
+    trackingCode: overrides.trackingCode === undefined ? null : overrides.trackingCode,
+    trackingUrl: overrides.trackingUrl === undefined ? null : overrides.trackingUrl,
+    status: overrides.status ?? 'READY_TO_DISPATCH',
+    isManual: true,
+    estimatedDeliveryDate: null,
+    shippedAt: null,
+    deliveredAt: null,
+    createdAt: when,
+    updatedAt: when,
+    events: [],
+  };
+}
+
+describe('admin de pedidos: consistencia de pago, envío y reserva', () => {
+  it('rechaza gestionar envíos de pedidos pendientes, cancelados o reembolsados', async () => {
+    for (const row of [
+      { status: 'PENDING', paymentStatus: 'PENDING', paymentMethod: 'cash' },
+      { status: 'CANCELLED', paymentStatus: 'PENDING', paymentMethod: 'cash' },
+      { status: 'REFUNDED', paymentStatus: 'APPROVED', paymentMethod: 'cash' },
+    ]) {
+      const repo = mutationRepo(row);
+      await expect(
+        updateAdminShipment(repo, 't1', 'o1', 'u1', {
+          description: 'Intento',
+          estimatedDeliveryDate: null,
+        }),
+      ).rejects.toMatchObject({ status: 422, code: 'ORDER_NOT_SHIPPABLE' });
+      await expect(
+        addAdminShipmentEvent(repo, 't1', 'o1', 'u1', {
+          status: 'DISPATCHED',
+          source: 'MANUAL',
+          externalEventId: null,
+          occurredAt: new Date('2026-12-26T12:00:00.000Z'),
+        }),
+      ).rejects.toMatchObject({ status: 422, code: 'ORDER_NOT_SHIPPABLE' });
+      expect(repo.findShipment).not.toHaveBeenCalled();
+      expect(repo.createShipment).not.toHaveBeenCalled();
+      expect(repo.updateShipment).not.toHaveBeenCalled();
+      expect(repo.createShipmentEvent).not.toHaveBeenCalled();
+      expect(repo.createEvent).not.toHaveBeenCalled();
+    }
+  });
+
+  it('rechaza despachar o actualizar un pedido confirmado con pago no aprobado que no es efectivo', async () => {
+    const shipment = adminShipment();
+    const repo = mutationRepo(
+      { status: 'CONFIRMED', paymentStatus: 'PENDING', paymentMethod: 'transfer' },
+      { methods: { findShipment: vi.fn().mockResolvedValue(shipment) } },
+    );
+
+    await expect(
+      updateAdminShipment(repo, 't1', 'o1', 'u1', {
+        carrierProvider: 'andreani',
+        estimatedDeliveryDate: null,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'PAYMENT_REQUIRED' });
+    await expect(
+      addAdminShipmentEvent(repo, 't1', 'o1', 'u1', {
+        status: 'DISPATCHED',
+        source: 'MANUAL',
+        externalEventId: null,
+        occurredAt: new Date('2026-12-26T12:00:00.000Z'),
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'PAYMENT_REQUIRED' });
+    await expect(
+      ingestShipmentEvent(repo, 't1', 'o1', {
+        status: 'DISPATCHED',
+        source: 'PROVIDER',
+        occurredAt: new Date('2026-12-26T12:00:00.000Z'),
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'PAYMENT_REQUIRED' });
+    expect(repo.updateShipment).not.toHaveBeenCalled();
+    expect(repo.createShipmentEvent).not.toHaveBeenCalled();
+    expect(repo.createEvent).not.toHaveBeenCalled();
+  });
+
+  it('bloquea transiciones de cumplimiento cuando el pago real no las respalda', async () => {
+    expect(
+      statusTransitionsFor({
+        status: 'CONFIRMED',
+        paymentStatus: 'PENDING',
+        paymentMethod: 'transfer',
+      }),
+    ).toEqual([]);
+    expect(
+      statusTransitionsFor({
+        status: 'CONFIRMED',
+        paymentStatus: 'REJECTED',
+        paymentMethod: 'cash',
+      }),
+    ).toEqual([]);
+    expect(
+      statusTransitionsFor({
+        status: 'CONFIRMED',
+        paymentStatus: 'APPROVED',
+        paymentMethod: 'transfer',
+      }),
+    ).toEqual(['PREPARING']);
+
+    const repo = mutationRepo({
+      status: 'PREPARING',
+      paymentStatus: 'PENDING',
+      paymentMethod: 'transfer',
+    });
+    await expect(
+      changeAdminOrderStatus(repo, 't1', 'o1', 'u1', { status: 'SHIPPED' }),
+    ).rejects.toMatchObject({ status: 422, code: 'PAYMENT_REQUIRED' });
+    expect(repo.updateStatus).not.toHaveBeenCalled();
+    expect(repo.createEvent).not.toHaveBeenCalled();
+  });
+
+  it('permite despachar un pedido de entrega confirmado y pagado, sincroniza el pedido y audita la transición', async () => {
+    const occurredAt = new Date('2026-12-26T12:00:00.000Z');
+    const shipment = adminShipment();
+    const detail = detailRow({
+      status: 'SHIPPED',
+      paymentStatus: 'APPROVED',
+      paymentMethod: 'transfer',
+      fulfillmentType: 'DELIVERY',
+      shippingMethod: 'standard_shipping',
+      shipment: adminShipment({ status: 'DISPATCHED' }),
+    });
+    const repo = mutationRepo(
+      {
+        status: 'CONFIRMED',
+        paymentStatus: 'APPROVED',
+        paymentMethod: 'transfer',
+        fulfillmentType: 'DELIVERY',
+        shippingMethod: 'standard_shipping',
+      },
+      { detail, methods: { findShipment: vi.fn().mockResolvedValue(shipment) } },
+    );
+
+    await addAdminShipmentEvent(repo, 't1', 'o1', 'u1', {
+      status: 'DISPATCHED',
+      source: 'MANUAL',
+      externalEventId: null,
+      occurredAt,
+      description: 'Despachado en sucursal',
+    });
+
+    expect(repo.updateShipment).toHaveBeenCalledWith(
+      expect.anything(),
+      't1',
+      's1',
+      'o1',
+      expect.objectContaining({ status: 'DISPATCHED', shippedAt: occurredAt }),
+    );
+    expect(repo.createShipmentEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'sh1',
+      expect.objectContaining({
+        status: 'DISPATCHED',
+        source: 'MANUAL',
+        description: 'Despachado en sucursal',
+      }),
+    );
+    expect(repo.createEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'o1',
+      'shipment.status_changed',
+      expect.objectContaining({
+        actorUserId: 'u1',
+        previousStatus: 'READY_TO_DISPATCH',
+        status: 'DISPATCHED',
+      }),
+    );
+    expect(repo.updateStatus).toHaveBeenCalledWith(
+      expect.anything(),
+      't1',
+      'o1',
+      'CONFIRMED',
+      'SHIPPED',
+    );
+    expect(repo.createEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'o1',
+      'order.status_changed',
+      expect.objectContaining({
+        actorUserId: 'u1',
+        source: 'shipment',
+        previousStatus: 'CONFIRMED',
+        status: 'SHIPPED',
+        shipmentStatus: 'DISPATCHED',
+      }),
+    );
+    expect(repo.collectCash).not.toHaveBeenCalled();
+    expect(repo.confirmTransfer).not.toHaveBeenCalled();
+  });
+
+  it('bloquea toda gestión de envío en un pedido entregado y conserva visible el seguimiento', async () => {
+    const deliveredShipment = adminShipment({ status: 'DELIVERED' });
+    const repo = mutationRepo(
+      {
+        status: 'DELIVERED',
+        paymentStatus: 'APPROVED',
+        paymentMethod: 'transfer',
+        fulfillmentType: 'DELIVERY',
+        shippingMethod: 'standard_shipping',
+      },
+      {
+        detail: detailRow({
+          status: 'DELIVERED',
+          paymentStatus: 'APPROVED',
+          paymentMethod: 'transfer',
+          fulfillmentType: 'DELIVERY',
+          shippingMethod: 'standard_shipping',
+          shipment: deliveredShipment,
+        }),
+        methods: { findShipment: vi.fn().mockResolvedValue(deliveredShipment) },
+      },
+    );
+
+    await expect(
+      updateAdminShipment(repo, 't1', 'o1', 'u1', {
+        trackingCode: 'TARDE-1',
+        estimatedDeliveryDate: null,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'ORDER_NOT_SHIPPABLE' });
+    await expect(
+      addAdminShipmentEvent(repo, 't1', 'o1', 'u1', {
+        status: 'DELIVERED',
+        source: 'MANUAL',
+        externalEventId: null,
+        occurredAt: new Date('2026-12-26T15:00:00.000Z'),
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'ORDER_NOT_SHIPPABLE' });
+    expect(repo.findShipment).not.toHaveBeenCalled();
+    expect(repo.updateShipment).not.toHaveBeenCalled();
+    expect(repo.createShipmentEvent).not.toHaveBeenCalled();
+    expect(repo.updateStatus).not.toHaveBeenCalled();
+
+    const detail = await getAdminOrder(repo, 't1', 'o1');
+    expect(detail.shipment).toMatchObject({ status: 'DELIVERED' });
+    expect(detail.actions.statusTransitions).toEqual([]);
+  });
+
+  it('deduplica un evento de transportista ya registrado aunque el pedido esté entregado', async () => {
+    const deliveredShipment = adminShipment({ status: 'DELIVERED' });
+    const duplicate = vi.fn().mockResolvedValue({ id: 'ev1', externalEventId: 'evento-1' });
+    const repo = mutationRepo(
+      {
+        status: 'DELIVERED',
+        paymentStatus: 'APPROVED',
+        paymentMethod: 'transfer',
+        fulfillmentType: 'DELIVERY',
+        shippingMethod: 'standard_shipping',
+      },
+      {
+        methods: {
+          findShipment: vi.fn().mockResolvedValue(deliveredShipment),
+          findShipmentEventByExternalId: duplicate,
+        },
+      },
+    );
+    const input = {
+      status: 'DELIVERED' as const,
+      source: 'PROVIDER' as const,
+      externalEventId: 'evento-1',
+      occurredAt: new Date('2026-12-26T15:00:00.000Z'),
+    };
+
+    await expect(ingestShipmentEvent(repo, 't1', 'o1', input)).resolves.toEqual({
+      duplicate: true,
+    });
+    expect(duplicate).toHaveBeenCalledWith(expect.anything(), 'sh1', 'evento-1');
+    expect(repo.updateShipment).not.toHaveBeenCalled();
+    expect(repo.createShipmentEvent).not.toHaveBeenCalled();
+    expect(repo.updateStatus).not.toHaveBeenCalled();
+
+    duplicate.mockResolvedValueOnce(null);
+    await expect(
+      ingestShipmentEvent(repo, 't1', 'o1', { ...input, externalEventId: 'evento-2' }),
+    ).rejects.toMatchObject({ status: 422, code: 'ORDER_NOT_SHIPPABLE' });
+    expect(repo.updateShipment).not.toHaveBeenCalled();
+  });
+
+  it('mantiene coherente el avance manual del pedido con el envío en la misma transacción', async () => {
+    const occurredAt = new Date('2026-12-26T12:00:00.000Z');
+    const shipment = adminShipment({ status: 'READY_TO_DISPATCH' });
+    const repo = mutationRepo(
+      {
+        status: 'PREPARING',
+        paymentStatus: 'APPROVED',
+        paymentMethod: 'transfer',
+        fulfillmentType: 'DELIVERY',
+        shippingMethod: 'standard_shipping',
+      },
+      {
+        detail: detailRow({
+          status: 'SHIPPED',
+          paymentStatus: 'APPROVED',
+          paymentMethod: 'transfer',
+          fulfillmentType: 'DELIVERY',
+          shippingMethod: 'standard_shipping',
+          shipment: adminShipment({ status: 'DISPATCHED' }),
+        }),
+        methods: { findShipment: vi.fn().mockResolvedValue(shipment) },
+      },
+    );
+
+    await changeAdminOrderStatus(repo, 't1', 'o1', 'u1', { status: 'SHIPPED' });
+
+    expect(repo.updateStatus).toHaveBeenCalledWith(
+      expect.anything(),
+      't1',
+      'o1',
+      'PREPARING',
+      'SHIPPED',
+    );
+    expect(repo.updateShipment).toHaveBeenCalledWith(
+      expect.anything(),
+      't1',
+      's1',
+      'o1',
+      expect.objectContaining({ status: 'DISPATCHED', shippedAt: expect.any(Date) }),
+    );
+    expect(repo.createShipmentEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'sh1',
+      expect.objectContaining({
+        status: 'DISPATCHED',
+        source: 'MANUAL',
+        occurredAt: expect.any(Date),
+      }),
+    );
+    expect(repo.createEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'o1',
+      'order.status_changed',
+      expect.objectContaining({ previousStatus: 'PREPARING', status: 'SHIPPED' }),
+    );
+
+    const noShipmentRepo = mutationRepo({
+      status: 'PREPARING',
+      paymentStatus: 'APPROVED',
+      paymentMethod: 'transfer',
+      fulfillmentType: 'DELIVERY',
+      shippingMethod: 'standard_shipping',
+    });
+    await expect(
+      changeAdminOrderStatus(noShipmentRepo, 't1', 'o1', 'u1', { status: 'SHIPPED' }),
+    ).rejects.toMatchObject({ status: 422, code: 'ORDER_TRANSITION_INVALID' });
+    expect(noShipmentRepo.updateStatus).not.toHaveBeenCalled();
+    expect(noShipmentRepo.updateShipment).not.toHaveBeenCalled();
+    expect(noShipmentRepo.createEvent).not.toHaveBeenCalled();
+  });
+
+  it('crear o actualizar un envío no confirma el pago ni cambia el estado del pedido', async () => {
+    const created = adminShipment({ status: 'PENDING_PREPARATION' });
+    const detail = detailRow({
+      status: 'CONFIRMED',
+      paymentStatus: 'PENDING',
+      paymentMethod: 'cash',
+      fulfillmentType: 'DELIVERY',
+      shippingMethod: 'standard_shipping',
+      shipment: created,
+    });
+    const repo = mutationRepo(
+      {
+        status: 'CONFIRMED',
+        paymentStatus: 'PENDING',
+        paymentMethod: 'cash',
+        fulfillmentType: 'DELIVERY',
+        shippingMethod: 'standard_shipping',
+      },
+      {
+        detail,
+        methods: {
+          findShipment: vi.fn().mockResolvedValue(null),
+          createShipment: vi.fn().mockResolvedValue(created),
+          updateShipment: vi.fn().mockResolvedValue(created),
+        },
+      },
+    );
+
+    const result = await updateAdminShipment(repo, 't1', 'o1', 'u1', {
+      estimatedDeliveryDate: new Date('2026-12-30T12:00:00.000Z'),
+      description: 'Etiqueta preparada',
+    });
+
+    expect(repo.createShipment).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: 't1',
+        storeId: 's1',
+        orderId: 'o1',
+        method: 'standard_shipping',
+      }),
+    );
+    expect(repo.updateShipment).toHaveBeenCalled();
+    expect(repo.createEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'o1',
+      'shipment.updated',
+      expect.objectContaining({ actorUserId: 'u1', source: 'admin' }),
+    );
+    expect(repo.updateStatus).not.toHaveBeenCalled();
+    expect(repo.collectCash).not.toHaveBeenCalled();
+    expect(repo.confirmTransfer).not.toHaveBeenCalled();
+    expect(result.order).toMatchObject({ status: 'CONFIRMED', paymentStatus: 'PENDING' });
+  });
+
+  it('mantiene coherencia del retiro: sin transportista y entrega directa desde listo', async () => {
+    const blockedRepo = mutationRepo({
+      status: 'CONFIRMED',
+      paymentStatus: 'PENDING',
+      paymentMethod: 'cash',
+    });
+    await expect(
+      updateAdminShipment(blockedRepo, 't1', 'o1', 'u1', {
+        carrierProvider: 'andreani',
+        estimatedDeliveryDate: null,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'SHIPMENT_CARRIER_NOT_ALLOWED' });
+    await expect(
+      updateAdminShipment(blockedRepo, 't1', 'o1', 'u1', {
+        trackingCode: 'RET-1',
+        estimatedDeliveryDate: null,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'SHIPMENT_CARRIER_NOT_ALLOWED' });
+    expect(blockedRepo.findShipment).not.toHaveBeenCalled();
+    expect(blockedRepo.createShipment).not.toHaveBeenCalled();
+
+    const legacyPickup = adminShipment({
+      method: 'pickup',
+      carrierProvider: 'andreani',
+      trackingCode: 'LEGACY-1',
+      trackingUrl: 'https://seguimiento.ejemplo/LEGACY-1',
+    });
+    const deliveredAt = new Date('2026-12-26T15:00:00.000Z');
+    const repo = mutationRepo(
+      { status: 'CONFIRMED', paymentStatus: 'PENDING', paymentMethod: 'cash' },
+      {
+        detail: detailRow({
+          status: 'CONFIRMED',
+          paymentStatus: 'PENDING',
+          paymentMethod: 'cash',
+          shipment: legacyPickup,
+        }),
+        methods: { findShipment: vi.fn().mockResolvedValue(legacyPickup) },
+      },
+    );
+
+    await expect(
+      addAdminShipmentEvent(repo, 't1', 'o1', 'u1', {
+        status: 'DISPATCHED',
+        source: 'MANUAL',
+        externalEventId: null,
+        occurredAt: deliveredAt,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'SHIPMENT_TRANSITION_INVALID' });
+    expect(repo.updateShipment).not.toHaveBeenCalled();
+
+    await addAdminShipmentEvent(repo, 't1', 'o1', 'u1', {
+      status: 'DELIVERED',
+      source: 'MANUAL',
+      externalEventId: null,
+      occurredAt: deliveredAt,
+      description: 'Retirado en mostrador',
+    });
+    expect(repo.updateShipment).toHaveBeenCalledWith(
+      expect.anything(),
+      't1',
+      's1',
+      'o1',
+      expect.objectContaining({ status: 'DELIVERED', deliveredAt }),
+    );
+    expect(repo.createEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'o1',
+      'shipment.status_changed',
+      expect.objectContaining({ status: 'DELIVERED' }),
+    );
+
+    const detail = await getAdminOrder(repo, 't1', 'o1');
+    expect(detail.shipment).toMatchObject({
+      carrierProvider: null,
+      trackingCode: null,
+      trackingUrl: null,
+    });
+    expect(detail.shipment?.allowedNextStatuses).not.toContain('DISPATCHED');
+
+    await expect(
+      ingestShipmentEvent(repo, 't1', 'o1', {
+        status: 'DELIVERED',
+        source: 'PROVIDER',
+        externalEventId: 'evento-1',
+        occurredAt: deliveredAt,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'SHIPMENT_SOURCE_INVALID' });
+  });
+
+  it('rechaza la cancelación administrativa de un pedido pendiente ya despachado sin liberar stock', async () => {
+    const tx = releaseTx();
+    const repo = mutationRepo(
+      { status: 'PENDING', paymentStatus: 'PENDING' },
+      {
+        tx,
+        methods: {
+          findShipment: vi.fn().mockResolvedValue({ id: 'sh1', status: 'DISPATCHED' }),
+        },
+      },
+    );
+
+    await expect(
+      cancelAdminOrder(repo, 't1', 'o1', 'u1', { reason: 'Cancelación ordinaria' }),
+    ).rejects.toMatchObject({ status: 422, code: 'ORDER_NOT_CANCELLABLE' });
+    expect(repo.findShipment).toHaveBeenCalledWith(tx, 't1', 's1', 'o1');
+    expect(repo.updateStatus).not.toHaveBeenCalled();
+    expect(repo.listActiveReservations).not.toHaveBeenCalled();
+    expect(tx.stockReservation.updateMany).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.inventoryMovement.create).not.toHaveBeenCalled();
+    expect(repo.createEvent).not.toHaveBeenCalled();
+  });
+
+  it('no deja efectos parciales si falla un paso de la transacción de envío', async () => {
+    const shipment = adminShipment();
+    const updateDataFailed = mutationRepo(
+      {
+        status: 'CONFIRMED',
+        paymentStatus: 'APPROVED',
+        paymentMethod: 'transfer',
+        fulfillmentType: 'DELIVERY',
+        shippingMethod: 'standard_shipping',
+      },
+      {
+        methods: {
+          findShipment: vi.fn().mockResolvedValue(shipment),
+          updateShipment: vi.fn().mockResolvedValue(null),
+        },
+      },
+    );
+    await expect(
+      updateAdminShipment(updateDataFailed, 't1', 'o1', 'u1', {
+        trackingCode: 'AND-1',
+        estimatedDeliveryDate: null,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'ORDER_CONFLICT' });
+    expect(updateDataFailed.createShipmentEvent).not.toHaveBeenCalled();
+    expect(updateDataFailed.createEvent).not.toHaveBeenCalled();
+
+    const eventUpdateFailed = mutationRepo(
+      {
+        status: 'CONFIRMED',
+        paymentStatus: 'APPROVED',
+        paymentMethod: 'transfer',
+        fulfillmentType: 'DELIVERY',
+        shippingMethod: 'standard_shipping',
+      },
+      {
+        methods: {
+          findShipment: vi.fn().mockResolvedValue(shipment),
+          updateShipment: vi.fn().mockResolvedValue(null),
+        },
+      },
+    );
+    await expect(
+      addAdminShipmentEvent(eventUpdateFailed, 't1', 'o1', 'u1', {
+        status: 'DISPATCHED',
+        source: 'MANUAL',
+        externalEventId: null,
+        occurredAt: new Date('2026-12-26T12:00:00.000Z'),
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'ORDER_CONFLICT' });
+    expect(eventUpdateFailed.createShipmentEvent).not.toHaveBeenCalled();
+    expect(eventUpdateFailed.createEvent).not.toHaveBeenCalled();
+
+    const auditFailed = mutationRepo(
+      {
+        status: 'CONFIRMED',
+        paymentStatus: 'APPROVED',
+        paymentMethod: 'transfer',
+        fulfillmentType: 'DELIVERY',
+        shippingMethod: 'standard_shipping',
+      },
+      {
+        methods: {
+          findShipment: vi.fn().mockResolvedValue(shipment),
+          createShipmentEvent: vi.fn().mockRejectedValue(new Error('fallo de auditoría')),
+        },
+      },
+    );
+    await expect(
+      addAdminShipmentEvent(auditFailed, 't1', 'o1', 'u1', {
+        status: 'DISPATCHED',
+        source: 'MANUAL',
+        externalEventId: null,
+        occurredAt: new Date('2026-12-26T12:00:00.000Z'),
+      }),
+    ).rejects.toThrow('fallo de auditoría');
+    expect(auditFailed.createEvent).not.toHaveBeenCalled();
+  });
+});
+
 function mutationRepo(
   overrides: {
     status: string;
     paymentStatus: string;
     paymentMethod?: string | null;
+    fulfillmentType?: 'PICKUP' | 'DELIVERY' | null;
+    shippingMethod?: string | null;
   },
   options: {
     tx?: unknown;
@@ -1009,10 +1637,13 @@ function mutationRepo(
   const row = {
     id: 'o1',
     tenantId: 't1',
+    storeId: 's1',
     number: 7,
     status: overrides.status,
     paymentStatus: overrides.paymentStatus,
     paymentMethod: overrides.paymentMethod === undefined ? 'cash' : overrides.paymentMethod,
+    fulfillmentType: overrides.fulfillmentType ?? 'PICKUP',
+    shippingMethod: overrides.shippingMethod ?? 'pickup',
   };
   return {
     transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(options.tx ?? {}),
@@ -1024,6 +1655,11 @@ function mutationRepo(
     confirmTransfer: vi.fn().mockResolvedValue(1),
     collectCash: vi.fn().mockResolvedValue(1),
     rejectTransfer: vi.fn().mockResolvedValue(1),
+    findShipment: vi.fn().mockResolvedValue(null),
+    findShipmentEventByExternalId: vi.fn().mockResolvedValue(null),
+    createShipment: vi.fn().mockResolvedValue({ id: 'sh1' }),
+    updateShipment: vi.fn().mockResolvedValue({ id: 'sh1' }),
+    createShipmentEvent: vi.fn().mockResolvedValue({}),
     createEvent: vi.fn().mockResolvedValue({}),
     ...options.methods,
   } as unknown as AdminOrderRepository;

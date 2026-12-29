@@ -50,6 +50,34 @@ export interface StoreInfo {
   themePreset: StoreThemePreset;
 }
 
+export type CommercialZone = 'ZONA_1' | 'ZONA_2' | 'ZONA_3' | 'ZONA_4';
+
+export interface GeorefLocality {
+  id: string;
+  name: string;
+  zone: CommercialZone;
+}
+
+export interface GeorefMunicipality {
+  id: string;
+  name: string;
+  localities: GeorefLocality[];
+}
+
+export interface GeorefProvince {
+  id: string;
+  name: string;
+  municipalities: GeorefMunicipality[];
+  localities?: GeorefLocality[];
+}
+
+export interface GeorefCatalog {
+  version: string;
+  source: string;
+  consultedAt: string;
+  provinces: GeorefProvince[];
+}
+
 export interface Category {
   id: string;
   name: string;
@@ -331,7 +359,25 @@ export interface ShippingManualQuote {
   reason: string;
   distanceMeters: number | null;
   whatsappUrl: string | null;
+  contactEmail?: string | null;
   message: string;
+}
+
+export interface ManualQuoteAgreement {
+  id: string;
+  amount: string;
+  currency: string;
+  acceptedAt: string;
+  expiresAt: string;
+}
+
+export interface ManualQuoteView {
+  id: string;
+  status: 'REQUESTED' | 'QUOTED' | 'ACCEPTED' | 'CONSUMED' | 'EXPIRED' | 'INVALIDATED';
+  amount: string | null;
+  currency: string;
+  expiresAt: string | null;
+  acceptedAt: string | null;
 }
 
 export interface ShippingQuote {
@@ -339,6 +385,7 @@ export interface ShippingQuote {
   coverage:
     | 'ADDRESS_REQUIRED'
     | 'INVALID_POSTAL_CODE'
+    | 'INVALID_GEOGRAPHY'
     | 'COVERED'
     | 'NOT_COVERED'
     | 'RATES_UNAVAILABLE'
@@ -356,6 +403,7 @@ export interface ShippingQuote {
   freeShipping: { enabled: boolean; threshold: string | null; applied: boolean };
   distanceMeters?: number | null;
   manualQuote?: ShippingManualQuote | null;
+  manualQuoteAgreement?: ManualQuoteAgreement | null;
   unavailableReason?: string | null;
   quotedAt?: string;
   logistics?: QuoteLogistics | null;
@@ -371,6 +419,7 @@ export interface CheckoutSessionInfo {
   paymentMethod: string | null;
   expiresAt: string;
   review: CheckoutReviewInfo;
+  manualQuote?: ManualQuoteView | null;
 }
 
 export interface PaymentConfigView {
@@ -387,6 +436,9 @@ export interface CheckoutView {
   shipping: ShippingQuote | null;
   payment: PaymentConfigView;
 }
+
+export const getShippingGeography = (storeSlug: string): Promise<GeorefCatalog> =>
+  cartRequest(storeSlug, '/shipping/geography');
 
 export const startCheckout = (storeSlug: string): Promise<CheckoutView> =>
   cartRequest(storeSlug, '/checkout', { method: 'POST' });
@@ -407,6 +459,37 @@ export const advanceCheckout = (
 
 export const cancelCheckout = (storeSlug: string): Promise<{ ok: boolean }> =>
   cartRequest(storeSlug, '/checkout', { method: 'DELETE' });
+
+// Cotización manual Zona 4: solicitud, lectura y aceptación. El token llega
+// por el fragmento del enlace y se envía solo por cuerpo POST.
+export const requestCheckoutManualQuote = (
+  storeSlug: string,
+): Promise<{ quote: ManualQuoteView }> =>
+  cartRequest(storeSlug, '/checkout/manual-quote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+
+export const resolveCheckoutManualQuote = (
+  storeSlug: string,
+  token: string,
+): Promise<{ quote: ManualQuoteView }> =>
+  cartRequest(storeSlug, '/checkout/manual-quote/resolve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+
+export const acceptCheckoutManualQuote = (
+  storeSlug: string,
+  token: string,
+): Promise<{ quote: ManualQuoteView }> =>
+  cartRequest(storeSlug, '/checkout/manual-quote/accept', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
 
 // Pedidos (B5.2): lectura y mutación por número, dueño verificado en el
 // servidor. Nunca totales del cliente; la creación es idempotente.

@@ -1,38 +1,44 @@
-# B7.4 — Preparación de zonas y tarifas comerciales reales
+# B7.4 — Zonas, tarifas comerciales y cotización manual Zona 4
 
-> Estado: **ABIERTO / DECISIONES COMERCIALES CONFIRMADAS Y MAPEO GEOGRÁFICO
-> OFICIAL DISPONIBLE, SIN CARGAR NI HABILITADO**. Fecha: 2026-12-25.
-> Este documento no modifica código ni base de datos y no cierra B7.4. Las
-> decisiones están confirmadas y el mapeo Georef/INDEC está documentado, pero
-> **no se afirma que las zonas o tarifas estén cargadas o activas en la base de
-> datos o en el panel**, ni que la representación operativa actual cubra todos
-> los destinos.
+> Estado: **IMPLEMENTADO LOCALMENTE / ABIERTO — MIGRACIÓN AUTORADA NO
+> EJECUTADA Y SIN CARGA COMERCIAL**. Fecha: 2026-12-28.
+> La remediación A1 + B7.4 incorporó al código la selección Georef por IDs
+> oficiales, las tarifas fijas Zona 1–Zona 3 y el flujo de cotización manual
+> Zona 4 con token de un solo uso. El esquema Prisma y la migración
+> `20261227120000_manual_shipping_quotes` están autorados, pero **no fueron
+> aplicados** a DEV, TEST compartida ni PROD y no se cargaron zonas ni tarifas
+> en bases reales. Los tests puros se ejecutaron localmente; los tests con
+> PostgreSQL quedaron autorados sin ejecutar. B7.4 no se considera cerrado
+> hasta aplicar la migración en un entorno autorizado, ejecutar las pruebas DB
+> y E2E, y verificar la carga y cobertura reales.
 
 ## 1. Estado revisado y alcance
 
-Preparación documental de B7.4 sobre el B7 implementado localmente (D66 y D39).
-Se actualizan este documento y las plantillas CSV; no se modifican código,
-Prisma, migraciones, bases de datos, `.env` ni el archivo raíz `{`.
+Implementación local de B7.4 sobre el B7 (D66, D39) y la remediación A1 de
+coherencia pedido–envío. Se modificaron código de API, validación, admin,
+storefront, tests, `prisma/schema.prisma` y la migración autorada; no se
+ejecutaron migraciones, seeds ni SQL, no se accedió a bases compartidas y no se
+tocó `.env` ni el archivo raíz `{`.
 
 La B7 sigue siendo local: la migración B7 (24) está aplicada solo en el TEST
 aislado 5433 y la migración de pertenencia (25) fue validada únicamente en un
-PostgreSQL aislado descartable, sin aplicarse a DEV, TEST compartida, PROD ni
-5433. Cualquier carga comercial real requiere primero autorización, migración y
-verificación en el entorno destino.
+PostgreSQL aislado descartable, sin aplicarse a DEV, TEST compartida, PROD ni 5433. La migración nueva de cotizaciones manuales (26) está autorada en el
+repositorio y pendiente de aplicar. Cualquier carga comercial real requiere
+primero autorización, migración y verificación en el entorno destino.
 
 ## 2. Decisiones comerciales confirmadas
 
-| Tema | Decisión confirmada |
-| --- | --- |
-| Origen logístico | Ubicación actual del comercio. Si cambia, el usuario actualiza manualmente el dato en la base de datos. No se implementa geolocalización ni actualización automática. |
-| Cobertura inicial | Toda la provincia de Buenos Aires. CABA es una zona comercial diferenciada. Otras provincias quedan fuera de esta etapa. |
-| Métodos | Envío a domicilio y retiro en el local de Lanús, gratuito. |
-| Envío gratis promocional | Deshabilitado por D39. |
-| Retiro en Lanús | **GRATIS** (`0.00`); no es una zona ni una regla de delivery. |
-| Zona 1 — ARS 10.000 | Partido completo de **Lanús**, partido completo de **Avellaneda**, partido completo de **Lomas de Zamora** y partido completo de **Quilmes**. |
-| Zona 2 — ARS 15.000 | **Resto del Gran Buenos Aires**, excluyendo los partidos de Zona 1. |
-| Zona 3 — CABA | **Ciudad Autónoma de Buenos Aires**, ARS 10.000, jurisdicción `C` separada de la provincia de Buenos Aires (`B`). |
-| Zona 4 — Interior de Buenos Aires | **A cotizar**. No crear tarifa fija, gratuita ni cotización automática; no cargar una regla `FLAT`. |
+| Tema                              | Decisión confirmada                                                                                                                                                   |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Origen logístico                  | Ubicación actual del comercio. Si cambia, el usuario actualiza manualmente el dato en la base de datos. No se implementa geolocalización ni actualización automática. |
+| Cobertura inicial                 | Toda la provincia de Buenos Aires. CABA es una zona comercial diferenciada. Otras provincias quedan fuera de esta etapa.                                              |
+| Métodos                           | Envío a domicilio y retiro en el local de Lanús, gratuito.                                                                                                            |
+| Envío gratis promocional          | Deshabilitado por D39.                                                                                                                                                |
+| Retiro en Lanús                   | **GRATIS** (`0.00`); no es una zona ni una regla de delivery.                                                                                                         |
+| Zona 1 — ARS 10.000               | Partido completo de **Lanús**, partido completo de **Avellaneda**, partido completo de **Lomas de Zamora** y partido completo de **Quilmes**.                         |
+| Zona 2 — ARS 15.000               | **Resto del Gran Buenos Aires**, excluyendo los partidos de Zona 1.                                                                                                   |
+| Zona 3 — CABA                     | **Ciudad Autónoma de Buenos Aires**, ARS 10.000, jurisdicción `C` separada de la provincia de Buenos Aires (`B`).                                                     |
+| Zona 4 — Interior de Buenos Aires | **A cotizar**. No crear tarifa fija, gratuita ni cotización automática; no cargar una regla `FLAT`.                                                                   |
 
 No se inventan tarifas adicionales ni localidades, códigos postales o prefijos.
 Las decisiones anteriores no implican que las zonas o tarifas ya estén
@@ -116,22 +122,22 @@ provincia/localidad. En Buenos Aires no faltan municipios: 4 + 27 + 104 = 135.
 
 ### 4.2 Conteos por zona
 
-| Zona | Ámbito | Partidos / municipios | Localidades Georef | `city_key` únicos | `city_key` con colisión entre zonas de Buenos Aires | Estado operativo |
-| --- | --- | ---: | ---: | ---: | --- | --- |
-| Zona 1 | Lanús, Avellaneda, Lomas de Zamora y Quilmes (partidos completos) | 4 | 35 | 31 | 1 (`SAN FRANCISCO SOLANO`, compartida con Zona 2) → 30 claves sin colisión | Mapeo oficial; representación operativa pendiente |
-| Zona 2 | Resto del GBA: 27 partidos INDEC EPH distintos de Zona 1 | 27 | 234 | 211 | 2 (`SAN FRANCISCO SOLANO` con Zona 1 y `LOMA VERDE` con Zona 4) → 209 claves sin colisión | Mapeo oficial; bloqueada por desambiguación y cobertura total |
-| Zona 3 | CABA (provincia `C`) | 0 municipios (15 comunas) | 49 | 49 | 0 dentro de CABA; `SAAVEDRA` comparte nombre con Zona 4 pero de otra provincia | Zona sólo-provincia `C` directamente representable; no cargada |
-| Zona 4 | Interior de Buenos Aires: 104 partidos fuera del GBA | 104 | 620 | 596 | 1 (`LOMA VERDE`, compartida con Zona 2) → 595 claves sin colisión | Sólo clasificación de referencia; a cotizar sin tarifa automática |
-| **Total** | Buenos Aires + CABA | 135 municipios bonaerenses | **938** (889 BA + 49 CABA) | 836 en BA + 49 en CABA | 2 claves / 4 filas ambiguas dentro de Buenos Aires | **Ninguna zona cargada ni lista para producción** |
+| Zona      | Ámbito                                                            |      Partidos / municipios |         Localidades Georef |      `city_key` únicos | `city_key` con colisión entre zonas de Buenos Aires                                       | Estado operativo                                                  |
+| --------- | ----------------------------------------------------------------- | -------------------------: | -------------------------: | ---------------------: | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Zona 1    | Lanús, Avellaneda, Lomas de Zamora y Quilmes (partidos completos) |                          4 |                         35 |                     31 | 1 (`SAN FRANCISCO SOLANO`, compartida con Zona 2) → 30 claves sin colisión                | Mapeo oficial; representación operativa pendiente                 |
+| Zona 2    | Resto del GBA: 27 partidos INDEC EPH distintos de Zona 1          |                         27 |                        234 |                    211 | 2 (`SAN FRANCISCO SOLANO` con Zona 1 y `LOMA VERDE` con Zona 4) → 209 claves sin colisión | Mapeo oficial; bloqueada por desambiguación y cobertura total     |
+| Zona 3    | CABA (provincia `C`)                                              |  0 municipios (15 comunas) |                         49 |                     49 | 0 dentro de CABA; `SAAVEDRA` comparte nombre con Zona 4 pero de otra provincia            | Zona sólo-provincia `C` directamente representable; no cargada    |
+| Zona 4    | Interior de Buenos Aires: 104 partidos fuera del GBA              |                        104 |                        620 |                    596 | 1 (`LOMA VERDE`, compartida con Zona 2) → 595 claves sin colisión                         | Sólo clasificación de referencia; a cotizar sin tarifa automática |
+| **Total** | Buenos Aires + CABA                                               | 135 municipios bonaerenses | **938** (889 BA + 49 CABA) | 836 en BA + 49 en CABA | 2 claves / 4 filas ambiguas dentro de Buenos Aires                                        | **Ninguna zona cargada ni lista para producción**                 |
 
 **Zona 1 — detalle por partido:**
 
-| Partido | `municipio_id` | Localidades Georef | `city_key` únicos | Hallazgos |
-| --- | --- | ---: | ---: | --- |
-| Lanús | `060434` | 7 | 7 | Sin duplicados de nombre normalizado. |
-| Avellaneda | `060035` | 10 | 9 | `Avellaneda` aparece dos veces (Componente de localidad compuesta y Entidad); `Gerli` también existe en Lanús, ambas en Zona 1. |
-| Lomas de Zamora | `060490` | 8 | 7 | `Lomas de Zamora` aparece dos veces (Componente y Entidad). |
-| Quilmes | `060658` | 10 | 9 | `Quilmes` aparece dos veces; `San Francisco Solano` comparte clave normalizada con Almirante Brown (Zona 2). |
+| Partido         | `municipio_id` | Localidades Georef | `city_key` únicos | Hallazgos                                                                                                                       |
+| --------------- | -------------- | -----------------: | ----------------: | ------------------------------------------------------------------------------------------------------------------------------- |
+| Lanús           | `060434`       |                  7 |                 7 | Sin duplicados de nombre normalizado.                                                                                           |
+| Avellaneda      | `060035`       |                 10 |                 9 | `Avellaneda` aparece dos veces (Componente de localidad compuesta y Entidad); `Gerli` también existe en Lanús, ambas en Zona 1. |
+| Lomas de Zamora | `060490`       |                  8 |                 7 | `Lomas de Zamora` aparece dos veces (Componente y Entidad).                                                                     |
+| Quilmes         | `060658`       |                 10 |                 9 | `Quilmes` aparece dos veces; `San Francisco Solano` comparte clave normalizada con Almirante Brown (Zona 2).                    |
 
 **Zona 2 — 27 partidos INDEC EPH (localidades Georef / `city_key` únicos):**
 Almirante Brown (13/13), Berazategui (11/10), Cañuelas (8/7), Escobar (8/8),
@@ -221,10 +227,10 @@ errores de tipeo no coinciden. No se agregaron alias ni equivalencias.
   - sólo ciudad: `4`;
   - sólo prefijo: `4 + longitud del prefijo`;
   - ciudad + prefijo: `10 + longitud del prefijo`.
-  El prefijo se compara con `startsWith`. Desempata el prefijo más largo y luego
-  la zona más antigua. No existe prioridad comercial por zona ni exclusión
-  negativa. La unicidad `(storeId, provinceCode, cityKey, postalCodePrefix)`
-  impide crear dos zonas sólo-ciudad idénticas en la misma provincia.
+    El prefijo se compara con `startsWith`. Desempata el prefijo más largo y luego
+    la zona más antigua. No existe prioridad comercial por zona ni exclusión
+    negativa. La unicidad `(storeId, provinceCode, cityKey, postalCodePrefix)`
+    impide crear dos zonas sólo-ciudad idénticas en la misma provincia.
 - **CABA (Zona 3):** es compatible directamente con una zona sólo-provincia
   `C`, sin ciudad ni prefijo. Los 49 registros Georef son sólo referencia; no
   hace falta cargarlos como ciudades. La zona todavía no está cargada ni
@@ -244,25 +250,30 @@ errores de tipeo no coinciden. No se agregaron alias ni equivalencias.
     representación operativa de Zona 1/Zona 2 sigue bloqueada y ninguna de las
     dos es apta para producción.
 - **Zona 4:** clasificada como referencia (104 partidos / 620 registros), pero
-  está a cotizar. No debe crearse una regla `FLAT` ni una zona con importe. Si
-  no hay zona técnica, no corresponde tarifa automática; verificar además que
-  el fallback legado por distancia no otorgue cobertura ni tarifa automática al
-  interior (no se leyó `.env`). La gestión manual de cotización no existe en el
-  modelo ni en el panel actuales.
+  está a cotizar. No se crea una regla `FLAT` ni una zona con importe y la
+  cotización Georef Zona 4 nunca consulta Geoapify, zonas ni reglas. El flujo
+  implementado es manual: solicitud desde el checkout, cotización acordada en
+  admin, enlace con token de un solo uso, aceptación explícita y consumo
+  atómico al crear el pedido. El modelo `ManualShippingQuote` y su migración
+  están autorados pero no aplicados; ver §4.5 y §10.
 
 ### 4.5 Interior de Buenos Aires
 
 - Integra la cobertura comercial provincial, pero está **a cotizar**: no tiene
-  tarifa fija, gratuita ni automática, y no debe crearse una regla `FLAT` ni una
+  tarifa fija, gratuita ni automática, y no se crea una regla `FLAT` ni una
   zona con importe simulado.
 - El mapeo Georef identifica 104 partidos fuera del GBA (620 localidades) para
-  referencia y clasificación; no constituye por sí solo una regla tarifaria ni
-  un flujo de cotización.
-- El modelo y el panel B7 actuales no ofrecen estrategia, endpoint, estado de
-  pedido ni UI de cotización manual. La gestión operativa y técnica de la
-  cotización manual del interior queda pendiente de definición e
-  implementación futura; no se implementa en esta tarea. No usar una regla de
-  transportista pendiente como sustituto.
+  referencia y clasificación. El servidor clasifica la selección de IDs
+  oficiales como `ZONA_4`; el checkout muestra el contacto por WhatsApp o
+  email configurado por la tienda y no permite continuar con una tarifa.
+- El flujo manual implementado (`ManualShippingQuote`) registra solicitud,
+  cotización en admin (importe ARS positivo y vencimiento), enlace con token
+  de un solo uso, aceptación explícita del comprador y consumo atómico junto
+  con la creación del pedido. Antes de la compra no se crea pedido, reserva ni
+  movimiento de stock. El token se guarda solo como hash SHA-256 y el enlace
+  usa el fragmento `#quote=`; el detalle y las limitaciones están en §10.
+- No se usa una regla de transportista pendiente como sustituto ni se
+  inventan tarifas para Zona 4.
 
 ## 5. Estructura de zonas y métodos para carga futura
 
@@ -272,15 +283,15 @@ Para las tarifas de envío a domicilio se utiliza el método existente
 comercial de envío a domicilio y usarlo generaría una segunda cotización para el
 mismo destino. El retiro es global y no usa zona.
 
-| Grupo comercial | Provincia | Delimitación | Método | Tarifa | Estado |
-| --- | --- | --- | --- | --- | --- |
-| Zona 1 — Lanús | `B` | Partido completo; mapeo Georef con 7 localidades / 7 claves | `standard_shipping` | ARS 10.000 | Decisión confirmada; mapeo oficial disponible; bloqueada hasta representación operativa |
-| Zona 1 — Avellaneda | `B` | Partido completo; mapeo Georef con 10 localidades / 9 claves | `standard_shipping` | ARS 10.000 | Decisión confirmada; mapeo oficial disponible; bloqueada hasta representación operativa |
-| Zona 1 — Lomas de Zamora | `B` | Partido completo; mapeo Georef con 8 localidades / 7 claves | `standard_shipping` | ARS 10.000 | Decisión confirmada; mapeo oficial disponible; bloqueada hasta representación operativa |
-| Zona 1 — Quilmes | `B` | Partido completo; mapeo Georef con 10 localidades / 9 claves; `SAN FRANCISCO SOLANO` compartida con Zona 2 | `standard_shipping` | ARS 10.000 | Decisión confirmada; mapeo oficial disponible; bloqueada por desambiguación y cobertura total |
-| Zona 2 — Resto del GBA | `B` | 27 partidos INDEC EPH (234 localidades / 211 claves); excluye partidos de Zona 1 | `standard_shipping` | ARS 15.000 | Decisión confirmada; mapeo oficial disponible; bloqueada por desambiguación y cobertura total |
-| Zona 3 — CABA | `C` | Toda CABA (sin ciudad ni prefijo; 49 localidades Georef de referencia) | `standard_shipping` | ARS 10.000 | Decisión confirmada; delimitación directa; pendiente de carga y verificación |
-| Zona 4 — Interior de Buenos Aires | `B` | 104 partidos / 620 localidades Georef de referencia; a cotizar sin zona/regla automática | Sin tarifa automática | Sin importe | Pendiente de definición operativa/técnica |
+| Grupo comercial                   | Provincia | Delimitación                                                                                               | Método                | Tarifa      | Estado                                                                                                   |
+| --------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------- | --------------------- | ----------- | -------------------------------------------------------------------------------------------------------- |
+| Zona 1 — Lanús                    | `B`       | Partido completo; mapeo Georef con 7 localidades / 7 claves                                                | `standard_shipping`   | ARS 10.000  | Implementado localmente por IDs Georef; falta aplicar migración/cargar y verificar en entorno autorizado |
+| Zona 1 — Avellaneda               | `B`       | Partido completo; mapeo Georef con 10 localidades / 9 claves                                               | `standard_shipping`   | ARS 10.000  | Implementado localmente por IDs Georef; falta aplicar migración/cargar y verificar en entorno autorizado |
+| Zona 1 — Lomas de Zamora          | `B`       | Partido completo; mapeo Georef con 8 localidades / 7 claves                                                | `standard_shipping`   | ARS 10.000  | Implementado localmente por IDs Georef; falta aplicar migración/cargar y verificar en entorno autorizado |
+| Zona 1 — Quilmes                  | `B`       | Partido completo; mapeo Georef con 10 localidades / 9 claves; `SAN FRANCISCO SOLANO` compartida con Zona 2 | `standard_shipping`   | ARS 10.000  | Implementado localmente por IDs Georef; falta aplicar migración/cargar y verificar en entorno autorizado |
+| Zona 2 — Resto del GBA            | `B`       | 27 partidos INDEC EPH (234 localidades / 211 claves); excluye partidos de Zona 1                           | `standard_shipping`   | ARS 15.000  | Implementado localmente por IDs Georef; falta aplicar migración/cargar y verificar en entorno autorizado |
+| Zona 3 — CABA                     | `C`       | Toda CABA (sin ciudad ni prefijo; 49 localidades Georef de referencia)                                     | `standard_shipping`   | ARS 10.000  | Implementado localmente por IDs Georef; falta aplicar migración/cargar y verificar en entorno autorizado |
+| Zona 4 — Interior de Buenos Aires | `B`       | 104 partidos / 620 localidades Georef de referencia; a cotizar sin zona/regla automática                   | Sin tarifa automática | Sin importe | Flujo manual implementado localmente; migración autorada no aplicada; pendiente verificación en entorno  |
 
 - El retiro gratuito de Lanús se configura globalmente (`pickupEnabled`,
   dirección, horario e instrucciones); no se carga como zona ni regla.
@@ -306,18 +317,18 @@ mismo destino. El retiro es global y no usa zona.
 
 ## 7. Configuración global y parámetros
 
-| Parámetro | Estado |
-| --- | --- |
-| `shippingEnabled` | Decisión confirmada: ofrecer envío a domicilio; carga en panel pendiente. |
-| `pickupEnabled` | Decisión confirmada: retiro gratuito en local de Lanús; carga en panel pendiente. |
-| `pickupAddress` | Pendiente de verificar con la base de datos/el usuario. El valor provisional de `defaults.ts` no está confirmado. |
-| `pickupHours`, `pickupInstructions` | Pendientes de definición operativa y carga. |
-| Origen (`originAddress`, `originCity`, `originProvinceCode`, `originPostalCode`) | Dato mantenido manualmente en base de datos por el usuario; verificar y actualizar en panel si corresponde. Sin geolocalización automática. |
-| `freeShippingEnabled`, `freeShippingThreshold` | Confirmado deshabilitado por D39; sin umbral. |
-| `volumetricDivisor` | Pendiente de verificación operativa; sin uso en tarifas FLAT actuales. |
-| `quoteTtlMinutes` | Pendiente de verificación operativa (valor de código por defecto 15, rango 1..240). |
-| `specialHandlingSurcharge` | Pendiente de definición; no inventar recargo. |
-| Fallback legado por distancia | Pendiente de verificar en entorno; no se leyó `.env`. Revisar que no amplíe cobertura fuera de CABA/Zona 1/Zona 2 ni ofrezca tarifa automática al interior. |
+| Parámetro                                                                        | Estado                                                                                                                                                      |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `shippingEnabled`                                                                | Decisión confirmada: ofrecer envío a domicilio; carga en panel pendiente.                                                                                   |
+| `pickupEnabled`                                                                  | Decisión confirmada: retiro gratuito en local de Lanús; carga en panel pendiente.                                                                           |
+| `pickupAddress`                                                                  | Pendiente de verificar con la base de datos/el usuario. El valor provisional de `defaults.ts` no está confirmado.                                           |
+| `pickupHours`, `pickupInstructions`                                              | Pendientes de definición operativa y carga.                                                                                                                 |
+| Origen (`originAddress`, `originCity`, `originProvinceCode`, `originPostalCode`) | Dato mantenido manualmente en base de datos por el usuario; verificar y actualizar en panel si corresponde. Sin geolocalización automática.                 |
+| `freeShippingEnabled`, `freeShippingThreshold`                                   | Confirmado deshabilitado por D39; sin umbral.                                                                                                               |
+| `volumetricDivisor`                                                              | Pendiente de verificación operativa; sin uso en tarifas FLAT actuales.                                                                                      |
+| `quoteTtlMinutes`                                                                | Pendiente de verificación operativa (valor de código por defecto 15, rango 1..240).                                                                         |
+| `specialHandlingSurcharge`                                                       | Pendiente de definición; no inventar recargo.                                                                                                               |
+| Fallback legado por distancia                                                    | Pendiente de verificar en entorno; no se leyó `.env`. Revisar que no amplíe cobertura fuera de CABA/Zona 1/Zona 2 ni ofrezca tarifa automática al interior. |
 
 ## 8. Plantillas y mapeo CSV actualizados
 
@@ -393,26 +404,34 @@ realizar la carga real en un entorno autorizado.
 
 ## 10. Limitaciones técnicas y decisiones pendientes
 
-- **Mapeo oficial vs. representación operativa:** el mapeo Georef/INDEC está
-  hecho, pero el modelo no tiene campo partido/localidad oficial ni el checkout
-  un selector controlado; la ciudad es texto libre y se compara por igualdad
-  exacta. No hay cobertura garantizada de todos los destinos de un partido.
+- **Migración no aplicada y pruebas DB pendientes:** `ManualShippingQuote` y la
+  migración `20261227120000_manual_shipping_quotes` están autorados en el repo,
+  pero no ejecutados; los tests de integración/concurrencia con PostgreSQL
+  quedaron autorados sin correr. No se cargaron zonas, reglas ni tarifas en
+  bases reales.
+- **Georef en código:** el catálogo estático `georef-2026-12-25` y el resolvedor
+  oficial por IDs se usaron en API, validación, checkout y admin. La selección
+  por IDs evita ambigüedad de nombres y conserva compatibilidad con el flujo
+  legado sin IDs; el camino legacy no admite solicitud Z4 por IDs si faltan
+  IDs oficiales.
 - **Colisiones de ciudad entre zonas:** `SAN FRANCISCO SOLANO` (Zona 1/Zona 2) y
-  `LOMA VERDE` (Zona 2/Zona 4) requieren desambiguación por prefijo verificado u
-  otro dato autorizado; el modelo actual no permite dos zonas sólo-ciudad con
-  la misma clave.
+  `LOMA VERDE` (Zona 2/Zona 4) se resuelven por IDs Georef completos
+  (provincia/municipio/localidad), no por texto de ciudad.
 - **Sin fuente postal en el mapeo:** Georef no aporta CPA ni prefijos postales;
-  no se relevaron ni inventaron. Un prefijo de 4 dígitos no puede ser la única
-  fuente de cobertura.
-- **Sin exclusiones negativas:** Zona 2 no puede derivarse restando Zona 1 de
-  una zona provincial; requiere listas disjuntas explícitas.
-- **Sin flujo de cotización manual para interior:** no existe estrategia, UI ni
-  estado de pedido; no debe simularse tarifa.
+  no se relevaron ni inventaron. El código no usa el prefijo de 4 dígitos como
+  única fuente de cobertura.
+- **Flujo de cotización manual Zona 4:** implementado con modelo, endpoints
+  públicos/admin, panel admin, token de 256 bits guardado como hash SHA-256,
+  vínculo a tienda/checkout/sesión/destino, vencimiento, aceptación explícita y
+  consumo atómico al crear el pedido. El enlace usa `${STOREFRONT_PUBLIC_URL}/checkout#quote=<token>`;
+  el token no se guarda en claro ni se expone en listados/detalle. La respuesta
+  pública no incluye calle/número/notas ni `tokenHash`. La cotización Z4
+  aceptada fija el único método `standard_shipping` por el importe acordado.
 - **Dirección de retiro y origen:** mantenidas por el usuario en base de datos;
   verificar y no actualizar automáticamente.
-- **Fallback por distancia:** revisar variables de entorno para que no amplíe
-  cobertura comercial fuera de lo acordado ni asigne tarifa automática al
-  interior.
+- **Fallback por distancia:** el camino legacy se mantiene para compatibilidad
+  sin IDs; revisar variables de entorno para que no amplíe cobertura comercial
+  fuera de lo acordado ni asigne tarifa automática al interior.
 - **Transportistas reales** Andreani/Correo Argentino: adaptadores pendientes,
   sin red, cotización, etiquetas, webhooks ni seguimiento automático.
 - **Parámetros operativos** (horarios, instrucciones, TTL, divisor, recargo)
@@ -420,23 +439,18 @@ realizar la carga real en un entorno autorizado.
 
 ## 11. Criterio de cierre y próximo paso
 
-B7.4 permanece **abierto**. Para cerrarlo se requiere: resolver la
-representación operativa que cubra todos los destinos de Zona 1 y Zona 2 y
-desambigüe las colisiones de nombre; definir el flujo de cotización manual del
-interior; verificar dirección de retiro/origen; cargar configuración, zonas y
-reglas en un entorno autorizado; validar cobertura y pedido de prueba; y
-completar E2E de navegador. La integración real de transportistas y
-etiquetas/webhooks sigue siendo posterior.
+B7.4 permanece **abierto**. El código local ya implementa selección Georef por
+IDs, tarifas fijas Z1–Z3, flujo manual Z4 y panel admin; sin embargo, para
+cerrarlo se requiere: aplicar la migración `20261227120000_manual_shipping_quotes`
+en un entorno autorizado; ejecutar los tests con PostgreSQL y concurrencia
+(actualmente autorados sin ejecutar); verificar dirección de retiro/origen;
+cargar configuración real si corresponde; validar cobertura y pedido de prueba
+en DEV/TEST autorizados; y completar E2E de navegador. La integración real de
+transportistas y etiquetas/webhooks sigue siendo posterior.
 
-**Próximo paso concreto para `/envios`:** no cargar todavía Zona 1, Zona 2 ni
-Zona 4. Zona 3 (CABA) es la única cuya extensión se representa directamente con
-una zona sólo-provincia `C`, pero permanece sin cargar hasta contar con
-autorización y entorno verificado. Antes de cargar Zona 1/Zona 2 hay que
-decidir y autorizar una de estas líneas: (a) incorporar al modelo y al checkout
-una selección controlada con IDs oficiales Georef (provincia, municipio/partido
-y localidad) y definir el flujo de cotización manual del interior; o (b)
-aprobar una fuente verificada de desambiguación/cobertura (por ejemplo CPA o
-prefijos oficiales) que cubra todos los destinos sin usar el prefijo de 4
-dígitos como única fuente. Recién con esa definición se cargan zonas y reglas
-por `/envios` en un entorno autorizado y se ejecutan las pruebas de cobertura y
-pedido.
+**Próximo paso concreto para `/envios`:** no considerar cargadas las tarifas ni
+aplicada la migración hasta contar con autorización y backup/verificación del
+entorno destino. El panel ya expone el selector progresivo Georef y la sección
+de cotizaciones manuales, pero las pruebas DB/E2E y la carga real siguen
+pendientes. No inventar tarifas para Zona 4 ni usar una regla `FLAT` para el
+interior.

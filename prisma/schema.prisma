@@ -59,6 +59,7 @@ model Tenant {
   shippingRateRules ShippingRateRule[]
   carrierConfigs   StoreCarrierConfig[]
   shipments        Shipment[]
+  manualShippingQuotes ManualShippingQuote[]
 
   @@map("tenants")
 }
@@ -123,6 +124,7 @@ model Store {
   shippingRateRules ShippingRateRule[]
   carrierConfigs StoreCarrierConfig[]
   shipments      Shipment[]
+  manualShippingQuotes ManualShippingQuote[]
 
   @@unique([tenantId, slug])
   // B7: destino de las FK compuestas de pertenencia tenant/tienda.
@@ -793,6 +795,7 @@ model CheckoutSession {
   store                Store            @relation(fields: [storeId], references: [id], onDelete: Cascade)
   cart                 Cart             @relation(fields: [cartId], references: [id], onDelete: Cascade)
   orders               Order[]
+  manualShippingQuotes ManualShippingQuote[]
 
   // Como máximo una ACTIVE por carrito; el resto de estados admite historial.
   // El parcial vive en la migración (Prisma no lo expresa).
@@ -800,6 +803,52 @@ model CheckoutSession {
   @@index([cartId, status])
   @@index([expiresAt])
   @@map("checkout_sessions")
+}
+
+// Cotización manual de envío (Zona 4). El precio acordado vive acá hasta que
+// el comprador lo acepta y crea el pedido; nunca se confía en un importe del
+// cliente. El token del enlace solo se persiste como hash SHA-256.
+enum ManualShippingQuoteStatus {
+  REQUESTED
+  QUOTED
+  ACCEPTED
+  CONSUMED
+  EXPIRED
+  INVALIDATED
+}
+
+model ManualShippingQuote {
+  id              String                    @id @default(cuid())
+  tenantId        String
+  storeId         String
+  checkoutId      String
+  cartId          String
+  ownerKey        String
+  status          ManualShippingQuoteStatus @default(REQUESTED)
+  amount          Decimal?                  @db.Decimal(12, 2)
+  currency        String                    @default("ARS")
+  destinationJson Json
+  tokenHash       String?                   @unique
+  expiresAt       DateTime?
+  quotedAt        DateTime?
+  acceptedAt      DateTime?
+  consumedAt      DateTime?
+  expiredAt       DateTime?
+  invalidatedAt   DateTime?
+  orderId         String?                   @unique
+  createdByUserId String?
+  updatedByUserId String?
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+  tenant          Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store           Store                     @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+  checkout        CheckoutSession           @relation(fields: [checkoutId], references: [id], onDelete: Cascade)
+  order           Order?                    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, storeId, status])
+  @@index([checkoutId, status])
+  @@index([expiresAt])
+  @@map("manual_shipping_quotes")
 }
 
 // Pedido PENDING (B5.2a): fotografía inmutable de la compra al convertir una
@@ -858,6 +907,7 @@ model Order {
   events          OrderEvent[]
   reservations    StockReservation[]
   shipment        Shipment?
+  manualShippingQuote ManualShippingQuote?
 
   // B7: destino de la FK compuesta de pertenencia de envíos.
   @@unique([tenantId, storeId, id])

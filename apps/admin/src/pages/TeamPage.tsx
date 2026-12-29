@@ -284,8 +284,8 @@ export function TeamPage() {
           <div>
             <h2 className="font-semibold">Transferir la propiedad</h2>
             <p className="text-sm text-slate-700">
-              Vas a ceder el comercio a {transferTarget.user.email}. Después de la transferencia
-              vas a quedar como Administrador. Para confirmar, escribí el email del destinatario.
+              Vas a ceder el comercio a {transferTarget.user.email}. Después de la transferencia vas
+              a quedar como Administrador. Para confirmar, escribí el email del destinatario.
             </p>
           </div>
           <Field label="Email del nuevo dueño">

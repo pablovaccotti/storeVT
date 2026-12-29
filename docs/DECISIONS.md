@@ -1814,3 +1814,53 @@ registrado'`.
   posterior con subagente del mismo modelo y proveedor (no independiente): sin
   hallazgos críticos ni altos; los dos medios y los bajos dentro de B7 se
   corrigieron o documentaron. Sigue pendiente la segunda lectura de ChatGPT.
+
+## D67. Coherencia pedido–envío A1 y cotización manual Zona 4 con Georef (2026-12-28)
+
+- **Estado**: implementación local en rama `claude-audit/b7-review`, sin commit,
+  sin migraciones ejecutadas y sin acceso a bases compartidas. No cierra A1 ni
+  B7.4: faltan aplicar la migración autorada en un entorno autorizado, ejecutar
+  tests PostgreSQL de integración/concurrencia, E2E y carga comercial real.
+- **A1 (coherencia pedido–envío)**: `shipment-policy.ts` centraliza la matriz de
+  transiciones y sincronización. Un pedido `SHIPPED`/`DELIVERED` exige un envío
+  compatible o lo actualiza atómicamente dentro de la transacción con bloqueo
+  del pedido; los eventos de envío despachado/entregado sincronizan el pedido;
+  un pedido `DELIVERED` bloquea nuevas operaciones de envío y ediciones
+  operativas; la cancelación y el vencimiento no liberan reservas de envíos
+  despachados; retiro conserva su flujo sin transportista/eventos de proveedor;
+  efectivo pendiente mantiene la política existente y el cobro en `DELIVERED`
+  sigue permitido. Los webhooks reintentados deduplican antes de validar
+  mutabilidad. No se infiere pago aprobado al crear un envío.
+- **B7.4 (Georef y Zona 4)**: se reutiliza el catálogo estático oficial
+  `georef-2026-12-25` (938 localidades, 135 municipios de Buenos Aires, 49 de
+  CABA). Con IDs válidos el servidor resuelve y persiste nombres canónicos
+  (provincia/municipio/localidad; CABA sin municipio); sin IDs se mantiene la
+  validación legacy de textos. Tarifas comerciales fijas sin cambio: Z1 ARS
+  10.000, Z2 ARS 15.000, Z3 CABA ARS 10.000, Z4 interior sin tarifa automática,
+  retiro gratuito, sin envío gratis (D39), moneda ARS y ningún envío pago en
+  cero. El panel `/envios` incorpora selector progresivo Georef con modo legacy
+  y gestión de cotizaciones Z4.
+- **Flujo Z4 y token**: el cliente solicita cotización desde el checkout Z4; el
+  administrador registra precio positivo ARS y vencimiento sobre la solicitud
+  vinculada a tienda/sesión/cliente/destino canónico, con auditoría y enlace
+  mostrado una sola vez. Se usa token aleatorio de 256 bits; solo se guarda su
+  hash SHA-256, el enlace lo lleva en el fragmento `#quote=` y el cliente lo
+  valida por POST con CSRF si hay sesión y rate-limit. La aceptación explícita
+  solo pasa `QUOTED→ACCEPTED` sin crear pedido, reserva ni movimiento; el
+  precio aceptado queda bloqueado en la cotización autoritativa del checkout y
+  se incluye en el snapshot inmutable del pedido. La creación del pedido
+  revalida y consume `ACCEPTED→CONSUMED` atómicamente con la reserva y auditoría;
+  si falla, revierte todo. Cambios de destino/retiro, expiración, invalidación
+  o rotación de enlace invalidan el acceso previo. La dirección pública no
+  expone `tokenHash` ni la dirección completa.
+- **Esquema/migración**: se agregó `ManualShippingQuote` al schema Prisma y la
+  migración `20261227120000_manual_shipping_quotes` (enum de estados, checks de
+  importe/ARS/token, unique de token/pedido, única cotización viva por checkout
+  y FKs de pertenencia). Está **autorada y no ejecutada**; requiere revisión
+  SQL, copia de seguridad y aplicación autorizada en el entorno correspondiente.
+- **Verificación local**: pasaron tests unitarios puros de API (25 archivos/327
+  tests), `packages/validation` (80), `ShippingPage` admin (13),
+  `CheckoutPage` storefront (28), `npm run typecheck` y Prettier sobre archivos
+  tocados. Los tests PostgreSQL nuevos (`manual-shipping-quotes.test.ts`,
+  `georef-checkout.test.ts`, etc.) quedaron autorados pero **no ejecutados**;
+  no hubo build ni E2E.

@@ -6,10 +6,7 @@ import { STORE_SLUG } from '../lib/config.js';
 import { Button, EmptyState, ErrorBox, Spinner } from '../components/ui.js';
 
 type RecoveryState =
-  | { kind: 'loading' }
-  | { kind: 'ok' }
-  | { kind: 'auth' }
-  | { kind: 'error'; message: string };
+  { kind: 'loading' } | { kind: 'ok' } | { kind: 'auth' } | { kind: 'error'; message: string };
 
 // El token viaja en el fragmento (`#<token>`), que el navegador no envía al
 // servidor. Se valida el formato antes de llamar a la API.

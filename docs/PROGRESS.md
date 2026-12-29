@@ -1,5 +1,54 @@
 # Bitácora de progreso
 
+## 2026-12-28 - A1 + B7.4: coherencia pedido–envío, Georef y cotización manual Zona 4 (implementación local)
+
+- **Alcance**: rama `claude-audit/b7-review`, cambios sin commit ni push;
+  **sin ejecutar migraciones, SQL, seeds ni acceso a bases DEV/TEST/PROD
+  compartidas**; archivo raíz `{` intacto y excluido de toda operación.
+- **A1 implementado localmente**: matriz central en `shipment-policy.ts` para
+  transiciones y sincronización pedido–envío; actualización atómica bajo
+  transacción/bloqueo del pedido al despachar, entregar, avanzar manualmente o
+  cancelar; pedido `DELIVERED` bloquea nuevas operaciones/ediciones de envío
+  conservando seguimiento; webhooks duplicados devuelven `{duplicate:true}` sin
+  mutar; cancelación/vencimiento no liberan reservas de envíos despachados;
+  retiro sin transportista/eventos de proveedor; efectivo pendiente conserva la
+  política existente (no se aprueba al crear envío) y cobro permitido en
+  `DELIVERED`.
+- **B7.4 implementado localmente**: catálogo Georef estático reutilizado para
+  resolver provincia/municipio/localidad por IDs y dirección canónica; CABA sin
+  municipio; textos libres estrictos solo en flujo legacy; tarifas fijas Z1 ARS
+  10.000, Z2 ARS 15.000, Z3 CABA ARS 10.000, Z4 sin tarifa automática; retiro
+  gratuito y sin envío gratis (D39). Flujo Z4 completo: solicitud del cliente,
+  registro administrativo de precio ARS/vencimiento con enlace único, token de
+  256 bits persistido solo como hash SHA-256 en fragmento `#quote=`, aceptación
+  explícita con precio bloqueado, snapshot inmutable y consumo atómico
+  `ACCEPTED→CONSUMED` al crear el pedido; sin pedido/reserva/stock antes de la
+  compra normal. Panel admin con selector progresivo Georef, modo legacy y
+  sección de cotizaciones (búsqueda, detalle, precio, vencimiento, enlace una
+  sola vez/copia/rotación, invalidación y auditoría).
+- **Schema/migración**: `ManualShippingQuote` agregado a `prisma/schema.prisma`
+  y migración `prisma/migrations/20261227120000_manual_shipping_quotes/migration.sql`
+  **autorada, NO ejecutada**; `prisma generate` se ejecutó localmente. Requiere
+  revisión SQL, backup verificado, autorización y aplicación en el entorno
+  autorizado antes de desplegar.
+- **Pruebas ejecutadas (sin DB)**: API pura `25 archivos/327 tests` (incluye
+  `manual-quote-unit` 8, `admin-orders-unit` 49, `georef-shipping` 15,
+  `shipping-coverage-unit` 6, `order-shipment-policy` 5); validation
+  `2 archivos/80 tests`; admin `ShippingPage.test.tsx` 13/13; storefront
+  `CheckoutPage.test.tsx` 28/28. `npm run typecheck` OK en api/admin/storefront/
+  shared/validation; Prettier aplicado a TS/TSX tocados.
+- **Pruebas autoradas NO ejecutadas**: `apps/api/tests/manual-shipping-quotes.test.ts`
+  (flujo Z4 completo, persistencia, hash de token, auditoría, aislamiento,
+  rotación/invalidación/expiración, cambio de dirección y solicitudes
+  concurrentes) y `georef-checkout.test.ts`/`georef-shipping.test.ts` de
+  integración PostgreSQL según corresponda; requieren TEST aislada autorizada.
+  No se ejecutaron tests DB, build, E2E ni carga comercial real.
+- **Documentación**: actualizados `docs/B7_4_COMMERCIAL_SHIPPING.md`,
+  `docs/SHIPPING.md`, `docs/ARCHITECTURE.md`, `docs/SECURITY.md`,
+  `docs/DECISIONS.md` (D67), `docs/ROADMAP.md`, `docs/BACKLOG.md` y esta
+  bitácora. A1 y B7.4 siguen abiertos hasta aplicar migración y validar
+  integración/E2E.
+
 ## 2026-12-25 - B7.4: mapeo geográfico oficial Georef/INDEC incorporado (documental)
 
 - **Alcance**: actualización exclusiva de documentación y plantillas B7.4;

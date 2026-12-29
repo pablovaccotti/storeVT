@@ -15,7 +15,17 @@ import {
 } from './payment-config.js';
 import { storefrontDeps, type ResolvedStore, type StorefrontDeps } from './service.js';
 import type { ShipmentStatus } from '@tienda-saas/validation';
-import { SHIPMENT_SOURCE_LABELS, SHIPMENT_STATUS_LABELS } from '../shipping/shipment-status.js';
+import { isPickupOrder, orderAllowsShipmentTracking } from '../shipping/shipment-policy.js';
+import {
+  acceptedManualQuoteForSessionTx,
+  canonicalZ4Destination,
+  expireOverdueManualQuotesForCheckout,
+} from '../shipping/manual-quote-service.js';
+import {
+  isShipmentDispatchedStatus,
+  SHIPMENT_SOURCE_LABELS,
+  SHIPMENT_STATUS_LABELS,
+} from '../shipping/shipment-status.js';
 import {
   getShippingQuote,
   isShippingQuoteExpired,
@@ -180,27 +190,29 @@ export async function toOrderView(
     deps.storefront.findPaymentConfig(order.storeId),
     shipmentLoader,
   ]);
-  const shipmentView: PublicShipmentView | null = shipment
-    ? {
-        status: shipment.status,
-        statusLabel: SHIPMENT_STATUS_LABELS[shipment.status as ShipmentStatus] ?? shipment.status,
-        carrierProvider: shipment.carrierProvider,
-        trackingCode: shipment.trackingCode,
-        trackingUrl: shipment.trackingUrl,
-        estimatedDeliveryDate: shipment.estimatedDeliveryDate
-          ? shipment.estimatedDeliveryDate.toISOString()
-          : null,
-        isManual: shipment.isManual,
-        events: shipment.events.map((event) => ({
-          status: event.status,
-          statusLabel: SHIPMENT_STATUS_LABELS[event.status as ShipmentStatus] ?? event.status,
-          source: event.source,
-          sourceLabel: SHIPMENT_SOURCE_LABELS[event.source] ?? event.source,
-          description: event.description,
-          occurredAt: event.occurredAt.toISOString(),
-        })),
-      }
-    : null;
+  const pickup = isPickupOrder(order);
+  const shipmentView: PublicShipmentView | null =
+    shipment && orderAllowsShipmentTracking(order)
+      ? {
+          status: shipment.status,
+          statusLabel: SHIPMENT_STATUS_LABELS[shipment.status as ShipmentStatus] ?? shipment.status,
+          carrierProvider: pickup ? null : shipment.carrierProvider,
+          trackingCode: pickup ? null : shipment.trackingCode,
+          trackingUrl: pickup ? null : shipment.trackingUrl,
+          estimatedDeliveryDate: shipment.estimatedDeliveryDate
+            ? shipment.estimatedDeliveryDate.toISOString()
+            : null,
+          isManual: shipment.isManual,
+          events: shipment.events.map((event) => ({
+            status: event.status,
+            statusLabel: SHIPMENT_STATUS_LABELS[event.status as ShipmentStatus] ?? event.status,
+            source: event.source,
+            sourceLabel: SHIPMENT_SOURCE_LABELS[event.source] ?? event.source,
+            description: event.description,
+            occurredAt: event.occurredAt.toISOString(),
+          })),
+        }
+      : null;
   return {
     order: {
       id: order.id,
@@ -332,6 +344,24 @@ export async function createOrder(
 ): Promise<{ view: OrderView; created: boolean }> {
   const db = requireDb();
   try {
+    // Expiración perezosa fuera de la transacción de compra para que el estado
+    // EXPIRED y su auditoría persistan aunque la creación del pedido falle.
+    const owned = await db.checkoutSession.findUnique({
+      where: { id: checkoutId },
+      select: { tenantId: true, storeId: true, ownerKey: true },
+    });
+    if (
+      owned &&
+      owned.tenantId === store.tenantId &&
+      owned.storeId === store.id &&
+      owned.ownerKey === owner.ownerKey
+    ) {
+      await expireOverdueManualQuotesForCheckout(
+        db,
+        { tenantId: store.tenantId, storeId: store.id, checkoutId },
+        new Date(),
+      );
+    }
     const outcome = await db.$transaction(async (tx) => {
       const now = Date.now();
       const initial = await tx.checkoutSession.findUnique({ where: { id: checkoutId } });
@@ -495,8 +525,35 @@ export async function createOrder(
           'El método de envío es obligatorio: confirmá la selección en REVIEW',
         );
       }
+      const fulfillment: 'pickup' | 'delivery' | null =
+        session.fulfillmentType === 'PICKUP'
+          ? 'pickup'
+          : session.fulfillmentType === 'DELIVERY'
+            ? 'delivery'
+            : session.addressJson === null || session.addressJson === undefined
+              ? null
+              : 'delivery';
+      const orderNow = new Date();
+      const acceptedManualQuote =
+        fulfillment === 'delivery'
+          ? await acceptedManualQuoteForSessionTx(tx, session, orderNow)
+          : null;
+      if (
+        fulfillment === 'delivery' &&
+        canonicalZ4Destination(session.addressJson) &&
+        !acceptedManualQuote
+      ) {
+        throw new AppError(
+          422,
+          'MANUAL_QUOTE_REQUIRED',
+          'La cotización manual de Zona 4 no está aceptada o venció: volvé a aceptarla',
+        );
+      }
       const { quoteTtlMinutes } = await readShippingQuoteSettings(tx, store.id);
-      if (isShippingQuoteExpired(session.shippingQuotedAt, quoteTtlMinutes)) {
+      if (
+        !acceptedManualQuote &&
+        isShippingQuoteExpired(session.shippingQuotedAt, quoteTtlMinutes)
+      ) {
         throw new AppError(
           422,
           'SHIPPING_QUOTE_EXPIRED',
@@ -509,22 +566,22 @@ export async function createOrder(
           storeId: store.id,
           subtotal: (subtotalCents / 100).toFixed(2),
           currency: cartRow.currency,
-          fulfillment:
-            session.fulfillmentType === 'PICKUP'
-              ? 'pickup'
-              : session.fulfillmentType === 'DELIVERY'
-                ? 'delivery'
-                : session.addressJson === null || session.addressJson === undefined
-                  ? null
-                  : 'delivery',
+          fulfillment,
           address: session.addressJson,
           cartId: cartRow.id,
         },
         // Sin I/O de red dentro de la transacción: la cotización por distancia
         // debe estar en caché desde REVIEW o se falla de forma segura.
-        { geoCacheOnly: true, now: new Date() },
+        { geoCacheOnly: true, now: orderNow, acceptedManualQuote },
       );
       const selectedMethod = requireShippingMethod(quote, shippingMethod);
+      if (acceptedManualQuote && quote.manualQuoteAgreement?.id !== acceptedManualQuote.id) {
+        throw new AppError(
+          422,
+          'MANUAL_QUOTE_CONFLICT',
+          'La cotización manual aceptada no coincide con la compra',
+        );
+      }
       const currentShippingCents = Math.round(Number(shippingTotalOf(quote, shippingMethod)) * 100);
       assertShippingReviewMatches(session, shippingMethod, currentShippingCents / 100);
       const quoteSnapshot = quoteSnapshotOf(quote, selectedMethod, {
@@ -568,6 +625,50 @@ export async function createOrder(
         },
         select: { id: true },
       });
+      // Consumo de un solo uso de la cotización manual aceptada, en la misma
+      // transacción y bajo los locks del checkout/pedido. Si falla el consumo,
+      // toda la compra (pedido, ítems, stock, reservas) hace rollback.
+      if (acceptedManualQuote) {
+        const consumed = await tx.manualShippingQuote.updateMany({
+          where: {
+            id: acceptedManualQuote.id,
+            tenantId: store.tenantId,
+            storeId: store.id,
+            checkoutId: session.id,
+            status: 'ACCEPTED',
+            expiresAt: { gt: orderNow },
+          },
+          data: {
+            status: 'CONSUMED',
+            tokenHash: null,
+            consumedAt: orderNow,
+            orderId: created.id,
+          },
+        });
+        if (consumed.count !== 1) {
+          throw new AppError(
+            409,
+            'MANUAL_QUOTE_CONFLICT',
+            'La cotización manual ya fue utilizada o venció',
+          );
+        }
+        await tx.auditLog.create({
+          data: {
+            action: 'shipping.manual_quote.consumed',
+            actorUserId: null,
+            tenantId: store.tenantId,
+            entity: 'ManualShippingQuote',
+            entityId: acceptedManualQuote.id,
+            metadata: {
+              quoteId: acceptedManualQuote.id,
+              checkoutId: session.id,
+              orderId: created.id,
+              amount: acceptedManualQuote.amount,
+              currency: 'ARS',
+            },
+          },
+        });
+      }
       await tx.orderItem.createManyAndReturn({
         data: snapshot.map((item) => ({
           ...item,
@@ -794,6 +895,15 @@ export async function expireOrderReservationsLocked(
   if (order.status !== 'PENDING') {
     return { expired: false, active: [] };
   }
+  const shipment = await tx.shipment.findFirst({
+    where: { orderId: order.id, tenantId: order.tenantId },
+    select: { status: true },
+  });
+  // Un pedido ya despachado no puede perder stock por vencimiento de reserva
+  // aunque su estado de pedido haya quedado desalineado por datos históricos.
+  if (shipment && isShipmentDispatchedStatus(shipment.status)) {
+    return { expired: false, active: [] };
+  }
   const actives = await tx.stockReservation.findMany({
     where: { orderId: order.id, tenantId: order.tenantId, status: 'ACTIVE' },
     orderBy: { variantId: 'asc' },
@@ -897,6 +1007,17 @@ export async function cancelOrder(
     }
     if (locked.status !== 'PENDING') {
       throw new AppError(422, 'ORDER_NOT_CANCELLABLE', 'El pedido ya no se puede cancelar');
+    }
+    const shipment = await tx.shipment.findFirst({
+      where: { orderId: locked.id, tenantId: locked.tenantId },
+      select: { status: true },
+    });
+    if (shipment && isShipmentDispatchedStatus(shipment.status)) {
+      throw new AppError(
+        422,
+        'ORDER_NOT_CANCELLABLE',
+        'El pedido ya fue despachado; no se puede cancelar por el flujo ordinario',
+      );
     }
     const claimed = await tx.order.updateMany({
       where: { id: locked.id, status: 'PENDING' },

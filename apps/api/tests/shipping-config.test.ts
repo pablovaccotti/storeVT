@@ -264,7 +264,10 @@ describe('cotización de envíos', () => {
     ).rejects.toMatchObject({ status: 503, code: 'SHIPPING_UNAVAILABLE' });
 
     db.shippingZone.findMany.mockResolvedValue([zone()]);
-    const missingRulesDb = { storeShippingConfig: db.storeShippingConfig, shippingZone: db.shippingZone } as never;
+    const missingRulesDb = {
+      storeShippingConfig: db.storeShippingConfig,
+      shippingZone: db.shippingZone,
+    } as never;
     await expect(
       getShippingQuote(missingRulesDb, {
         storeId: 'store-1',
