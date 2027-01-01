@@ -3,37 +3,37 @@ description: Respuestas cortas sobre el código de StoreVT; lee y busca sin edit
 mode: primary
 permissions:
   - action: edit
-    resource: "*"
+    resource: '*'
     effect: deny
   - action: shell
-    resource: "*"
+    resource: '*'
     effect: deny
   - action: webfetch
-    resource: "*"
+    resource: '*'
     effect: deny
   - action: websearch
-    resource: "*"
+    resource: '*'
     effect: deny
   - action: read
-    resource: "*"
+    resource: '*'
     effect: allow
   - action: glob
-    resource: "*"
+    resource: '*'
     effect: allow
   - action: grep
-    resource: "*"
+    resource: '*'
     effect: allow
   - action: read
-    resource: "*.env"
+    resource: '*.env'
     effect: deny
   - action: read
-    resource: "*.env.*"
+    resource: '*.env.*'
     effect: deny
   - action: read
-    resource: "*.env.example"
+    resource: '*.env.example'
     effect: allow
   - action: read
-    resource: "{"
+    resource: '{'
     effect: deny
 ---
 

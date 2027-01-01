@@ -1,6 +1,7 @@
 const { Pool } = require('pg');
 const pool = new Pool({
-  connectionString: 'postgresql://postgres:postgres@localhost:5432/ecommerce_saas_dev?schema=public'
+  connectionString:
+    'postgresql://postgres:postgres@localhost:5432/ecommerce_saas_dev?schema=public',
 });
 pool.query('SELECT 1 as test', (err, res) => {
   if (err) {

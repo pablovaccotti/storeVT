@@ -16,7 +16,7 @@ import {
   testTenantIds,
 } from './helpers.js';
 
-const app = createApp();
+let app = createApp();
 const PASSWORD = 'contrasena-segura-123';
 
 interface Fixture {
@@ -182,6 +182,8 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  // Cada test estrena app y, con ella, su propio store del rate-limit global.
+  app = createApp();
   await cleanCatalogTables();
   const db = getPrisma();
   if (db) {

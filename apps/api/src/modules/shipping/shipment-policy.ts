@@ -120,7 +120,10 @@ export function canTransitionShipmentForOrder(
 // - entrega final (entrega o retiro) => pedido DELIVERED.
 // Un pedido ya terminal no se toca y nunca se infiere pago.
 export function orderStatusSyncForShipment(
-  row: Pick<OrderShipmentPolicyState, 'status' | 'paymentStatus' | 'paymentMethod' | 'fulfillmentType' | 'shippingMethod'>,
+  row: Pick<
+    OrderShipmentPolicyState,
+    'status' | 'paymentStatus' | 'paymentMethod' | 'fulfillmentType' | 'shippingMethod'
+  >,
   shipmentStatus: string,
 ): OrderStatus | null {
   if (!paymentAllowsFulfillment(row)) {
@@ -168,7 +171,10 @@ const DELIVERY_DELIVERABLE_SHIPMENT_STATUSES: readonly string[] = [
 // - `null`: se confirmó que el pedido no tiene envío.
 // - `{status}`: estado real del envío; solo se habilitan destinos coherentes.
 export function orderStatusTransitionsForPolicy(
-  row: Pick<OrderShipmentPolicyState, 'status' | 'paymentStatus' | 'paymentMethod' | 'fulfillmentType' | 'shippingMethod'>,
+  row: Pick<
+    OrderShipmentPolicyState,
+    'status' | 'paymentStatus' | 'paymentMethod' | 'fulfillmentType' | 'shippingMethod'
+  >,
   shipment: ShipmentPolicyState | null | undefined,
 ): OrderStatus[] {
   if (row.status === 'PENDING') {
@@ -185,7 +191,10 @@ export function orderStatusTransitionsForPolicy(
   }
   const pickup = isPickupOrder(row);
   if (row.status === 'CONFIRMED') {
-    if (shipment && !['PENDING_PREPARATION', 'PREPARING', 'READY_TO_DISPATCH'].includes(shipment.status)) {
+    if (
+      shipment &&
+      !['PENDING_PREPARATION', 'PREPARING', 'READY_TO_DISPATCH'].includes(shipment.status)
+    ) {
       return [];
     }
     return ['PREPARING'];

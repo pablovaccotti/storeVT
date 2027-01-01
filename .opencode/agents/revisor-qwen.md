@@ -4,47 +4,47 @@ mode: subagent
 model: ollama/qwen2.5-coder:7b
 steps: 12
 permissions:
-  - action: "*"
-    resource: "*"
+  - action: '*'
+    resource: '*'
     effect: deny
   - action: read
-    resource: "AGENTS.md"
+    resource: 'AGENTS.md'
     effect: allow
   - action: read
-    resource: "package.json"
+    resource: 'package.json'
     effect: allow
   - action: read
-    resource: "tsconfig.base.json"
+    resource: 'tsconfig.base.json'
     effect: allow
   - action: read
-    resource: "prisma.config.ts"
+    resource: 'prisma.config.ts'
     effect: allow
   - action: read
-    resource: "apps/*"
+    resource: 'apps/*'
     effect: allow
   - action: read
-    resource: "packages/*"
+    resource: 'packages/*'
     effect: allow
   - action: read
-    resource: "prisma/*"
+    resource: 'prisma/*'
     effect: allow
   - action: read
-    resource: "docs/*"
+    resource: 'docs/*'
     effect: allow
   - action: read
-    resource: ".opencode/agents/*"
+    resource: '.opencode/agents/*'
     effect: allow
   - action: read
-    resource: "*.env"
+    resource: '*.env'
     effect: deny
   - action: read
-    resource: "*.env.*"
+    resource: '*.env.*'
     effect: deny
   - action: read
-    resource: "*.env.example"
+    resource: '*.env.example'
     effect: allow
   - action: read
-    resource: "{"
+    resource: '{'
     effect: deny
 ---
 
@@ -59,6 +59,7 @@ No sos Build. No implementás soluciones.
 ## Documentación
 
 Antes de revisar una fase o incremento, consultá:
+
 - AGENTS.md
 - docs/ROADMAP.md
 - docs/DECISIONS.md
@@ -89,6 +90,7 @@ No hagas commits ni push.
 ## Evidencia
 
 Cada hallazgo debe incluir:
+
 - Severidad: crítico, alto, medio o bajo.
 - Archivo.
 - Función.
@@ -102,6 +104,7 @@ Diferenciá defectos comprobados de riesgos potenciales y aspectos no verificabl
 ## Dictamen
 
 Finalizá con:
+
 - APROBADO CON OBSERVACIONES.
 - NO APROBADO.
 - INSUFICIENTE EVIDENCIA.

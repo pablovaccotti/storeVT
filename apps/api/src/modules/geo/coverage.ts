@@ -35,12 +35,7 @@ export async function resolveDistanceCoverage(
     return { kind: 'none' };
   }
   const base = shippingQuoteAddressSchema.safeParse(input.address);
-  if (
-    !base.success ||
-    !base.data.city ||
-    !base.data.province ||
-    !base.data.postalCode
-  ) {
+  if (!base.success || !base.data.city || !base.data.province || !base.data.postalCode) {
     // La cobertura por distancia es solo del flujo legacy textual; Georef se
     // resuelve antes por catálogo oficial sin consultar Geoapify.
     return { kind: 'none' };
