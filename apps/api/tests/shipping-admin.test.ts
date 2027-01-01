@@ -241,6 +241,8 @@ describe('admin de envíos', () => {
       ],
       distanceMeters: null,
       manualQuote: null,
+      canonicalAddress: null,
+      georef: null,
       unavailableReason: null,
     });
 
@@ -254,6 +256,8 @@ describe('admin de envíos', () => {
       methods: [],
       distanceMeters: null,
       manualQuote: null,
+      canonicalAddress: null,
+      georef: null,
       unavailableReason: null,
     });
 
@@ -476,6 +480,8 @@ describe('admin de envíos', () => {
       methods: [],
       distanceMeters: null,
       manualQuote: null,
+      canonicalAddress: null,
+      georef: null,
       unavailableReason: null,
     });
   });

@@ -49,6 +49,8 @@ function quoteRow(overrides: Partial<ManualShippingQuote> = {}): ManualShippingQ
     amount: new Prisma.Decimal('25000.50'),
     currency: 'ARS',
     destinationJson: LOMA_VERDE_Z4,
+    cartSnapshotJson: null,
+    cartFingerprint: null,
     tokenHash: 'hash-secreto-que-no-se-expone',
     expiresAt: new Date('2026-12-27T13:00:00.000Z'),
     quotedAt: new Date('2026-12-27T11:00:00.000Z'),

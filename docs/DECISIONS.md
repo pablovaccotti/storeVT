@@ -1297,8 +1297,12 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
 
 ## D51 — Orden común de locks de recuperación (B5.4c-R2-R4)
 
-- Fecha: 2026-12-17. Estado: remediación implementada localmente, pendiente de
-  auditoría y validación PostgreSQL; no se agrega schema ni migración.
+- Fecha: 2026-12-17 (actualizado 2026-12-31 con el binding B7.4 de cotizaciones
+  manuales al carrito). Estado: implementada en código y validada con pruebas
+  deterministas sobre PostgreSQL temporal aislado; la migración
+  `20261229120000_manual_quote_cart_binding` (columnas nullable
+  `cartSnapshotJson` y `cartFingerprint` en `manual_shipping_quotes`) queda
+  pendiente de aplicación en entornos compartidos (DEV/PROD/TEST).
 - Supersede, únicamente para el orden de locks de los flujos de recuperación
   de carritos, los órdenes históricos de D48 (puntos 2 y 8). D48 conserva el
   resto de sus decisiones.
@@ -1308,11 +1312,17 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   Cada flujo toma solo el sufijo que necesita. La creación de intentos SCAN y
   manual, el claim/despacho y la rotación/consumición de tokens comparten el
   advisory y la fila Cart como prefijo. La resolución manual toma `Cart` antes
-  de `NotificationLog`; la revocación del consentimiento toma solo
-  `CheckoutSession`. La recuperación de leases y la reconciliación toman solo
-  filas de notificación/intento y no adquieren después locks anteriores. Las
-  transiciones de carrito ajenas al token toman únicamente `Cart`; los avances
-  de checkout toman únicamente `CheckoutSession`.
+  de `NotificationLog`. La recuperación de leases y la reconciliación toman
+  solo filas de notificación/intento y no adquieren después locks anteriores.
+  Las transiciones de carrito ajenas al token toman únicamente `Cart`; los
+  avances de checkout toman `Cart` antes de `CheckoutSession` (actualización
+  B7.4: también la cotización manual, la creación de pedido y la fusión de
+  invitado siguen `Cart` → `CheckoutSession`; la fusión toma advisory + `Cart`
+  de ambos carritos ordenados por `id` antes de sesiones y cotizaciones). La
+  revocación del consentimiento se ejecuta en `advanceCheckout`, por lo que
+  también toma `Cart` antes de `CheckoutSession ACTIVE` y escribe `contactJson`
+  bajo ambos locks; el lock de `CheckoutSession ACTIVE` sigue siendo el punto
+  de linealización frente al despacho (D47).
 - Consecuencias: una fila Cart `FOR SHARE` mantiene estable `status`, tenant y
   tienda hasta terminar la creación o el despacho; el consumo toma `FOR UPDATE`
   antes de reclamar `AbandonToken`. Los registros de intento y notificación se
@@ -1321,13 +1331,17 @@ MEMBERSHIP_SELF_CHANGE`), aunque sea OWNER.
   `SKIPPED_ACTIVE_TOKEN` revalida carrito y consentimiento antes de devolver la
   notificación a `PENDING`, limpia el claim y el lease, y usa `ACTIVE_TOKEN`
   como motivo; el scheduler difiere la fila mientras el token esté vigente y
-  vuelve a evaluarla al vencer. Las pruebas DB-free verifican las llamadas y
-  transiciones, pero no demuestran el comportamiento de locks, MVCC ni ausencia
-  de deadlocks; eso requiere PostgreSQL aislado y autorizado. No hay ciclo
-  entre los flujos descritos: los caminos que toman `NotificationLog` no
-  solicitan después `Cart`/advisory; los locks compartidos de `Cart` son
-  compatibles entre despacho y resolución manual; y los caminos de checkout o
-  cambios de carrito no solicitan un segundo lock en orden inverso.
+  vuelve a evaluarla al vencer. Las pruebas unitarias DB-free verifican las
+  llamadas y transiciones, pero no demuestran el comportamiento de locks, MVCC
+  ni ausencia de deadlocks. Esa garantía la aportan las pruebas deterministas
+  de concurrencia con PostgreSQL aislado y locks externos
+  (`cart-lock-order.test.ts`), que cubren las carreras de fusión, mutación,
+  checkout, pedido, recuperación y despacho; requieren PostgreSQL aislado y
+  autorizado. No hay ciclo entre los flujos descritos: los caminos que toman
+  `NotificationLog` no solicitan después `Cart`/advisory; los locks compartidos
+  de `Cart` son compatibles entre despacho y resolución manual; y los caminos
+  de checkout o cambios de carrito no solicitan `Cart` después de
+  `CheckoutSession`.
 
 ## D52 — Apariencia controlada por tienda (Fase 4b)
 

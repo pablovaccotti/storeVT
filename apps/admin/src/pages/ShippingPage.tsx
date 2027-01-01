@@ -252,6 +252,18 @@ function quoteDestinationLabel(quote: ShippingManualQuoteAdmin): string {
   return text || 'Dirección sin datos canónicos';
 }
 
+const NO_DATA = 'No disponible';
+
+function customerText(value: string | null | undefined): string {
+  return value && value.trim() !== '' ? value : NO_DATA;
+}
+
+function quoteDateText(value: string | null | undefined): string {
+  if (!value) return NO_DATA;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? NO_DATA : date.toLocaleString('es-AR');
+}
+
 function ManualQuotesSection({
   tenantId,
   storeId,
@@ -276,6 +288,7 @@ function ManualQuotesSection({
     localDateTimeValue(new Date(Date.now() + 24 * 60 * 60 * 1000)),
   );
   const [quoteUrl, setQuoteUrl] = useState<string | null>(null);
+  const [checkoutTtlHours, setCheckoutTtlHours] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
 
@@ -293,6 +306,9 @@ function ManualQuotesSection({
       }
       setItems(result?.items ?? []);
       setTotal(result?.total ?? 0);
+      setCheckoutTtlHours(
+        typeof result?.checkoutTtlHours === 'number' ? result.checkoutTtlHours : null,
+      );
     } catch (err) {
       if (seq === sequence.current) {
         setError(
@@ -317,6 +333,9 @@ function ManualQuotesSection({
         const result = await api.getShippingQuote(tenantId, storeId, quoteId);
         setDetail(result.quote);
         setAudit(result.audit ?? []);
+        setCheckoutTtlHours(
+          typeof result.checkoutTtlHours === 'number' ? result.checkoutTtlHours : null,
+        );
         setAmount(result.quote.amount ?? '');
         setExpiresAt(
           result.quote.expiresAt
@@ -341,6 +360,9 @@ function ManualQuotesSection({
       const result = await api.getShippingQuote(tenantId, storeId, quoteId);
       setDetail(result.quote);
       setAudit(result.audit ?? []);
+      setCheckoutTtlHours(
+        typeof result.checkoutTtlHours === 'number' ? result.checkoutTtlHours : null,
+      );
     } catch {
       // La mutación ya se guardó; la lista se recarga igualmente.
     }
@@ -444,8 +466,15 @@ function ManualQuotesSection({
       <h2 className="text-lg font-semibold">Cotizaciones manuales Zona 4</h2>
       <p className="mt-1 text-sm text-slate-600">
         Gestioná las solicitudes del interior de Buenos Aires: acordá un importe positivo en ARS,
-        definí su vigencia y compartí el enlace de un solo uso con el comprador.
+        definí su vigencia y compartí el enlace de cotización con el comprador. El enlace es válido
+        hasta que la cotización se consuma, venza o sea invalidada.
       </p>
+      {checkoutTtlHours === 24 && (
+        <p role="note" className="mt-2 text-xs text-amber-800">
+          Aviso: la compra vence por defecto a las 24 h según la configuración vigente. El
+          vencimiento de la cotización es el que se informa en cada solicitud y puede ser distinto.
+        </p>
+      )}
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <Field label="Estado">
           <SelectInput
@@ -515,13 +544,18 @@ function ManualQuotesSection({
                       {QUOTE_STATUS_LABELS[quote.status] ?? quote.status}
                       {quote.amount ? ` · $${quote.amount} ARS` : ''}
                     </p>
+                    <p className="text-xs text-slate-600">
+                      Cliente: {customerText(quote.customer?.name)} ·{' '}
+                      {customerText(quote.customer?.email)} · {customerText(quote.customer?.phone)}
+                    </p>
                     <p className="text-xs text-slate-600">{quoteDestinationLabel(quote)}</p>
                     <p className="text-xs text-slate-500">
-                      Compra {quote.checkoutId}
+                      Solicitada {quoteDateText(quote.createdAt)} · Compra {quote.checkoutId}
                       {quote.orderId ? ` · Pedido ${quote.orderId}` : ''}
-                      {quote.expiresAt
-                        ? ` · Vigencia ${new Date(quote.expiresAt).toLocaleString('es-AR')}`
-                        : ''}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Vencimiento cotización: {quoteDateText(quote.expiresAt)} · Vencimiento compra:{' '}
+                      {quoteDateText(quote.checkoutExpiresAt)}
                     </p>
                   </div>
                   <Button variant="secondary" disabled={busy} onClick={() => void openQuote(quote)}>
@@ -545,7 +579,16 @@ function ManualQuotesSection({
           <p>
             Estado: <strong>{QUOTE_STATUS_LABELS[detail.status] ?? detail.status}</strong>
           </p>
-          <p>Destino canónico: {quoteDestinationLabel(detail)}</p>
+          <div>
+            <p className="font-medium">Cliente</p>
+            <p>Nombre: {customerText(detail.customer?.name)}</p>
+            <p>Correo: {customerText(detail.customer?.email)}</p>
+            <p>Teléfono: {customerText(detail.customer?.phone)}</p>
+          </div>
+          <p>Localidad y destino: {quoteDestinationLabel(detail)}</p>
+          <p>Fecha de solicitud: {quoteDateText(detail.createdAt)}</p>
+          <p>Vencimiento de la cotización: {quoteDateText(detail.expiresAt)}</p>
+          <p>Vencimiento de la compra: {quoteDateText(detail.checkoutExpiresAt)}</p>
           {detail.georef && (
             <p className="text-xs text-slate-600">
               Georef: {detail.georef.provinceName}
@@ -596,8 +639,8 @@ function ManualQuotesSection({
               className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3"
             >
               <p className="font-medium text-amber-900">
-                Enlace de cotización de un solo uso: se muestra una sola vez, guardalo antes de
-                salir.
+                Enlace de cotización: se muestra una sola vez, guardalo antes de salir. El enlace
+                sigue vigente hasta que la cotización se consuma, venza o sea invalidada.
               </p>
               <div className="flex flex-wrap gap-2">
                 <input

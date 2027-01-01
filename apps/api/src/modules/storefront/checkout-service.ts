@@ -12,6 +12,7 @@ import {
   type CheckoutRow,
 } from './checkout-repository.js';
 import { lockActiveCheckoutSession } from './checkout-session-lock.js';
+import { lockCartRow } from '../shipping/cart-snapshot.js';
 import {
   cartDeps,
   findUsableCart,
@@ -382,6 +383,11 @@ export async function advanceCheckout(
 
   const result = await db.$transaction(async (tx) => {
     const now = new Date();
+    // Orden canónico Cart → CheckoutSession → Quote, compartido con recuperación
+    // y despacho. Bloquear primero el carrito impide que un avance de checkout
+    // forme un ciclo con el claim/despacho que sostiene el carrito y espera la
+    // sesión activa.
+    await lockCartRow(tx, resolved.session.cartId);
     // Serializa los avances de la misma compra y la revocación de
     // `recoveryOptIn` contra la autorización final del despacho. El lock se
     // toma siempre sobre la única CheckoutSession ACTIVE del carrito, que es la
@@ -427,6 +433,11 @@ export async function advanceCheckout(
       });
       throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
     }
+    // La lectura previa a la transacción pudo quedar vieja si una mutación del
+    // carrito commiteó antes de obtener el lock. Recalcular aquí garantiza que
+    // envío, totales y baseline de revisión usen el carrito ya bloqueado.
+    const currentCart = await toCartView(deps, store, existingCart);
+    requireUsableCartView(currentCart);
 
     let reviewed: { subtotal: string; shippingTotal: string; shippingMethod: string } | undefined;
     let shippingSnapshot:
@@ -471,8 +482,8 @@ export async function advanceCheckout(
         tx,
         {
           storeId: store.id,
-          subtotal: cart.subtotal,
-          currency: cart.currency,
+          subtotal: currentCart.subtotal,
+          currency: currentCart.currency,
           fulfillment: fulfillmentOf(session.fulfillmentType, session.addressJson),
           address: session.addressJson,
           cartId: session.cartId,
@@ -491,7 +502,7 @@ export async function advanceCheckout(
           shippingQuotedAt: new Date(),
           shippingQuoteJson: quoteSnapshotOf(quote, selected, {
             destination: session.addressJson,
-            currency: cart.currency,
+            currency: currentCart.currency,
             now: new Date(),
           }),
         };
@@ -503,7 +514,10 @@ export async function advanceCheckout(
         const { quoteTtlMinutes } = await readShippingQuoteSettings(tx, store.id);
         // Una cotización manual aceptada tiene su propia vigencia explícita:
         // manda hasta su vencimiento en lugar del TTL corto del checkout.
-        if (!acceptedManualQuote && isShippingQuoteExpired(session.shippingQuotedAt, quoteTtlMinutes)) {
+        if (
+          !acceptedManualQuote &&
+          isShippingQuoteExpired(session.shippingQuotedAt, quoteTtlMinutes)
+        ) {
           throw new AppError(422, 'SHIPPING_QUOTE_EXPIRED', SHIPPING_QUOTE_EXPIRED_MESSAGE);
         }
         const selected = requireShippingMethod(quote, shippingMethod);
@@ -511,7 +525,7 @@ export async function advanceCheckout(
           shippingQuotedAt: new Date(),
           shippingQuoteJson: quoteSnapshotOf(quote, selected, {
             destination: session.addressJson,
-            currency: cart.currency,
+            currency: currentCart.currency,
             now: new Date(),
           }),
         };
@@ -535,7 +549,7 @@ export async function advanceCheckout(
         // cambian después, la creación del pedido se bloquea hasta una nueva
         // revisión. La tarifa se calcula siempre en el servidor.
         reviewed = {
-          subtotal: cart.subtotal,
+          subtotal: currentCart.subtotal,
           shippingTotal: shippingTotalOf(quote, shippingMethod),
           shippingMethod,
         };

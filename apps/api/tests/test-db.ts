@@ -15,9 +15,9 @@ const EXPECTED_SCHEMA_BY_PROFILE: Record<
   TestDatabaseProfile,
   { migrations: number; publicTables: number }
 > = {
-  'local-isolated': { migrations: 25, publicTables: 33 },
-  'ci-ephemeral': { migrations: 26, publicTables: 33 },
-  'isolated-validation': { migrations: 26, publicTables: 33 },
+  'local-isolated': { migrations: 26, publicTables: 33 },
+  'ci-ephemeral': { migrations: 27, publicTables: 33 },
+  'isolated-validation': { migrations: 27, publicTables: 33 },
 };
 
 export function expectedSchemaForProfile(profile: TestDatabaseProfile): {

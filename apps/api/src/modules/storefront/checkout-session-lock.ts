@@ -41,9 +41,10 @@ function ensureUnique(rows: ActiveCheckoutConsentRow[]): ActiveCheckoutConsentRo
 }
 
 // Bloquea exactamente la fila canónica que también usa la revocación en
-// `advanceCheckout`. El orden de locks es siempre: CheckoutSession ACTIVE y,
-// después, NotificationLog (cuando corresponde). Nunca se bloquean sesiones
-// históricas ni se ordena por `updatedAt`.
+// `advanceCheckout`. En flujos con carrito el orden es Cart → CheckoutSession
+// ACTIVE → NotificationLog/Quote; la revocación de consentimiento se ejecuta en
+// `advanceCheckout`, que toma `Cart` antes de esta sesión. Nunca se bloquean
+// sesiones históricas ni se ordena por `updatedAt`.
 export async function lockActiveCheckoutSession(
   tx: Prisma.TransactionClient,
   scope: CheckoutConsentScope,

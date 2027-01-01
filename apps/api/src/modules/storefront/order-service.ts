@@ -20,7 +20,9 @@ import {
   acceptedManualQuoteForSessionTx,
   canonicalZ4Destination,
   expireOverdueManualQuotesForCheckout,
+  invalidateStaleManualQuotesForCheckout,
 } from '../shipping/manual-quote-service.js';
+import { lockCartRow } from '../shipping/cart-snapshot.js';
 import {
   isShipmentDispatchedStatus,
   SHIPMENT_SOURCE_LABELS,
@@ -389,6 +391,11 @@ export async function createOrder(
         throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
       }
 
+      // Orden canónico Cart → CheckoutSession → Quote: el lock del carrito se
+      // toma antes del claim de sesión para no invertir el orden frente a
+      // mutaciones, fusión, recuperación y despacho.
+      await lockCartRow(tx, initial.cartId);
+
       // Claim atómico: la sesión pasa a COMPLETED antes de crear el pedido y
       // retiene el lock de fila hasta el commit. Cancelar/expirar solo pueden
       // ganar antes de este claim; después su transición condicional no aplica.
@@ -433,6 +440,9 @@ export async function createOrder(
       const session = await tx.checkoutSession.findUniqueOrThrow({
         where: { id: initial.id },
       });
+      // El carrito ya quedó bloqueado antes del claim; se mantiene hasta el
+      // commit para que una mutación concurrente no cambie líneas/precios
+      // entre la validación de la cotización y el consumo/creación del pedido.
       await lockStorePaymentConfigShared(tx, store.tenantId, store.id);
       const payment = await loadStorePaymentConfig(tx, store.id);
       requireReviewComplete(session, payment);
@@ -536,7 +546,9 @@ export async function createOrder(
       const orderNow = new Date();
       const acceptedManualQuote =
         fulfillment === 'delivery'
-          ? await acceptedManualQuoteForSessionTx(tx, session, orderNow)
+          ? await acceptedManualQuoteForSessionTx(tx, session, orderNow, {
+              throwOnCartMismatch: true,
+            })
           : null;
       if (
         fulfillment === 'delivery' &&
@@ -736,6 +748,16 @@ export async function createOrder(
     // nunca como pagable ni como activa si ya expiró.
     return { view: await viewWithExpiry(deps, full), created: outcome.orderId !== null };
   } catch (err) {
+    // La transacción de compra revirtió al detectar que el carrito cambió
+    // respecto de la cotización aceptada. Persistimos la invalidación en una
+    // transacción nueva para que la cotización no quede reutilizable.
+    if (err instanceof AppError && err.code === 'MANUAL_QUOTE_INVALIDATED') {
+      await invalidateStaleManualQuotesForCheckout(
+        requireDb(),
+        { tenantId: store.tenantId, storeId: store.id, checkoutId },
+        new Date(),
+      );
+    }
     // Carrera o reintento: la sesión ya generó su pedido; se devuelve el
     // existente en lugar de duplicar (ni 500 ni parcial: el rollback de la
     // transacción perdedora no deja filas).

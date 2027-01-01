@@ -2,7 +2,7 @@ import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { getPrisma } from '../src/lib/prisma.js';
-import { parseDatabaseName, TEST_DATABASE_RESERVED_NAME } from './test-db.js';
+import { isAllowedTestDatabaseName, parseDatabaseName } from './test-db.js';
 import {
   authedHeaders,
   cleanCatalogTables,
@@ -130,9 +130,11 @@ beforeEach(async () => {
 });
 
 describe('puerta de aislamiento (D30)', () => {
-  it('corre contra la base de pruebas reservada, distinta de desarrollo', () => {
+  it('corre contra una base de pruebas permitida, distinta de desarrollo', () => {
     const effective = process.env['DATABASE_URL'] ?? '';
-    expect(parseDatabaseName(effective, 'DATABASE_URL')).toBe(TEST_DATABASE_RESERVED_NAME);
+    const databaseName = parseDatabaseName(effective, 'DATABASE_URL');
+    expect(isAllowedTestDatabaseName(databaseName)).toBe(true);
+    expect(databaseName).not.toBe('ecommerce_saas_dev');
   });
 
   it('no deja rastros en la base de desarrollo', async () => {

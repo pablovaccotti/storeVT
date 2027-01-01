@@ -104,6 +104,9 @@ function manualQuote(overrides: Partial<ShippingManualQuoteAdmin> = {}): Shippin
     invalidatedAt: null,
     orderId: null,
     checkoutId: 'checkout-1',
+    customer: { name: 'Ana Gómez', email: 'ana@mail.com', phone: '+5491100000099' },
+    checkoutExpiresAt: '2026-12-28T10:00:00.000Z',
+    checkoutStatus: 'ACTIVE',
     createdAt: '2026-12-27T10:00:00.000Z',
     updatedAt: '2026-12-27T10:00:00.000Z',
     ...overrides,
@@ -526,7 +529,11 @@ describe('ShippingPage', () => {
       expiresAt: '2026-12-28T10:00:00.000Z',
       quotedAt: '2026-12-27T11:00:00.000Z',
     });
-    vi.mocked(api.getShippingQuotes).mockResolvedValue({ items: [requested], total: 1 });
+    vi.mocked(api.getShippingQuotes).mockResolvedValue({
+      items: [requested],
+      total: 1,
+      checkoutTtlHours: 24,
+    });
     const quotedAudit = [
       {
         id: 'a1',
@@ -538,7 +545,7 @@ describe('ShippingPage', () => {
     ];
     const invalidated = manualQuote({ status: 'INVALIDATED' });
     vi.mocked(api.getShippingQuote)
-      .mockResolvedValueOnce({ quote: requested, audit: [] })
+      .mockResolvedValueOnce({ quote: requested, audit: [], checkoutTtlHours: 24 })
       .mockResolvedValueOnce({ quote: quoted, audit: quotedAudit })
       .mockResolvedValue({
         quote: invalidated,
@@ -559,8 +566,15 @@ describe('ShippingPage', () => {
 
     await screen.findByDisplayValue('Retiro Tienda 1');
     expect(await screen.findByText(/Compra checkout-1/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Cliente: Ana Gómez · ana@mail\.com · \+5491100000099/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/la compra vence por defecto a las 24 h/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Ver detalle' }));
     expect(await screen.findByText('Detalle de cotización q1')).toBeInTheDocument();
+    expect(screen.getByText('Nombre: Ana Gómez')).toBeInTheDocument();
+    expect(screen.getByText('Correo: ana@mail.com')).toBeInTheDocument();
+    expect(screen.getByText('Teléfono: +5491100000099')).toBeInTheDocument();
     expect(screen.getByText(/Georef: Buenos Aires \/ Olavarría \/ Olavarría/)).toBeInTheDocument();
 
     await user.type(screen.getByLabelText('Importe acordado (ARS)'), '25000');
@@ -574,7 +588,7 @@ describe('ShippingPage', () => {
     );
     const linkInput = await screen.findByLabelText('Enlace de cotización');
     expect(linkInput).toHaveValue(quoteUrl);
-    expect(screen.getByText(/Enlace de cotización de un solo uso/)).toBeInTheDocument();
+    expect(screen.getByText(/Enlace de cotización:/)).toBeInTheDocument();
     expect(await screen.findByText(/shipping\.manual_quote\.quoted/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Invalidar cotización' }));
@@ -584,5 +598,126 @@ describe('ShippingPage', () => {
     expect(
       await screen.findByText('Cotización invalidada. El enlace ya no puede usarse.'),
     ).toBeInTheDocument();
+  });
+
+  it('muestra No disponible cuando faltan contacto, solicitud o vencimientos', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getShipping).mockResolvedValue(shippingAdmin('Tienda 1'));
+    const missing = manualQuote({
+      status: 'QUOTED',
+      amount: '25000.00',
+      customer: { name: null, email: null, phone: null },
+      createdAt: '',
+      expiresAt: null,
+      checkoutExpiresAt: null,
+      checkoutStatus: null,
+    });
+    vi.mocked(api.getShippingQuotes).mockResolvedValue({
+      items: [missing],
+      total: 1,
+      checkoutTtlHours: 24,
+    });
+    vi.mocked(api.getShippingQuote).mockResolvedValue({
+      quote: missing,
+      audit: [],
+      checkoutTtlHours: 24,
+    });
+    renderPage();
+
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    expect(
+      await screen.findByText(/Cliente: No disponible · No disponible · No disponible/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Solicitada No disponible · Compra checkout-1/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Vencimiento cotización: No disponible · Vencimiento compra: No disponible/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/ana@mail\.com/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\+5491100000099/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Ver detalle' }));
+    expect(await screen.findByText('Detalle de cotización q1')).toBeInTheDocument();
+    expect(screen.getByText('Nombre: No disponible')).toBeInTheDocument();
+    expect(screen.getByText('Correo: No disponible')).toBeInTheDocument();
+    expect(screen.getByText('Teléfono: No disponible')).toBeInTheDocument();
+    expect(screen.getByText('Fecha de solicitud: No disponible')).toBeInTheDocument();
+    expect(screen.getByText('Vencimiento de la cotización: No disponible')).toBeInTheDocument();
+    expect(screen.getByText('Vencimiento de la compra: No disponible')).toBeInTheDocument();
+  });
+
+  it('oculta el aviso de 24 h si la configuración no es 24', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getShipping).mockResolvedValue(shippingAdmin('Tienda 1'));
+    const quote = manualQuote({
+      status: 'QUOTED',
+      amount: '25000.00',
+      expiresAt: '2026-12-30T18:00:00.000Z',
+    });
+    vi.mocked(api.getShippingQuotes).mockResolvedValue({
+      items: [quote],
+      total: 1,
+      checkoutTtlHours: 48,
+    });
+    vi.mocked(api.getShippingQuote).mockResolvedValue({
+      quote,
+      audit: [],
+      checkoutTtlHours: 48,
+    });
+    const first = renderPage();
+
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    expect(await screen.findByText(/Compra checkout-1/)).toBeInTheDocument();
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    expect(screen.queryByText(/la compra vence por defecto a las 24 h/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Ver detalle' }));
+    expect(await screen.findByText('Detalle de cotización q1')).toBeInTheDocument();
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    first.unmount();
+
+    vi.mocked(api.getShippingQuotes).mockResolvedValue({
+      items: [quote],
+      total: 1,
+    });
+    renderPage();
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    expect(await screen.findByText(/Compra checkout-1/)).toBeInTheDocument();
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+  });
+
+  it('muestra el vencimiento propio de la cotización separado del vencimiento de la compra', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getShipping).mockResolvedValue(shippingAdmin('Tienda 1'));
+    const quote = manualQuote({
+      status: 'QUOTED',
+      amount: '25000.00',
+      expiresAt: '2026-12-30T18:00:00.000Z',
+      checkoutExpiresAt: '2026-12-28T10:00:00.000Z',
+    });
+    vi.mocked(api.getShippingQuotes).mockResolvedValue({
+      items: [quote],
+      total: 1,
+      checkoutTtlHours: 24,
+    });
+    vi.mocked(api.getShippingQuote).mockResolvedValue({
+      quote,
+      audit: [],
+      checkoutTtlHours: 24,
+    });
+    renderPage();
+
+    await screen.findByDisplayValue('Retiro Tienda 1');
+    const listExpiry = await screen.findByText(/Vencimiento cotización:/);
+    expect(listExpiry).toHaveTextContent(/Vencimiento cotización: .+ · Vencimiento compra: .+/);
+    expect(listExpiry).not.toHaveTextContent('No disponible');
+    const notice = screen.getByRole('note');
+    expect(notice).toHaveTextContent(/puede ser distinto/i);
+
+    await user.click(screen.getByRole('button', { name: 'Ver detalle' }));
+    expect(await screen.findByText('Detalle de cotización q1')).toBeInTheDocument();
+    const quoteDeadline = screen.getByText(/Vencimiento de la cotización:/);
+    const purchaseDeadline = screen.getByText(/Vencimiento de la compra:/);
+    expect(quoteDeadline).not.toHaveTextContent('No disponible');
+    expect(purchaseDeadline).not.toHaveTextContent('No disponible');
+    expect(quoteDeadline.textContent).not.toBe(purchaseDeadline.textContent);
   });
 });

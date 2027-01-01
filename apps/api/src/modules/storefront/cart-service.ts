@@ -12,6 +12,15 @@ import {
 } from '../identity/tokens.js';
 import { lockAbandonmentCart } from './cart-lock.js';
 import {
+  buildCanonicalCartSnapshot,
+  cartSnapshotFingerprint,
+  lockCartRow,
+} from '../shipping/cart-snapshot.js';
+import {
+  invalidateManualQuotesForCartTx,
+  invalidateManualQuotesForCartsTx,
+} from '../shipping/manual-quote-service.js';
+import {
   cartSelect,
   createCartRepository,
   type CartRepository,
@@ -518,22 +527,49 @@ async function mutate(
   run: (db: ReturnType<typeof requireDb>, cart: CartRow, now: Date) => Promise<void>,
   now: Date = new Date(),
 ): Promise<EnsuredCart> {
-  const ensured = await ensureActiveCart(deps, store, owner, now);
   const db = requireDb();
-  await db.$transaction(
-    async (tx) => {
-      // El touch va primero: bloquea la fila del carrito hasta el commit y
-      // serializa mutaciones concurrentes (tope de líneas, cantidades).
-      await tx.cart.update({ where: { id: ensured.cart.id }, data: { lastActivityAt: now } });
-      await run(tx as ReturnType<typeof requireDb>, ensured.cart, now);
-    },
-    { maxWait: CART_TX_MAX_WAIT_MS, timeout: CART_TX_TIMEOUT_MS },
-  );
-  const updated = await deps.cart.findById(ensured.cart.id);
-  if (!updated) {
-    throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const ensured = await ensureActiveCart(deps, store, owner, now);
+    const outcome = await db.$transaction(
+      async (tx) => {
+        // El lock explícito va primero y se revalida la fila: una fusión
+        // concurrente pudo eliminar el carrito invitado tras el ensure. En ese
+        // caso no se ejecuta `run` y se reintenta con un carrito fresco.
+        await lockCartRow(tx, ensured.cart.id);
+        const current = await tx.cart.findUnique({ where: { id: ensured.cart.id } });
+        if (
+          !current ||
+          current.tenantId !== store.tenantId ||
+          current.storeId !== store.id ||
+          current.ownerKey !== ensured.cart.ownerKey ||
+          current.status !== 'ACTIVE'
+        ) {
+          return null;
+        }
+        const touched = await tx.cart.update({
+          where: { id: current.id },
+          data: { lastActivityAt: now },
+        });
+        const before = cartSnapshotFingerprint(await buildCanonicalCartSnapshot(tx, touched));
+        await run(tx as ReturnType<typeof requireDb>, touched, now);
+        const after = cartSnapshotFingerprint(await buildCanonicalCartSnapshot(tx, touched));
+        if (before !== after) {
+          await invalidateManualQuotesForCartTx(
+            tx,
+            { tenantId: store.tenantId, storeId: store.id, cartId: touched.id },
+            'cart_changed',
+            now,
+          );
+        }
+        return touched;
+      },
+      { maxWait: CART_TX_MAX_WAIT_MS, timeout: CART_TX_TIMEOUT_MS },
+    );
+    if (outcome) {
+      return { cart: outcome, rotatedGuest: ensured.rotatedGuest };
+    }
   }
-  return { cart: updated, rotatedGuest: ensured.rotatedGuest };
+  throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
 }
 
 export async function addCartItem(
@@ -696,83 +732,212 @@ export async function mergeGuestCart(
     throw new AppError(400, 'VALIDATION_ERROR', 'Identidad anónima inválida');
   }
   const db = requireDb();
+  const user = ownerForUser(userId);
   const guestCart = await deps.cart.findByOwner(store.id, guest.ownerKey, 'ACTIVE');
-  const userEnsured = await ensureActiveCart(deps, store, ownerForUser(userId), now);
+  const userEnsured = await ensureActiveCart(deps, store, user, now);
   if (!guestCart) {
     return { ensured: userEnsured, report: { merged: false, moved: 0, dropped: [] } };
   }
-  const guestWithStatus = await applyStatusTransition(deps, guestCart, now);
-  if (guestWithStatus.status !== 'ACTIVE' && guestWithStatus.status !== 'ABANDONED') {
-    return { ensured: userEnsured, report: { merged: false, moved: 0, dropped: [] } };
-  }
-  const [guestLines, userLines] = await Promise.all([
-    deps.cart.listItems(guestCart.id),
-    deps.cart.listItems(userEnsured.cart.id),
-  ]);
-  const variantIds = [...new Set([...guestLines, ...userLines].map((line) => line.variantId))];
-  const found = await deps.storefront.findVariantsForValidation(store.tenantId, variantIds);
-  const byId = new Map(found.map((variant) => [variant.id, variant]));
-  const userQty = new Map(userLines.map((line) => [line.variantId, line.quantity]));
-  const dropped: MergeReport['dropped'] = [];
-  const target: Array<{ productId: string; variantId: string; quantity: number }> = [];
-  for (const line of userLines) {
-    const variant = byId.get(line.variantId);
-    if (variant && variant.product.status === 'PUBLISHED' && variant.isActive) {
-      target.push({
-        productId: variant.product.id,
-        variantId: line.variantId,
-        quantity: line.quantity,
+  const outcome = await db.$transaction(
+    async (tx) => {
+      // Orden canónico de locks de recuperación: Advisory(cartId, tenant) →
+      // Cart(es) → CheckoutSession → Quote. Los dos carritos se bloquean en
+      // orden determinista por id antes de tocar sesiones o cotizaciones.
+      const cartIds = [...new Set([userEnsured.cart.id, guestCart.id])].sort();
+      for (const cartId of cartIds) {
+        await lockAbandonmentCart(
+          tx,
+          { cartId, tenantId: store.tenantId, storeId: store.id },
+          'UPDATE',
+        );
+      }
+      // El borrado del carrito invitado cascada a sus sesiones y cotizaciones;
+      // bloquear las sesiones después del carrito respeta el orden
+      // Cart → CheckoutSession de recuperación y despacho.
+      await tx.$queryRaw`
+        SELECT "id" FROM "checkout_sessions"
+        WHERE "cartId" = ${guestCart.id}
+          AND "tenantId" = ${store.tenantId}
+          AND "storeId" = ${store.id}
+        ORDER BY "id" ASC
+        FOR UPDATE
+      `;
+      const lockedUser = await tx.cart.findUnique({ where: { id: userEnsured.cart.id } });
+      if (
+        !lockedUser ||
+        lockedUser.tenantId !== store.tenantId ||
+        lockedUser.storeId !== store.id ||
+        lockedUser.ownerKey !== user.ownerKey
+      ) {
+        throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
+      }
+      const userEffective = effectiveStatus(lockedUser, now);
+      if (
+        lockedUser.status === 'EXPIRED' ||
+        lockedUser.status === 'CONVERTED' ||
+        userEffective === 'EXPIRED'
+      ) {
+        throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
+      }
+      const activeUser = await tx.cart.update({
+        where: { id: lockedUser.id },
+        data: { status: 'ACTIVE', lastActivityAt: now },
       });
-    }
-  }
-  let moved = 0;
-  for (const line of guestLines) {
-    const variant = byId.get(line.variantId);
-    if (!variant) {
-      dropped.push({ variantId: line.variantId, reason: 'NOT_FOUND' });
-      continue;
-    }
-    if (variant.product.status !== 'PUBLISHED' || !variant.isActive) {
-      dropped.push({ variantId: line.variantId, reason: 'UNAVAILABLE' });
-      continue;
-    }
-    const current = userQty.get(line.variantId) ?? 0;
-    if (current > 0 && target.length >= MAX_CART_LINES) {
-      // La línea ya existe: solo suma cantidad.
-    } else if (current === 0 && target.length >= MAX_CART_LINES) {
-      dropped.push({ variantId: line.variantId, reason: 'LIMIT_EXCEEDED' });
-      continue;
-    }
-    const quantity = Math.min(MAX_LINE_QUANTITY, current + line.quantity);
-    userQty.set(line.variantId, quantity);
-    const slot = target.find((entry) => entry.variantId === line.variantId);
-    if (slot) {
-      slot.quantity = quantity;
-    } else {
-      target.push({ productId: variant.product.id, variantId: line.variantId, quantity });
-    }
-    moved += 1;
-  }
-  await db.$transaction(async (tx) => {
-    await tx.cartItem.deleteMany({ where: { cartId: userEnsured.cart.id } });
-    if (target.length > 0) {
-      await tx.cartItem.createManyAndReturn({
-        data: target.map((line) => ({ cartId: userEnsured.cart.id, ...line })),
+      const lockedGuest = await tx.cart.findUnique({ where: { id: guestCart.id } });
+      if (
+        !lockedGuest ||
+        lockedGuest.tenantId !== store.tenantId ||
+        lockedGuest.storeId !== store.id ||
+        lockedGuest.ownerKey !== guest.ownerKey ||
+        lockedGuest.ownerUserId !== null
+      ) {
+        return {
+          merged: false as const,
+          userCart: activeUser,
+          moved: 0,
+          dropped: [] as MergeReport['dropped'],
+        };
+      }
+      const guestEffective = effectiveStatus(lockedGuest, now);
+      if (guestEffective !== 'ACTIVE' && guestEffective !== 'ABANDONED') {
+        if (guestEffective !== lockedGuest.status) {
+          await tx.cart.update({
+            where: { id: lockedGuest.id },
+            data: { status: guestEffective, lastActivityAt: now },
+          });
+        }
+        return {
+          merged: false as const,
+          userCart: activeUser,
+          moved: 0,
+          dropped: [] as MergeReport['dropped'],
+        };
+      }
+      // Un pedido existente referencia al carrito con FK Restrict. No se puede
+      // borrar el carrito invitado sin romper esa garantía; se rechaza la
+      // fusión completa de forma controlada antes de modificar líneas.
+      const linkedOrder = await tx.order.findFirst({
+        where: {
+          cartId: lockedGuest.id,
+          tenantId: store.tenantId,
+          storeId: store.id,
+        },
+        select: { id: true },
       });
-    }
-    await tx.cart.update({
-      where: { id: userEnsured.cart.id },
-      data: { lastActivityAt: now },
-    });
-    // Invalida la identidad anónima: el token viejo ya no resuelve carrito.
-    await tx.cart.delete({ where: { id: guestCart.id } });
-  });
-  const updated = await deps.cart.findById(userEnsured.cart.id);
-  if (!updated) {
-    throw new AppError(404, 'CART_NOT_FOUND', 'Carrito no encontrado');
-  }
+      if (linkedOrder) {
+        throw new AppError(
+          409,
+          'GUEST_CART_HAS_ORDER',
+          'El carrito invitado ya tiene un pedido asociado y no se puede fusionar',
+        );
+      }
+      // Releer líneas y variantes dentro de la transacción, ya con ambos
+      // carritos bloqueados: una mutación concurrente no puede perderse ni
+      // dejar el objetivo calculado con datos viejos.
+      const guestLines = await tx.cartItem.findMany({
+        where: { cartId: lockedGuest.id },
+        orderBy: { createdAt: 'asc' },
+        select: { variantId: true, quantity: true },
+      });
+      const userLines = await tx.cartItem.findMany({
+        where: { cartId: activeUser.id },
+        orderBy: { createdAt: 'asc' },
+        select: { variantId: true, quantity: true },
+      });
+      const variantIds = [...new Set([...guestLines, ...userLines].map((line) => line.variantId))];
+      const found =
+        variantIds.length === 0
+          ? []
+          : await tx.productVariant.findMany({
+              where: { tenantId: store.tenantId, id: { in: variantIds } },
+              select: {
+                id: true,
+                isActive: true,
+                product: { select: { id: true, status: true } },
+              },
+            });
+      const byId = new Map(found.map((variant) => [variant.id, variant]));
+      const userQty = new Map(userLines.map((line) => [line.variantId, line.quantity]));
+      const dropped: MergeReport['dropped'] = [];
+      const target: Array<{ productId: string; variantId: string; quantity: number }> = [];
+      for (const line of userLines) {
+        const variant = byId.get(line.variantId);
+        if (variant && variant.product.status === 'PUBLISHED' && variant.isActive) {
+          target.push({
+            productId: variant.product.id,
+            variantId: line.variantId,
+            quantity: line.quantity,
+          });
+        }
+      }
+      let moved = 0;
+      for (const line of guestLines) {
+        const variant = byId.get(line.variantId);
+        if (!variant) {
+          dropped.push({ variantId: line.variantId, reason: 'NOT_FOUND' });
+          continue;
+        }
+        if (variant.product.status !== 'PUBLISHED' || !variant.isActive) {
+          dropped.push({ variantId: line.variantId, reason: 'UNAVAILABLE' });
+          continue;
+        }
+        const current = userQty.get(line.variantId) ?? 0;
+        if (current > 0 && target.length >= MAX_CART_LINES) {
+          // La línea ya existe: solo suma cantidad.
+        } else if (current === 0 && target.length >= MAX_CART_LINES) {
+          dropped.push({ variantId: line.variantId, reason: 'LIMIT_EXCEEDED' });
+          continue;
+        }
+        const quantity = Math.min(MAX_LINE_QUANTITY, current + line.quantity);
+        userQty.set(line.variantId, quantity);
+        const slot = target.find((entry) => entry.variantId === line.variantId);
+        if (slot) {
+          slot.quantity = quantity;
+        } else {
+          target.push({ productId: variant.product.id, variantId: line.variantId, quantity });
+        }
+        moved += 1;
+      }
+      const before = cartSnapshotFingerprint(await buildCanonicalCartSnapshot(tx, activeUser));
+      await tx.cartItem.deleteMany({ where: { cartId: activeUser.id } });
+      if (target.length > 0) {
+        await tx.cartItem.createManyAndReturn({
+          data: target.map((line) => ({ cartId: activeUser.id, ...line })),
+        });
+      }
+      const after = cartSnapshotFingerprint(await buildCanonicalCartSnapshot(tx, activeUser));
+      const invalidations: Array<{ cartId: string; reason: string }> = [];
+      if (before !== after) {
+        invalidations.push({ cartId: activeUser.id, reason: 'cart_changed' });
+      }
+      // El carrito invitado desaparece: sus cotizaciones activas ya no pueden
+      // sobrevivir a la fusión.
+      invalidations.push({ cartId: lockedGuest.id, reason: 'cart_merged' });
+      await invalidateManualQuotesForCartsTx(
+        tx,
+        { tenantId: store.tenantId, storeId: store.id },
+        invalidations,
+        now,
+      );
+      // Invalida la identidad anónima: el token viejo ya no resuelve carrito.
+      // El invitado está bloqueado y revalidado, así que un reintento
+      // concurrente no puede borrar dos veces la misma fila.
+      await tx.cart.delete({ where: { id: lockedGuest.id }, select: { id: true } });
+      return {
+        merged: true as const,
+        userCart: activeUser,
+        moved,
+        dropped,
+      };
+    },
+    { maxWait: CART_TX_MAX_WAIT_MS, timeout: CART_TX_TIMEOUT_MS },
+  );
   return {
-    ensured: { cart: updated, rotatedGuest: null },
-    report: { merged: true, moved, dropped },
+    ensured: { cart: outcome.userCart, rotatedGuest: userEnsured.rotatedGuest },
+    report: {
+      merged: outcome.merged,
+      moved: outcome.moved,
+      dropped: outcome.dropped,
+    },
   };
 }

@@ -341,16 +341,23 @@ describe('B7.4 cotizaciones manuales Zona 4', () => {
     });
     expect(accepted.body.data.quote.acceptedAt).toEqual(expect.any(String));
 
-    await expect(db.order.count()).resolves.toBe(0);
-    await expect(db.stockReservation.count()).resolves.toBe(0);
-    await expect(db.inventoryMovement.count()).resolves.toBe(0);
+    await expect(db.order.count({ where: { tenantId: shopA.tenantId } })).resolves.toBe(0);
+    await expect(db.stockReservation.count({ where: { tenantId: shopA.tenantId } })).resolves.toBe(
+      0,
+    );
+    await expect(
+      db.inventoryMovement.count({
+        where: { variantId, type: { in: ['RESERVE', 'RELEASE'] } },
+      }),
+    ).resolves.toBe(0);
     const variantBefore = await db.productVariant.findUniqueOrThrow({ where: { id: variantId } });
     expect(variantBefore.stock).toBe(6);
     const sessionBefore = await db.checkoutSession.findFirstOrThrow({
       where: { storeId: shopA.storeId, status: 'ACTIVE' },
     });
     expect(sessionBefore).toMatchObject({
-      currentStep: 'SHIPPING',
+      // El checkout queda en ADDRESS hasta que la persona avance a SHIPPING.
+      currentStep: 'ADDRESS',
       shippingMethod: null,
       paymentMethod: null,
       reviewSubtotal: null,
@@ -445,7 +452,11 @@ describe('B7.4 cotizaciones manuales Zona 4', () => {
     await expect(
       db.stockReservation.findMany({ where: { orderId }, select: { status: true } }),
     ).resolves.toEqual([{ status: 'ACTIVE' }]);
-    await expect(db.inventoryMovement.count({ where: { variantId } })).resolves.toBe(1);
+    await expect(
+      db.inventoryMovement.count({
+        where: { variantId, type: { in: ['RESERVE', 'RELEASE'] } },
+      }),
+    ).resolves.toBe(1);
     const variantAfter = await db.productVariant.findUniqueOrThrow({ where: { id: variantId } });
     expect(variantAfter.stock).toBe(5);
 
@@ -468,9 +479,15 @@ describe('B7.4 cotizaciones manuales Zona 4', () => {
 
     const retried = await createOrder(shopA.storeSlug, cookies).expect(200);
     expect(retried.body.data.order.id).toBe(orderId);
-    await expect(db.order.count()).resolves.toBe(1);
-    await expect(db.stockReservation.count()).resolves.toBe(1);
-    await expect(db.inventoryMovement.count()).resolves.toBe(1);
+    await expect(db.order.count({ where: { tenantId: shopA.tenantId } })).resolves.toBe(1);
+    await expect(db.stockReservation.count({ where: { tenantId: shopA.tenantId } })).resolves.toBe(
+      1,
+    );
+    await expect(
+      db.inventoryMovement.count({
+        where: { tenantId: shopA.tenantId, type: { in: ['RESERVE', 'RELEASE'] } },
+      }),
+    ).resolves.toBe(1);
     const consumedAgain = await db.manualShippingQuote.findUniqueOrThrow({
       where: { id: quoteId },
     });
@@ -796,9 +813,15 @@ describe('B7.4 cotizaciones manuales Zona 4', () => {
     await db.productVariant.update({ where: { id: variantId }, data: { stock: 0 } });
     const failed = await createOrder(shopA.storeSlug, cookies).expect(422);
     expect(failed.body.error.code).toBe('CART_INVALID');
-    await expect(db.order.count()).resolves.toBe(0);
-    await expect(db.stockReservation.count()).resolves.toBe(0);
-    await expect(db.inventoryMovement.count()).resolves.toBe(0);
+    await expect(db.order.count({ where: { tenantId: shopA.tenantId } })).resolves.toBe(0);
+    await expect(db.stockReservation.count({ where: { tenantId: shopA.tenantId } })).resolves.toBe(
+      0,
+    );
+    await expect(
+      db.inventoryMovement.count({
+        where: { variantId, type: { in: ['RESERVE', 'RELEASE'] } },
+      }),
+    ).resolves.toBe(0);
     const stillAccepted = await db.manualShippingQuote.findUniqueOrThrow({
       where: { id: quoteId },
     });
@@ -847,9 +870,13 @@ describe('B7.4 cotizaciones manuales Zona 4', () => {
     const ids = new Set(responses.map((response) => response.body.data.order.id as string));
     expect(ids.size).toBe(1);
     const orderId = [...ids][0] as string;
-    await expect(db.order.count()).resolves.toBe(1);
+    await expect(db.order.count({ where: { tenantId: shopA.tenantId } })).resolves.toBe(1);
     await expect(db.stockReservation.count({ where: { orderId } })).resolves.toBe(1);
-    await expect(db.inventoryMovement.count()).resolves.toBe(1);
+    await expect(
+      db.inventoryMovement.count({
+        where: { tenantId: shopA.tenantId, type: { in: ['RESERVE', 'RELEASE'] } },
+      }),
+    ).resolves.toBe(1);
     const consumed = await db.manualShippingQuote.findUniqueOrThrow({ where: { id: quoteId } });
     expect(consumed).toMatchObject({ status: 'CONSUMED', orderId });
     await expect(

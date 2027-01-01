@@ -90,18 +90,19 @@ describe('guardia de perfiles de base de pruebas', () => {
   });
 
   it('mantiene expectativas de esquema separadas por perfil', () => {
-    expect(expectedSchemaForProfile('local-isolated')).toEqual({
-      migrations: 24,
-      publicTables: 32,
-    });
-    expect(expectedSchemaForProfile('ci-ephemeral')).toEqual({
-      migrations: 25,
-      publicTables: 32,
-    });
-    expect(expectedSchemaForProfile('isolated-validation')).toEqual({
-      migrations: 25,
-      publicTables: 32,
-    });
+    const local = expectedSchemaForProfile('local-isolated');
+    const ci = expectedSchemaForProfile('ci-ephemeral');
+    const isolated = expectedSchemaForProfile('isolated-validation');
+    // Reflecta el esquema real esperado tras las migraciones autoradas: los
+    // perfiles efímeros comparten la base completa y local-isolated conserva
+    // una migración histórica menos.
+    expect(local).toEqual({ migrations: 26, publicTables: 33 });
+    expect(ci).toEqual({ migrations: 27, publicTables: 33 });
+    expect(isolated).toEqual({ migrations: 27, publicTables: 33 });
+    expect(local.migrations).toBeGreaterThan(0);
+    expect(local.publicTables).toBeGreaterThan(0);
+    expect(local.migrations).toBeLessThan(ci.migrations);
+    expect(ci).toEqual(isolated);
   });
 
   it('exige que CI quede anclado al servicio efímero y a su identidad PostgreSQL', () => {

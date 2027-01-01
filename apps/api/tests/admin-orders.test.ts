@@ -524,16 +524,32 @@ describe('acciones administrativas de pedidos', () => {
     const back = await orderAction(shopA, orderId, 'status', { status: 'CONFIRMED' }).expect(422);
     expect(back.body.error.code).toBe('ORDER_TRANSITION_INVALID');
 
-    await orderAction(shopA, orderId, 'status', { status: 'SHIPPED' }).expect(200);
+    const shipmentPath = `${ordersPath(shopA)}/${orderId}/shipment`;
+    await request(app)
+      .put(shipmentPath)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({ description: 'Preparar retiro antes de la entrega' })
+      .expect(200);
+    // El retiro no pasa por SHIPPED: se entrega directamente desde listo.
+    const shippedRejected = await orderAction(shopA, orderId, 'status', {
+      status: 'SHIPPED',
+    }).expect(422);
+    expect(shippedRejected.body.error.code).toBe('ORDER_TRANSITION_INVALID');
+    await request(app)
+      .post(`${shipmentPath}/events`)
+      .set(authedHeaders(shopA.cookies, true))
+      .send({ status: 'READY_TO_DISPATCH' })
+      .expect(200);
     const delivered = await orderAction(shopA, orderId, 'status', {
       status: 'DELIVERED',
     }).expect(200);
     expect(delivered.body.data.order.status).toBe('DELIVERED');
     expect(delivered.body.data.actions.statusTransitions).toEqual([]);
+    expect(delivered.body.data.shipment).toMatchObject({ status: 'DELIVERED' });
 
     const db = testDb();
     expect(await db.orderEvent.count({ where: { orderId, action: 'order.status_changed' } })).toBe(
-      4,
+      3,
     );
     expect(await db.stockReservation.count({ where: { orderId, status: 'CONSUMED' } })).toBe(1);
   });
@@ -892,7 +908,7 @@ describe('gestión administrativa de envíos B7', () => {
       description: 'Entregado en mostrador',
     }).expect(200);
     expect(delivered.body.data.order).toMatchObject({
-      status: 'CONFIRMED',
+      status: 'DELIVERED',
       paymentStatus: 'APPROVED',
     });
     expect(delivered.body.data.shipment ?? delivered.body.data.order.shipment).toMatchObject({
@@ -994,7 +1010,7 @@ describe('gestión administrativa de envíos B7', () => {
       description: 'Retirado en mostrador',
     }).expect(200);
     expect(delivered.body.data.order).toMatchObject({
-      status: 'CONFIRMED',
+      status: 'DELIVERED',
       paymentStatus: 'PENDING',
     });
     const deliveredShipment = delivered.body.data.shipment ?? delivered.body.data.order.shipment;
@@ -1005,7 +1021,8 @@ describe('gestión administrativa de envíos B7', () => {
     const terminal = await postShipmentEvent(orderId, shopA.cookies, {
       status: 'CANCELLED',
     }).expect(422);
-    expect(terminal.body.error.code).toBe('SHIPMENT_TRANSITION_INVALID');
+    // Un pedido entregado vuelve inmutable su envío: ya no admite gestión.
+    expect(terminal.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
   });
 
   it('bloquea gestión de envío en pedidos cancelados', async () => {

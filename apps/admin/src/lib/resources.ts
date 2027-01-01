@@ -360,6 +360,13 @@ export interface ShippingManualQuoteAdmin {
   invalidatedAt: string | null;
   orderId: string | null;
   checkoutId: string;
+  customer?: {
+    name: string | null;
+    email: string | null;
+    phone: string | null;
+  };
+  checkoutExpiresAt?: string | null;
+  checkoutStatus?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -596,7 +603,7 @@ export const getShippingQuotes = (
   tenantId: string,
   storeId: string,
   filters: { status?: ShippingManualQuoteStatus; search?: string } = {},
-): Promise<{ items: ShippingManualQuoteAdmin[]; total: number }> => {
+): Promise<{ items: ShippingManualQuoteAdmin[]; total: number; checkoutTtlHours?: number }> => {
   const params = new URLSearchParams();
   if (filters.status) params.set('status', filters.status);
   if (filters.search) params.set('search', filters.search);
@@ -610,8 +617,11 @@ export const getShippingQuote = (
   tenantId: string,
   storeId: string,
   quoteId: string,
-): Promise<{ quote: ShippingManualQuoteAdmin; audit: ShippingManualQuoteDetailAudit[] }> =>
-  apiGet(`/tenants/${tenantId}/stores/${storeId}/shipping/quotes/${quoteId}`);
+): Promise<{
+  quote: ShippingManualQuoteAdmin;
+  audit: ShippingManualQuoteDetailAudit[];
+  checkoutTtlHours?: number;
+}> => apiGet(`/tenants/${tenantId}/stores/${storeId}/shipping/quotes/${quoteId}`);
 
 export const quoteShippingManualQuote = (
   tenantId: string,

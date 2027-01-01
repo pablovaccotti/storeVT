@@ -828,6 +828,8 @@ model ManualShippingQuote {
   amount          Decimal?                  @db.Decimal(12, 2)
   currency        String                    @default("ARS")
   destinationJson Json
+  cartSnapshotJson Json?
+  cartFingerprint  String?
   tokenHash       String?                   @unique
   expiresAt       DateTime?
   quotedAt        DateTime?

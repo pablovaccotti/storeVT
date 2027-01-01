@@ -19,6 +19,13 @@ import {
   resolveGeorefSelection,
 } from './georef-catalog.js';
 import type { AcceptedManualQuote } from '../storefront/shipping-config.service.js';
+import {
+  buildCanonicalCartSnapshot,
+  cartSnapshotFingerprint,
+  cartSnapshotMatchesRow,
+  lockCartRow,
+  type CanonicalCartSnapshot,
+} from './cart-snapshot.js';
 
 export const MANUAL_QUOTE_ENTITY = 'ManualShippingQuote';
 const ACTIVE_STATUSES: ManualShippingQuoteStatus[] = ['REQUESTED', 'QUOTED', 'ACCEPTED'];
@@ -125,7 +132,28 @@ export function canonicalZ4Destination(address: unknown): Record<string, unknown
   return { ...raw, ...georefAddressPatch(resolved) };
 }
 
-export function serializeManualQuote(row: ManualShippingQuote) {
+export interface ManualQuoteAdminContext {
+  customer: { name: string | null; email: string | null; phone: string | null };
+  checkoutExpiresAt: string | null;
+  checkoutStatus: string | null;
+}
+
+function contactText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+function contactOf(value: unknown): ManualQuoteAdminContext['customer'] {
+  const raw = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  return {
+    name: contactText(raw['name']),
+    email: contactText(raw['email']),
+    phone: contactText(raw['phone']),
+  };
+}
+
+export function serializeManualQuote(row: ManualShippingQuote, extra?: ManualQuoteAdminContext) {
   const destination =
     row.destinationJson && typeof row.destinationJson === 'object'
       ? (row.destinationJson as Record<string, unknown>)
@@ -157,7 +185,14 @@ export function serializeManualQuote(row: ManualShippingQuote) {
     checkoutId: row.checkoutId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
-    // tokenHash nunca se serializa.
+    ...(extra
+      ? {
+          customer: extra.customer,
+          checkoutExpiresAt: extra.checkoutExpiresAt,
+          checkoutStatus: extra.checkoutStatus,
+        }
+      : {}),
+    // tokenHash, snapshot y fingerprint del carrito nunca se serializan.
   };
 }
 
@@ -296,7 +331,7 @@ async function expireOverdueInScopeTx(
       expiresAt: { lte: now },
     },
     select: { id: true, tenantId: true, storeId: true },
-    orderBy: { createdAt: 'asc' },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
   for (const candidate of candidates) {
     const locked = await lockQuote(tx, candidate.tenantId, candidate.storeId, candidate.id);
@@ -340,6 +375,54 @@ export async function expireOverdueManualQuotesForCheckout(
   });
 }
 
+async function adminContextsForRows(
+  db: QuoteDb,
+  rows: ManualShippingQuote[],
+  tenantId: string,
+  storeId: string,
+): Promise<Map<string, ManualQuoteAdminContext>> {
+  const checkoutIds = [...new Set(rows.map((row) => row.checkoutId))];
+  const orderIds = [
+    ...new Set(rows.map((row) => row.orderId).filter((id): id is string => Boolean(id))),
+  ];
+  const [checkouts, orders] = await Promise.all([
+    checkoutIds.length === 0
+      ? Promise.resolve([])
+      : db.checkoutSession.findMany({
+          where: { id: { in: checkoutIds }, tenantId, storeId },
+          select: { id: true, status: true, expiresAt: true, contactJson: true },
+        }),
+    orderIds.length === 0
+      ? Promise.resolve([])
+      : db.order.findMany({
+          where: { id: { in: orderIds }, tenantId, storeId },
+          select: { id: true, contactJson: true },
+        }),
+  ]);
+  const checkoutById = new Map(checkouts.map((checkout) => [checkout.id, checkout]));
+  const orderById = new Map(orders.map((order) => [order.id, order]));
+  return new Map(
+    rows.map((row) => {
+      const checkout = checkoutById.get(row.checkoutId);
+      const order = row.orderId ? orderById.get(row.orderId) : undefined;
+      const checkoutContact = contactOf(checkout?.contactJson);
+      const orderContact = contactOf(order?.contactJson);
+      return [
+        row.id,
+        {
+          customer: {
+            name: checkoutContact.name ?? orderContact.name,
+            email: checkoutContact.email ?? orderContact.email,
+            phone: checkoutContact.phone ?? orderContact.phone,
+          },
+          checkoutExpiresAt: checkout ? checkout.expiresAt.toISOString() : null,
+          checkoutStatus: checkout?.status ?? null,
+        },
+      ];
+    }),
+  );
+}
+
 export async function listAdminManualQuotes(
   db: PrismaClient,
   tenantId: string,
@@ -374,7 +457,12 @@ export async function listAdminManualQuotes(
       take: query.limit,
     }),
   ]);
-  return { items: rows.map(serializeManualQuote), total };
+  const contexts = await adminContextsForRows(db, rows, tenantId, storeId);
+  return {
+    items: rows.map((row) => serializeManualQuote(row, contexts.get(row.id))),
+    total,
+    checkoutTtlHours: getEnv().CHECKOUT_TTL_HOURS,
+  };
 }
 
 export async function getAdminManualQuote(
@@ -401,8 +489,10 @@ export async function getAdminManualQuote(
       createdAt: true,
     },
   });
+  const contexts = await adminContextsForRows(db, [row], tenantId, storeId);
   return {
-    quote: serializeManualQuote(row),
+    quote: serializeManualQuote(row, contexts.get(row.id)),
+    checkoutTtlHours: getEnv().CHECKOUT_TTL_HOURS,
     audit: audit.map((event) => ({
       id: event.id,
       action: event.action,
@@ -413,11 +503,25 @@ export async function getAdminManualQuote(
   };
 }
 
+async function currentSnapshotForCart(
+  tx: QuoteDb,
+  cartId: string,
+): Promise<{
+  cart: { id: string; tenantId: string; storeId: string; currency: string; status: string };
+  snapshot: CanonicalCartSnapshot;
+} | null> {
+  const cart = await tx.cart.findUnique({ where: { id: cartId } });
+  if (!cart) return null;
+  return { cart, snapshot: await buildCanonicalCartSnapshot(tx, cart) };
+}
+
+// Devuelve false cuando el carrito cambió y la cotización quedó invalidada en
+// esta misma transacción (la invalidación debe commitearse).
 async function assertQuoteContext(
   tx: Prisma.TransactionClient,
   row: ManualShippingQuote,
   now: Date,
-) {
+): Promise<boolean> {
   const session = await tx.checkoutSession.findUnique({ where: { id: row.checkoutId } });
   if (
     !session ||
@@ -442,6 +546,12 @@ async function assertQuoteContext(
       'La dirección de la compra cambió; la cotización ya no corresponde',
     );
   }
+  const current = await currentSnapshotForCart(tx, row.cartId);
+  if (!current || !cartSnapshotMatchesRow(row, current.snapshot)) {
+    await markInvalidated(tx, row, now, 'cart_changed', null);
+    return false;
+  }
+  return true;
 }
 
 export async function quoteAdminManualQuote(
@@ -470,7 +580,8 @@ export async function quoteAdminManualQuote(
         'La cotización ya no admite cambios de importe o vigencia',
       );
     }
-    await assertQuoteContext(tx, row, now);
+    const contextValid = await assertQuoteContext(tx, row, now);
+    if (!contextValid) return { invalidatedByCart: true as const };
     const token = newManualQuoteToken();
     const updated = await tx.manualShippingQuote.update({
       where: { id: row.id },
@@ -507,6 +618,13 @@ export async function quoteAdminManualQuote(
     });
     return { row: updated, quoteUrl: buildManualQuoteUrl(token) };
   });
+  if ('invalidatedByCart' in result) {
+    throw new AppError(
+      409,
+      'MANUAL_QUOTE_INVALIDATED',
+      'El carrito cambió; la cotización ya no corresponde y fue invalidada',
+    );
+  }
   return { quote: serializeManualQuote(result.row), quoteUrl: result.quoteUrl };
 }
 
@@ -534,7 +652,8 @@ export async function rotateAdminManualQuoteLink(
     if (!row.expiresAt || row.expiresAt.getTime() <= now.getTime()) {
       throw new AppError(422, 'MANUAL_QUOTE_EXPIRED', 'La cotización ya está vencida');
     }
-    await assertQuoteContext(tx, row, now);
+    const contextValid = await assertQuoteContext(tx, row, now);
+    if (!contextValid) return { invalidatedByCart: true as const };
     const token = newManualQuoteToken();
     const updated = await tx.manualShippingQuote.update({
       where: { id: row.id },
@@ -551,6 +670,13 @@ export async function rotateAdminManualQuoteLink(
     });
     return { row: updated, quoteUrl: buildManualQuoteUrl(token) };
   });
+  if ('invalidatedByCart' in result) {
+    throw new AppError(
+      409,
+      'MANUAL_QUOTE_INVALIDATED',
+      'El carrito cambió; la cotización ya no corresponde y fue invalidada',
+    );
+  }
   return { quote: serializeManualQuote(result.row), quoteUrl: result.quoteUrl };
 }
 
@@ -645,9 +771,13 @@ export async function requestManualQuote(
   db: PrismaClient,
   resolved: ManualQuoteCheckoutOwner,
   now: Date = new Date(),
-) {
+  attempt = 0,
+): Promise<PublicManualQuote> {
   try {
     const row = await db.$transaction(async (tx) => {
+      // Orden canónico Cart → CheckoutSession → Quote, alineado con
+      // recuperación/despacho y con el resto de flujos del carrito.
+      await lockCartRow(tx, resolved.session.cartId);
       const session = await lockedActiveSession(tx, resolved.session, now);
       if (session.fulfillmentType === 'PICKUP') {
         throw new AppError(
@@ -664,6 +794,12 @@ export async function requestManualQuote(
           'La dirección no requiere una cotización manual de Zona 4',
         );
       }
+      const current = await currentSnapshotForCart(tx, session.cartId);
+      if (!current) {
+        throw new AppError(404, 'CHECKOUT_NOT_FOUND', 'Compra no encontrada');
+      }
+      const snapshot = current.snapshot;
+      const fingerprint = cartSnapshotFingerprint(snapshot);
       await expireOverdueInScopeTx(
         tx,
         { tenantId: session.tenantId, storeId: session.storeId, checkoutId: session.id },
@@ -674,7 +810,10 @@ export async function requestManualQuote(
         orderBy: { createdAt: 'desc' },
       });
       if (existing) {
-        return existing;
+        if (cartSnapshotMatchesRow(existing, snapshot)) {
+          return existing;
+        }
+        await markInvalidated(tx, existing, now, 'cart_changed', null);
       }
       const created = await tx.manualShippingQuote.create({
         data: {
@@ -686,6 +825,8 @@ export async function requestManualQuote(
           status: 'REQUESTED',
           currency: 'ARS',
           destinationJson: destination as Prisma.InputJsonValue,
+          cartSnapshotJson: snapshot as unknown as Prisma.InputJsonValue,
+          cartFingerprint: fingerprint,
         },
       });
       await writeAudit(tx, {
@@ -703,7 +844,11 @@ export async function requestManualQuote(
     });
     return serializePublicManualQuote(row);
   } catch (err) {
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === 'P2002' &&
+      attempt === 0
+    ) {
       const existing = await db.manualShippingQuote.findFirst({
         where: {
           checkoutId: resolved.session.id,
@@ -713,7 +858,19 @@ export async function requestManualQuote(
         },
         orderBy: { createdAt: 'desc' },
       });
-      if (existing) return serializePublicManualQuote(existing);
+      if (existing) {
+        const current = await currentSnapshotForCart(db, existing.cartId);
+        if (current && cartSnapshotMatchesRow(existing, current.snapshot)) {
+          return serializePublicManualQuote(existing);
+        }
+        await db.$transaction(async (tx) => {
+          const locked = await lockQuote(tx, existing.tenantId, existing.storeId, existing.id);
+          if (locked && ACTIVE_STATUSES.includes(locked.status)) {
+            await markInvalidated(tx, locked, now, 'cart_changed', null);
+          }
+        });
+        return requestManualQuote(db, resolved, now, attempt + 1);
+      }
     }
     throw err;
   }
@@ -734,6 +891,8 @@ async function tokenQuoteTransaction(
 ): Promise<TokenOutcome> {
   const tokenHash = hashManualQuoteToken(token);
   return db.$transaction(async (tx) => {
+    // Orden canónico Cart → CheckoutSession → Quote.
+    await lockCartRow(tx, resolved.session.cartId);
     let session;
     try {
       session = await lockedActiveSession(tx, resolved.session, now);
@@ -743,6 +902,7 @@ async function tokenQuoteTransaction(
       }
       throw err;
     }
+    const current = await currentSnapshotForCart(tx, session.cartId);
     const row = await lockQuoteByTokenHash(tx, tokenHash);
     if (
       !row ||
@@ -754,6 +914,10 @@ async function tokenQuoteTransaction(
       !TOKEN_STATUSES.includes(row.status)
     ) {
       return { kind: 'NOT_FOUND' };
+    }
+    if (!current || !cartSnapshotMatchesRow(row, current.snapshot)) {
+      await markInvalidated(tx, row, now, 'cart_changed', null);
+      return { kind: 'INVALIDATED' };
     }
     const destination = canonicalZ4Destination(session.addressJson);
     if (!destination || !manualQuoteDestinationMatches(row.destinationJson, destination)) {
@@ -905,7 +1069,10 @@ export async function acceptedManualQuoteForSessionTx(
     addressJson: unknown;
   },
   now: Date,
+  options?: { throwOnCartMismatch?: boolean },
 ): Promise<AcceptedManualQuote | null> {
+  await lockCartRow(tx, session.cartId);
+  const current = await currentSnapshotForCart(tx, session.cartId);
   await expireOverdueInScopeTx(
     tx,
     { tenantId: session.tenantId, storeId: session.storeId, checkoutId: session.id },
@@ -923,6 +1090,17 @@ export async function acceptedManualQuoteForSessionTx(
     orderBy: { createdAt: 'desc' },
   });
   if (!row) return null;
+  if (!current || !cartSnapshotMatchesRow(row, current.snapshot)) {
+    await markInvalidated(tx, row, now, 'cart_changed', null);
+    if (options?.throwOnCartMismatch) {
+      throw new AppError(
+        409,
+        'MANUAL_QUOTE_INVALIDATED',
+        'El carrito cambió; la cotización manual ya no es válida',
+      );
+    }
+    return null;
+  }
   const destination = canonicalZ4Destination(session.addressJson);
   if (!destination || !manualQuoteDestinationMatches(row.destinationJson, destination)) {
     return null;
@@ -941,6 +1119,8 @@ export async function latestManualQuoteForSessionTx(
   },
   now: Date,
 ): Promise<ManualShippingQuote | null> {
+  await lockCartRow(tx, session.cartId);
+  const current = await currentSnapshotForCart(tx, session.cartId);
   await expireOverdueInScopeTx(
     tx,
     { tenantId: session.tenantId, storeId: session.storeId, checkoutId: session.id },
@@ -957,6 +1137,11 @@ export async function latestManualQuoteForSessionTx(
     },
     orderBy: { createdAt: 'desc' },
   });
+  if (!row) return row;
+  if (!current || !cartSnapshotMatchesRow(row, current.snapshot)) {
+    await markInvalidated(tx, row, now, 'cart_changed', null);
+    return null;
+  }
   return row;
 }
 
@@ -981,7 +1166,7 @@ export async function invalidateManualQuotesForCheckout(
       checkoutId: scope.checkoutId,
       status: { in: ACTIVE_STATUSES },
     },
-    orderBy: { createdAt: 'asc' },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
   for (const row of rows) {
     await tx.manualShippingQuote.update({
@@ -1005,6 +1190,88 @@ export async function invalidateManualQuotesForCheckout(
       },
     });
   }
+}
+
+// Invalida cotizaciones vivas de un carrito (mutaciones del carrito o fusión).
+// El caller ya tiene el lock de la fila Cart: orden Cart → Quote.
+export async function invalidateManualQuotesForCartsTx(
+  tx: Prisma.TransactionClient,
+  scope: { tenantId: string; storeId: string },
+  entries: ReadonlyArray<{ cartId: string; reason: string }>,
+  now: Date = new Date(),
+): Promise<void> {
+  if (entries.length === 0) return;
+  const reasonsByCart = new Map(entries.map((entry) => [entry.cartId, entry.reason]));
+  const cartIds = [...reasonsByCart.keys()];
+  // Orden global (createdAt, id) para que dos fusiones o la expiración
+  // store-wide nunca tomen las mismas cotizaciones en orden invertido.
+  const rows = await tx.manualShippingQuote.findMany({
+    where: {
+      tenantId: scope.tenantId,
+      storeId: scope.storeId,
+      cartId: { in: cartIds },
+      status: { in: ACTIVE_STATUSES },
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+  for (const row of rows) {
+    const reason = reasonsByCart.get(row.cartId);
+    if (!reason) continue;
+    await markInvalidated(tx, row, now, reason, null);
+  }
+}
+
+export async function invalidateManualQuotesForCartTx(
+  tx: Prisma.TransactionClient,
+  scope: { tenantId: string; storeId: string; cartId: string },
+  reason: string,
+  now: Date = new Date(),
+): Promise<void> {
+  await invalidateManualQuotesForCartsTx(
+    tx,
+    { tenantId: scope.tenantId, storeId: scope.storeId },
+    [{ cartId: scope.cartId, reason }],
+    now,
+  );
+}
+
+// La transacción de compra hizo rollback al detectar que el carrito cambió:
+// persiste la invalidación en una transacción nueva para que la cotización no
+// quede ACCEPTED reutilizable.
+export async function invalidateStaleManualQuotesForCheckout(
+  db: PrismaClient,
+  scope: { tenantId: string; storeId: string; checkoutId: string },
+  now: Date = new Date(),
+): Promise<void> {
+  await db.$transaction(async (tx) => {
+    const session = await tx.checkoutSession.findFirst({
+      where: {
+        id: scope.checkoutId,
+        tenantId: scope.tenantId,
+        storeId: scope.storeId,
+      },
+      select: { id: true, cartId: true },
+    });
+    if (!session) return;
+    const current = await currentSnapshotForCart(tx, session.cartId);
+    const rows = await tx.manualShippingQuote.findMany({
+      where: {
+        tenantId: scope.tenantId,
+        storeId: scope.storeId,
+        checkoutId: scope.checkoutId,
+        status: 'ACCEPTED',
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, tenantId: true, storeId: true },
+    });
+    for (const candidate of rows) {
+      const locked = await lockQuote(tx, candidate.tenantId, candidate.storeId, candidate.id);
+      if (!locked || locked.status !== 'ACCEPTED') continue;
+      if (!current || !cartSnapshotMatchesRow(locked, current.snapshot)) {
+        await markInvalidated(tx, locked, now, 'cart_changed', null);
+      }
+    }
+  });
 }
 
 export function isManualQuoteStatusActive(status: ManualQuoteStatus): boolean {
